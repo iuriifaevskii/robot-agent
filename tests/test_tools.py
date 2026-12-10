@@ -49,6 +49,8 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_MAX_OUTPUT_TOKENS",
         "AGENT_MAX_RECALLED_MEMORIES",
         "AGENT_DB_PATH",
+        "AGENT_REPLY_LANGUAGE",
+        "AGENT_STYLE_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")

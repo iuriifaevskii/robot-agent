@@ -25,6 +25,7 @@ from robot_agent.context import (
     summary_span,
     summary_transcript,
 )
+from robot_agent.conversation import ConversationConfigError, ConversationStyle
 from robot_agent.identity import (
     InvalidDisplayName,
     UserProfile,
@@ -266,6 +267,9 @@ def _request_limits() -> ModelLimits:
         max_recalled_memories=values["AGENT_MAX_RECALLED_MEMORIES"],
         summary_after_turns=values["AGENT_SUMMARY_AFTER_TURNS"],
         max_model_requests=values[REQUEST_LIMIT_SETTING],
+        style=ConversationStyle(
+            os.getenv("AGENT_REPLY_LANGUAGE", "uk"), os.getenv("AGENT_STYLE_FILE", "")
+        ),
     )
 
 
@@ -378,6 +382,12 @@ def _paid_turn(
     refused first: no tokens are counted and no usage or draft is written.
     """
     if not _provider_ready(chat) or not _budget_open(chat):
+        return
+    # Resolve chat configuration before a rolling summary can use the model.
+    try:
+        _ = limits.style.instructions
+    except ConversationConfigError as exc:
+        print(str(exc), file=sys.stderr)
         return
     reply = _model_reply(model_name, text, limits, chat)
     if reply is None:

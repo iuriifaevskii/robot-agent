@@ -303,8 +303,9 @@ def test_recalled_tool_turn_stores_the_original_prompt(
     assert sent.count(_TIME_QUESTION) == 1
     assert REFERENCE_LABEL in sent
     assert "local-user" not in sent
-    assert _instructions(seen)
-    assert all(item is None for item in _instructions(seen))
+    for instructions in _instructions(seen):
+        assert _FACT not in (instructions or "")
+        assert REFERENCE_LABEL not in (instructions or "")
     _scripted_input(monkeypatch, ["and now?"])
     cli.main()
 
@@ -327,6 +328,7 @@ def test_recalled_tool_turn_stores_the_original_prompt(
     session_id = store.ensure_session(profile.user_id, profile.display_name)
     restored = store.load_recent(profile.user_id, session_id, 10)
     assert _prompts(restored) == [_TIME_QUESTION, "and now?"]
+    assert all(item is None for item in _instructions([restored]))
     assert REFERENCE_LABEL not in "".join(_prompts(restored))
 
 
