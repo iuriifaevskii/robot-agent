@@ -92,6 +92,14 @@ USER_CREATE_USAGE = "Usage: /user create <display name>"
 USER_UNAVAILABLE = "That user is not available."
 NO_MEMORIES = "No saved facts."
 NO_MEMORY_MATCHES = "No matching facts."
+DRAFT_COMMAND = "/draft"
+DRAFT_USAGE = "Usage: /draft show | discard"
+NO_DRAFT = "No saved draft."
+DRAFT_DISCARDED = "Draft discarded."
+DRAFT_SAVED_MESSAGE = (
+    "Saved failed input as a draft. Use /draft show or /draft discard."
+)
+SAVE_FAILED_INPUT_SETTING = "AGENT_SAVE_FAILED_INPUT"
 
 
 class _LimitSpec(NamedTuple):
@@ -139,6 +147,8 @@ _SESSION_BUDGET_SPECS = (
     _LimitSpec(MAX_SESSION_TOKENS_SETTING, 0, 0, None, "a non-negative integer"),
 )
 
+_SAVE_FAILED_INPUT_SPEC = _LimitSpec(SAVE_FAILED_INPUT_SETTING, 0, 0, 1, "0 or 1")
+
 
 class _SummaryState(NamedTuple):
     """The stored summary text, its covered turn position and the saved turns."""
@@ -161,6 +171,7 @@ class ActiveChat:
     budget: DailyBudget = NO_BUDGET
     session_budget: SessionBudget = NO_SESSION_BUDGET
     usage_untrusted: bool = False
+    save_failed_input: bool = False
 
 
 def main() -> None:
@@ -169,9 +180,16 @@ def main() -> None:
     limits = _request_limits()
     budget = _daily_budget()
     session_budget = _session_budget()
+    save_failed_input = _save_failed_input()
     profile = resolve_user()
     try:
-        chat = _open_chat(profile, limits.max_history_turns, budget, session_budget)
+        chat = _open_chat(
+            profile,
+            limits.max_history_turns,
+            budget,
+            session_budget,
+            save_failed_input,
+        )
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc
@@ -181,9 +199,10 @@ def main() -> None:
 def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
     """Read lines until /exit or end of input.
 
-    Session, memory, user profile and /time commands run locally. Each
+    Session, memory, user profile, /draft and /time commands run locally. Each
     successful model turn is stored before its reply is printed. A failed or
-    interrupted model request saves nothing and returns to the prompt. Ctrl+C
+    interrupted model request saves no turn and returns to the prompt; with
+    AGENT_SAVE_FAILED_INPUT=1 its line is kept as a draft. Ctrl+C
     at the prompt ends the chat.
     At most limits.max_history_turns complete turns are sent next. Matching
     saved facts and a session summary may be attached to an ordinary request,
@@ -202,6 +221,7 @@ def _open_chat(
     history_limit: int,
     budget: DailyBudget = NO_BUDGET,
     session_budget: SessionBudget = NO_SESSION_BUDGET,
+    save_failed_input: bool = False,
 ) -> ActiveChat:
     store = connect(_database_path())
     session_id = open_session(store, profile.user_id, profile.display_name)
@@ -214,6 +234,7 @@ def _open_chat(
         store,
         budget=budget,
         session_budget=session_budget,
+        save_failed_input=save_failed_input,
     )
 
 
@@ -250,6 +271,10 @@ def _daily_budget() -> DailyBudget:
 def _session_budget() -> SessionBudget:
     max_requests, max_tokens = (_parse_limit(spec) for spec in _SESSION_BUDGET_SPECS)
     return SessionBudget(max_requests, max_tokens)
+
+
+def _save_failed_input() -> bool:
+    return bool(_parse_limit(_SAVE_FAILED_INPUT_SPEC))
 
 
 def _parse_limit(spec: _LimitSpec) -> int:
@@ -327,6 +352,7 @@ def _local_command(text: str, limits: ModelLimits, chat: ActiveChat) -> bool:
         _session_command(text, limits, chat)
         or _memory_command(text, chat)
         or _user_command(text, limits, chat)
+        or _draft_command(text, chat)
         or _time_command(text)
     )
 
@@ -340,8 +366,9 @@ def _paid_turn(
     """Send an ordinary line to the model unless a usage budget is reached.
 
     The budgets are checked before the summarizer and again before the chat
-    request. A refused, failed or interrupted line saves nothing and is not
-    retried.
+    request. A refused, failed or interrupted line saves no turn and is not
+    retried. A failed or interrupted line may be kept as a draft; a refusal
+    never changes the draft.
     """
     if not _budget_open(chat):
         return
@@ -378,6 +405,7 @@ def _model_reply(
         )
     except KeyboardInterrupt:
         print(INTERRUPTED_MESSAGE, file=sys.stderr)
+        _save_draft(chat, text)
         return None
 
 
@@ -418,6 +446,52 @@ def _time_command(text: str) -> bool:
         return True
     print(timestamp)
     return True
+
+
+def _draft_command(text: str, chat: ActiveChat) -> bool:
+    """Show or discard the saved failed-input draft for the active session.
+
+    These commands run locally without calling the model or touching usage.
+    """
+    name, args = _command_parts(text)
+    if name != DRAFT_COMMAND:
+        return False
+    if args == ["show"]:
+        _show_draft(chat)
+    elif args == ["discard"]:
+        _discard_draft(chat)
+    else:
+        print(DRAFT_USAGE, file=sys.stderr)
+    return True
+
+
+def _show_draft(chat: ActiveChat) -> None:
+    try:
+        draft = chat.store.load_draft(chat.user_id, chat.session_id)
+    except StorageError as exc:
+        print(str(exc), file=sys.stderr)
+        return
+    print(NO_DRAFT if draft is None else draft)
+
+
+def _discard_draft(chat: ActiveChat) -> None:
+    try:
+        removed = chat.store.delete_draft(chat.user_id, chat.session_id)
+    except StorageError as exc:
+        print(str(exc), file=sys.stderr)
+        return
+    print(DRAFT_DISCARDED if removed else NO_DRAFT)
+
+
+def _save_draft(chat: ActiveChat, text: str) -> None:
+    if not chat.save_failed_input:
+        return
+    try:
+        chat.store.save_draft(chat.user_id, chat.session_id, text)
+    except StorageError as exc:
+        print(f"Draft not saved: {exc}", file=sys.stderr)
+        return
+    print(DRAFT_SAVED_MESSAGE, file=sys.stderr)
 
 
 def _command_parts(text: str) -> tuple[str, list[str]]:
@@ -879,6 +953,7 @@ def _reply(
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
         print(f"Agent request failed: {exc}", file=sys.stderr)
+        _save_draft(chat, prompt.text)
         return None
 
 

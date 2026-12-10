@@ -33,6 +33,9 @@ SESSION_USAGE_READ_FAILED = "Could not read the session usage."
 SESSION_USAGE_SAVE_FAILED = "Could not save the session usage."
 USER_CREATE_FAILED = "Could not create the profile."
 USER_READ_FAILED = "Could not read the profiles."
+DRAFT_READ_FAILED = "Could not read the saved draft."
+DRAFT_SAVE_FAILED = "Could not save the draft."
+DRAFT_DELETE_FAILED = "Could not delete the saved draft."
 CLI_MEMORY_SOURCE = "cli"
 
 _SCHEMA = """
@@ -91,6 +94,12 @@ CREATE TABLE IF NOT EXISTS session_usage (
     requests INTEGER NOT NULL,
     input_tokens INTEGER NOT NULL,
     output_tokens INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS drafts (
+    session_id TEXT PRIMARY KEY REFERENCES sessions (session_id),
+    text TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -532,6 +541,54 @@ class ConversationStore:
                 self._delete_memory_row(user_id, memory_id)
         except sqlite3.Error as exc:
             raise StorageError(DELETE_MEMORY_FAILED) from exc
+
+    def load_draft(self, user_id: str, session_id: str) -> str | None:
+        """Return the saved failed-input draft for an owned session, or None."""
+        try:
+            self._require_owner(user_id, session_id)
+            row = self._connection.execute(
+                "SELECT text FROM drafts WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise StorageError(DRAFT_READ_FAILED) from exc
+        if row is None:
+            return None
+        return str(row["text"])
+
+    def save_draft(self, user_id: str, session_id: str, text: str) -> None:
+        """Replace the failed-input draft for an owned session in one transaction."""
+        try:
+            with self._connection:
+                self._require_owner(user_id, session_id)
+                self._connection.execute(
+                    """
+                    INSERT INTO drafts (session_id, text, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (session_id) DO UPDATE SET
+                        text = excluded.text,
+                        updated_at = excluded.updated_at
+                    """,
+                    (session_id, text, _timestamp()),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(DRAFT_SAVE_FAILED) from exc
+
+    def delete_draft(self, user_id: str, session_id: str) -> bool:
+        """Delete the failed-input draft for an owned session.
+
+        Return whether a draft existed.
+        """
+        try:
+            with self._connection:
+                self._require_owner(user_id, session_id)
+                cursor = self._connection.execute(
+                    "DELETE FROM drafts WHERE session_id = ?",
+                    (session_id,),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError(DRAFT_DELETE_FAILED) from exc
+        return cursor.rowcount > 0
 
     def _oldest_session(self, user_id: str, display_name: str) -> str:
         with self._connection:
