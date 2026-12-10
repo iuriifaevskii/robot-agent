@@ -128,3 +128,9 @@ def test_pydantic_ai_banner_is_hidden_unless_operator_set_it(
     _run(monkeypatch, ["/exit"])
 
     assert os.environ["PYDANTIC_AI_NO_BANNER"] == expected
+
+
+def test_baseline_limits_translations_and_gender_endings() -> None:
+    instructions = ConversationStyle("uk").instructions
+    assert "is not a request to translate" in instructions
+    assert "avoid gendered past forms" in instructions
