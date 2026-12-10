@@ -42,6 +42,14 @@ def test_empty_style_and_cached_file(tmp_path: Path) -> None:
     assert "Use occasional dry humor." in style.instructions
 
 
+def test_bundled_style_file_loads_after_the_baseline() -> None:
+    path = Path(__file__).parent.parent / "style.md"
+    baseline = ConversationStyle("uk").instructions
+    instructions = ConversationStyle("uk", str(path)).instructions
+    assert instructions.startswith(baseline)
+    assert path.read_text(encoding="utf-8").strip() in instructions
+
+
 def test_relative_style_file_only_affects_chat(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
