@@ -4,7 +4,7 @@ Terminal input and output stay in cli.py. Saved history stays in storage.py.
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
 from pydantic_ai import (
@@ -27,6 +27,7 @@ from robot_agent.context import (
     reference_prompt,
     summary_input,
 )
+from robot_agent.conversation import ConversationStyle
 from robot_agent.tools import ClockReadError, current_local_time
 from robot_agent.usage import UsageCounts
 
@@ -66,7 +67,7 @@ class ModelReply(NamedTuple):
 
 @dataclass(frozen=True)
 class ModelLimits:
-    """Per-request history, recall, and token bounds supplied by the CLI."""
+    """Chat configuration and per-request bounds supplied by the CLI."""
 
     max_history_turns: int
     max_request_input_tokens: int
@@ -74,6 +75,7 @@ class ModelLimits:
     max_recalled_memories: int = 0
     summary_after_turns: int = 0
     max_model_requests: int = DEFAULT_MAX_MODEL_REQUESTS
+    style: ConversationStyle = field(default_factory=ConversationStyle)
 
 
 def run_model(
@@ -101,7 +103,11 @@ def run_model(
     # The openai: provider reads OPENAI_API_KEY from the environment.
     # count_tokens_before_request uses the OpenAI Responses input-token endpoint
     # and rejects an oversized request before generation.
-    model_agent = Agent(f"openai:{model_name}", tools=[current_local_time])
+    model_agent = Agent(
+        f"openai:{model_name}",
+        tools=[current_local_time],
+        instructions=limits.style.instructions,
+    )
     settings: ModelSettings = {"max_tokens": limits.max_output_tokens}
     usage_limits = UsageLimits(
         request_limit=limits.max_model_requests,
@@ -202,7 +208,13 @@ def _drop_reference(
     sent: str,
     question: str,
 ) -> list[ModelMessage]:
-    """Replace this run's reference prompt with the original question."""
+    """Keep the original exchange, excluding per-request trusted instructions."""
+    messages = [
+        replace(msg, instructions=None)
+        if isinstance(msg, ModelRequest) and msg.instructions
+        else msg
+        for msg in messages
+    ]
     if sent == question:
         return messages
     index = _reference_index(messages, sent)

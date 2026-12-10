@@ -56,6 +56,10 @@ class _Sent:
     settings: dict[str, object] | None
     usage_limits: UsageLimits | None
 
+    @property
+    def is_summary(self) -> bool:
+        return self.init.get("instructions") == agent.SUMMARY_INSTRUCTION
+
 
 @dataclass
 class _Backend:
@@ -68,7 +72,7 @@ class _Backend:
 
     def respond(self, sent: _Sent) -> _Result:
         usage = self.usages.pop(0) if self.usages else None
-        if "instructions" in sent.init:
+        if sent.is_summary:
             return self._summarize(sent, usage)
         self.main.append(sent)
         reply = f"reply {len(self.main)}"

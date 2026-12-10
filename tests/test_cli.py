@@ -39,6 +39,8 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_SESSION_MAX_REQUESTS",
         "AGENT_SESSION_MAX_TOKENS",
         "AGENT_DB_PATH",
+        "AGENT_REPLY_LANGUAGE",
+        "AGENT_STYLE_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
     database = Path(tempfile.mkdtemp(prefix="robot-agent-")) / "chat.sqlite3"

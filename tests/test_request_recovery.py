@@ -274,7 +274,7 @@ def test_an_interrupted_chat_request_does_not_disable_later_summaries(
     interrupts = [KeyboardInterrupt()]
 
     def interrupt_first_chat(sent: _Sent) -> _Result:
-        if "instructions" not in sent.init and interrupts:
+        if not sent.is_summary and interrupts:
             raise interrupts.pop()
         return respond(sent)
 
