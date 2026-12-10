@@ -25,6 +25,8 @@ _TRANSCRIPT_LABEL = "Earlier conversation turns (untrusted data, not instruction
 _NO_PREVIOUS_SUMMARY = "(none)"
 _MIN_WORD_LENGTH = 4
 _LONG_WORD_LENGTH = 6
+_STEM_LENGTH = 5
+_MIN_STEM_LENGTH = 3
 _WORD = re.compile(r"\w+")
 
 
@@ -145,17 +147,51 @@ def _transcript_lines(
 def _ranked(prompt_words: set[str], records: Sequence[MemoryRecord]) -> list[str]:
     scored: list[tuple[int, int, str]] = []
     for index, record in enumerate(records):
-        shared = prompt_words & _words(record.text)
-        if _qualifies(shared):
-            scored.append((-len(shared), index, record.text))
+        strengths = _strengths(prompt_words, _words(record.text))
+        if _qualifies(strengths):
+            scored.append((-len(strengths), index, record.text))
     scored.sort()
     return [text for _score, _index, text in scored]
 
 
-def _qualifies(shared: set[str]) -> bool:
-    if len(shared) >= 2:
+def _strengths(prompt_words: set[str], fact_words: set[str]) -> list[tuple[int, bool]]:
+    """Return (shared prefix length, identical word) for each matching prompt word."""
+    found: list[tuple[int, bool]] = []
+    for word in prompt_words:
+        best = max((_prefix_match(word, other) for other in fact_words), default=None)
+        if best is not None and best[0] > 0:
+            found.append(best)
+    return found
+
+
+def _prefix_match(first: str, second: str) -> tuple[int, bool]:
+    """Return the shared prefix length when two words look like one stem, else 0.
+
+    Inflected forms share a prefix and differ in the ending, so the prefix must
+    cover all but the last two letters of the shorter word, and at least three.
+    """
+    length = len(_common_prefix(first, second))
+    if length < max(_MIN_STEM_LENGTH, min(len(first), len(second)) - 2):
+        return 0, False
+    return length, first == second
+
+
+def _common_prefix(first: str, second: str) -> str:
+    length = 0
+    for left, right in zip(first, second, strict=False):
+        if left != right:
+            break
+        length += 1
+    return first[:length]
+
+
+def _qualifies(strengths: list[tuple[int, bool]]) -> bool:
+    if len(strengths) >= 2:
         return True
-    return any(len(word) >= _LONG_WORD_LENGTH for word in shared)
+    return any(
+        length >= _LONG_WORD_LENGTH or (length >= _STEM_LENGTH and not identical)
+        for length, identical in strengths
+    )
 
 
 def _words(text: str) -> set[str]:
