@@ -78,7 +78,10 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
-  not by a token threshold. There is no summary at the end of a session.
+  not by a token threshold. The rolling summary covers turns outside the history
+  window. A final summary happens only on the explicit `/exit --summarize` command:
+  it covers all uncovered saved turns, at most once, and only with enough new turns.
+  Nothing detects the end of a session automatically.
 - The model request cap per turn bounds tool-call rounds indirectly; `tool_calls_limit`
   is not used.
 - Local commands (`/time`, session and memory commands) run in `cli.py` before any

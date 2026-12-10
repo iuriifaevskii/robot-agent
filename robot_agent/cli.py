@@ -67,6 +67,11 @@ from robot_agent.usage import (
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
 EXIT_COMMAND = "/exit"
+EXIT_SUMMARIZE_COMMAND = "/exit --summarize"
+SUMMARY_DISABLED = (
+    "Summaries are disabled. Set AGENT_SUMMARY_AFTER_TURNS to a positive value "
+    "to summarize on exit."
+)
 NEW_COMMAND = "/new"
 SESSIONS_COMMAND = "/sessions"
 RESUME_COMMAND = "/resume"
@@ -306,6 +311,9 @@ def _turn(
     if not text:
         return False
     if text == EXIT_COMMAND:
+        return True
+    if text == EXIT_SUMMARIZE_COMMAND:
+        _final_summary(model_name, limits, chat)
         return True
     if _local_command(text, limits, chat):
         return False
@@ -766,6 +774,66 @@ def _summarize(
     _record_usage(chat, usage)
     chat.store.save_summary(chat.user_id, chat.session_id, text, span[1])
     return text
+
+
+def _final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
+    """Summarize the selected session's new turns for /exit --summarize.
+
+    At most one summarizer request is made, over every saved turn the stored
+    summary does not cover, including the recent-history window. Any refusal
+    or failure is reported once and never stops the exit.
+    """
+    if limits.summary_after_turns <= 0:
+        print(SUMMARY_DISABLED, file=sys.stderr)
+        return
+    if chat.summary_failed:
+        print(
+            "Final summary skipped after an earlier summary failure.", file=sys.stderr
+        )
+        return
+    try:
+        state = _summary_state(chat)
+    except StorageError as exc:
+        print(f"Warning: final summary skipped. {exc}", file=sys.stderr)
+        return
+    new_turns = state.total - state.covered
+    if new_turns < limits.summary_after_turns:
+        print(
+            f"Too few new turns to summarize: {max(new_turns, 0)} of "
+            f"{limits.summary_after_turns} needed.",
+            file=sys.stderr,
+        )
+        return
+    if _budget_open(chat):
+        _attempt_final_summary(model_name, limits, chat, state)
+
+
+def _attempt_final_summary(
+    model_name: str,
+    limits: ModelLimits,
+    chat: ActiveChat,
+    state: _SummaryState,
+) -> None:
+    span = (state.covered + 1, state.total)
+    try:
+        _summarize(model_name, limits, chat, state, span)
+    except AgentRequestError as exc:
+        _record_usage(chat, exc.usage)
+        _final_summary_failed(chat, exc)
+    except StorageError as exc:
+        _final_summary_failed(chat, exc)
+    except KeyboardInterrupt:
+        chat.summary_failed = True
+        print("Final summary interrupted.", file=sys.stderr)
+    else:
+        count = span[1] - span[0] + 1
+        noun = "turn" if count == 1 else "turns"
+        print(f"Summarized {count} new {noun}.", file=sys.stderr)
+
+
+def _final_summary_failed(chat: ActiveChat, exc: Exception) -> None:
+    chat.summary_failed = True
+    print(f"Warning: final summary skipped. {exc}", file=sys.stderr)
 
 
 def _recall_prompt(
