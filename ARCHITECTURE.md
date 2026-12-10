@@ -41,7 +41,10 @@ robot_agent/
   cli.py        terminal input/output, configuration checks, turn handling
                 and the local commands
   agent.py      PydanticAI agent and model calls
-  identity.py   resolves the current user profile
+  conversation.py  builds the main chat instructions from the bundled prompt,
+                the reply language and the optional operator style file
+  prompts/conversation.md  trusted baseline prompt (not for the summarizer)
+  identity.py   resolves the fixed profile; creates and looks up local profiles
   tools.py      allowed agent tools (current date and time)
   storage.py    the only module that runs SQL
   sessions.py   create, list and resume sessions for a user_id
@@ -49,6 +52,9 @@ robot_agent/
   context.py    pure selection of summary, recent turns and relevant facts
   usage.py      pure daily and session budget decisions and messages
 tests/          one test module per module or feature
+style.md        bundled example of operator style preferences (AGENT_STYLE_FILE)
+eval/           manual live evaluation: scenarios, profiles and run_eval.py
+                (paid requests, opt-in; tests never run it)
 ```
 
 Planned modules not created yet. Create each only with the roadmap step that needs it:
@@ -66,11 +72,12 @@ Split a module into a subpackage only when it no longer fits one clear responsib
 
 ## Current implementation notes
 
-A snapshot as of PR #44, for the places where the code differs from the intent
+A snapshot as of PR #68, for the places where the code differs from the intent
 below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 
 - Storage has `users`, `sessions`, `messages`, `summaries`, `memories`, `active_sessions`,
-  `daily_usage` and `session_usage`. `active_sessions` stores each user's selected
+  `daily_usage`, `session_usage` and `drafts` (one failed-input draft per session).
+  `active_sessions` stores each user's selected
   session (set by `/new` and `/resume`) so a restart reopens it. `daily_usage` holds
   device-wide daily counters; `session_usage` holds one row of counters per session,
   read and written only for a session the current user owns. Per-user usage is not
@@ -84,8 +91,17 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   Nothing detects the end of a session automatically.
 - The model request cap per turn bounds tool-call rounds indirectly; `tool_calls_limit`
   is not used.
-- Local commands (`/time`, session and memory commands) run in `cli.py` before any
-  model request. Natural-language time questions still go to the model and its tool.
+- Local commands (`/time`, session, memory, `/user` and `/draft` commands) run in
+  `cli.py` before any model request, and also without OpenAI configuration.
+  Natural-language time questions still go to the model and its tool. A line that
+  starts with `/` but is not a known command is currently sent to the model as chat
+  (planned fix: #71). The model is not told the local commands exist (planned: #70).
+- Chat instructions come from `conversation.py`: the bundled baseline with
+  `AGENT_REPLY_LANGUAGE` substituted, plus the operator's `AGENT_STYLE_FILE`, read on
+  the first chat use. Bad settings skip that chat attempt with one message; local
+  commands still work. The summarizer keeps its own fixed instruction.
+- Recall of saved facts is lexical: shared whole words, so inflected Ukrainian forms
+  can be missed (planned: #69).
 - Failure handling: a failed summary is skipped with a warning. A failed or
   interrupted chat request (including Ctrl+C) prints a message, saves no turn and
   returns to the prompt; nothing is retried. Ctrl+C at the prompt ends the chat. A

@@ -6,7 +6,7 @@ incrementally after the agent, sessions and memory work well.
 This is an ordered product plan. An item being listed does not authorize
 implementing it. Track actual work in GitHub issues, with one observable outcome
 per implementation issue. The **Status** notes in stage 1 are a snapshot as of
-PR #44; the linked issues and PRs remain the source of truth.
+PR #68; the linked issues and PRs remain the source of truth.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the boundaries to preserve.
 
 ## Product goal
@@ -87,6 +87,18 @@ step is a candidate for a separate future issue; split a step if necessary.
     Ctrl+C at the prompt ends the chat (#45). With `AGENT_SAVE_FAILED_INPUT=1`, the
     original line of a failed or interrupted chat request is kept as one draft per
     session, outside history; `/draft show` and `/draft discard` read and clear it (#57).
+    Without `OPENAI_API_KEY` or `OPENAI_MODEL` the program still starts and local
+    commands work; an ordinary line reports the missing names (#61).
+15. Configurable text conversation: a bundled baseline prompt with
+    `AGENT_REPLY_LANGUAGE` (default `uk`) and an optional operator style file,
+    `AGENT_STYLE_FILE`, used only for the main chat, not the summarizer.
+    Status: done (#63, #65, #67).
+16. Improvements found by the first live evaluation (`eval/run_eval.py`, 19 chat
+    lines against the real model). Status: planned, one issue each:
+    recall of inflected Ukrainian word forms (#69); telling the model which local
+    commands exist, such as `/memory save` (#70); local handling of unknown slash
+    commands and `/help` (#71); hiding the pydantic-ai startup banner (#72);
+    plain-text replies for terminal and later speech (#73).
 
 **Done when:** a terminal conversation survives restart, sessions remain separate,
 explicit memories are available in later sessions for the same user, and each model
@@ -101,6 +113,12 @@ request stays within configured input, output and usage limits. No hardware is n
 - Changing the selected user ends or pauses the current session and selects or
   creates that user's session; it never reassigns the old session's owner.
 - Keep one active conversation. Do not add accounts, passwords or a web service.
+
+Status: done for local development (#51): `/user create <name>`, `/user list` and
+`/user use <user_id>` run locally. A new profile gets a generated id; `/user use`
+opens that user's own active session and history. The fixed `local-user` profile is
+unchanged. A live check (`user_isolation` in `eval/scenarios.json`) showed that a
+second profile saw none of the first profile's saved facts.
 
 **Done when:** switching between two local profiles yields separate histories and
 memories. Recognition can later select a profile without changing the storage model.
