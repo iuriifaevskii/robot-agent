@@ -730,7 +730,11 @@ def _refresh_summary(
     chat: ActiveChat,
     state: _SummaryState,
 ) -> _SummaryState:
-    """Make at most one summarizer request when enough older turns are uncovered."""
+    """Make at most one summarizer request when enough older turns are uncovered.
+
+    A failure or Ctrl+C stops further summary requests in this process; the
+    interrupt is passed on to the current line.
+    """
     span = summary_span(
         state.total,
         limits.max_history_turns,
@@ -746,6 +750,9 @@ def _refresh_summary(
         return _summary_skipped(chat, state, exc)
     except StorageError as exc:
         return _summary_skipped(chat, state, exc)
+    except KeyboardInterrupt:
+        chat.summary_failed = True
+        raise
     count = span[1] - span[0] + 1
     noun = "turn" if count == 1 else "turns"
     print(f"Summarized {count} earlier {noun}.", file=sys.stderr)
