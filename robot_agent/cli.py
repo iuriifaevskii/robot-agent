@@ -199,9 +199,10 @@ def main() -> None:
 def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
     """Read lines until /exit or end of input.
 
-    Session, memory, user profile and /time commands run locally. Each
+    Session, memory, user profile, /draft and /time commands run locally. Each
     successful model turn is stored before its reply is printed. A failed or
-    interrupted model request saves nothing and returns to the prompt. Ctrl+C
+    interrupted model request saves no turn and returns to the prompt; with
+    AGENT_SAVE_FAILED_INPUT=1 its line is kept as a draft. Ctrl+C
     at the prompt ends the chat.
     At most limits.max_history_turns complete turns are sent next. Matching
     saved facts and a session summary may be attached to an ordinary request,
@@ -365,8 +366,9 @@ def _paid_turn(
     """Send an ordinary line to the model unless a usage budget is reached.
 
     The budgets are checked before the summarizer and again before the chat
-    request. A refused, failed or interrupted line saves nothing and is not
-    retried.
+    request. A refused, failed or interrupted line saves no turn and is not
+    retried. A failed or interrupted line may be kept as a draft; a refusal
+    never changes the draft.
     """
     if not _budget_open(chat):
         return

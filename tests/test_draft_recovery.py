@@ -7,7 +7,7 @@ import pytest
 from pydantic_ai import AgentRunError
 
 from robot_agent.cli import DRAFT_DISCARDED, DRAFT_SAVED_MESSAGE, NO_DRAFT
-from robot_agent.storage import DRAFT_SAVE_FAILED, ConversationStore, StorageError
+from robot_agent.storage import DRAFT_SAVE_FAILED
 from tests.test_cli import (
     _exchange,
     _message_rows,
@@ -54,7 +54,6 @@ def test_enabled_draft_survives_restart_show_and_discard(
 
     # Restart with saving off and budget exhausted: show & discard still work.
     monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "0")
-    monkeypatch.setenv("AGENT_SESSION_MAX_REQUESTS", "1")
     with sqlite3.connect(database) as connection:
         connection.execute(
             "INSERT INTO daily_usage (day, requests, input_tokens, output_tokens) "
@@ -184,25 +183,24 @@ def test_draft_write_error_preserves_prior_draft_and_chat_continues(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _ready(monkeypatch)
+    database = _ready(monkeypatch)
     monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "1")
     _replace_model(monkeypatch, _ModelScript(error=AgentRunError("offline")))
 
     _run(monkeypatch, ["prior draft"])
     capsys.readouterr()
 
-    def failing_save(
-        self: ConversationStore,
-        user_id: str,
-        session_id: str,
-        text: str,
-    ) -> None:
-        raise StorageError(DRAFT_SAVE_FAILED)
-
-    monkeypatch.setattr(ConversationStore, "save_draft", failing_save)
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "CREATE TRIGGER block_draft_update BEFORE UPDATE ON drafts "
+            "BEGIN SELECT RAISE(ABORT, 'write blocked'); END"
+        )
     _replace_model(monkeypatch, _ModelScript(error=AgentRunError("offline")))
-    _run(monkeypatch, ["new failed line", "/draft show"])
+    _run(monkeypatch, ["new failed line", "/draft show", "/time"])
 
     captured = capsys.readouterr()
-    assert DRAFT_SAVE_FAILED in captured.err
-    assert captured.out == "prior draft\n"
+    assert f"Draft not saved: {DRAFT_SAVE_FAILED}" in captured.err
+    assert DRAFT_SAVED_MESSAGE not in captured.err
+    assert captured.out.splitlines()[0] == "prior draft"
+    assert len(captured.out.splitlines()) == 2
+    assert [text for _, text in _draft_rows(database)] == ["prior draft"]

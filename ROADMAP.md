@@ -84,7 +84,9 @@ step is a candidate for a separate future issue; split a step if necessary.
     continues (#37). A completed turn is saved in one SQLite transaction, so a failed
     request leaves no partial turn. A failed or interrupted chat request (including
     Ctrl+C) prints a message and returns to the prompt without saving or retrying;
-    Ctrl+C at the prompt ends the chat (#45). Not done: recovering an unsaved line.
+    Ctrl+C at the prompt ends the chat (#45). With `AGENT_SAVE_FAILED_INPUT=1`, the
+    original line of a failed or interrupted chat request is kept as one draft per
+    session, outside history; `/draft show` and `/draft discard` read and clear it (#57).
 
 **Done when:** a terminal conversation survives restart, sessions remain separate,
 explicit memories are available in later sessions for the same user, and each model
