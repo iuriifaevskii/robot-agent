@@ -23,7 +23,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCENARIOS = Path(__file__).with_name("scenarios.json")
 LOCAL_COMMANDS = ("/exit", "/new", "/sessions", "/resume", "/time", "/memory")
-LOCAL_COMMANDS += ("/user", "/draft")
+LOCAL_COMMANDS += ("/user", "/draft", "/help")
 RUN_TIMEOUT_SECONDS = 240
 PROVIDER_FAILURES = ("Agent request failed", "Missing configuration")
 USER_PLACEHOLDER = re.compile(r"\{user:([^}]+)\}")

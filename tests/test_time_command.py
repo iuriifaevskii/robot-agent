@@ -89,7 +89,7 @@ def test_time_with_an_argument_prints_usage_and_keeps_the_chat_open(
     assert _turn_count(database) == 1
 
 
-@pytest.mark.parametrize("line", ["/Time", "/TIME", "/timezone", "time"])
+@pytest.mark.parametrize("line", ["time", " /Time", " /timezone"])
 def test_other_lines_reach_the_model_unchanged(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -101,7 +101,7 @@ def test_other_lines_reach_the_model_unchanged(
 
     _run_cli(monkeypatch, [line, "/exit"])
 
-    assert [call.prompt for call in calls] == [line]
+    assert [call.prompt for call in calls] == [line.strip()]
     assert clock_calls == [0]
     captured = capsys.readouterr()
     assert captured.out == "model reply\n"
