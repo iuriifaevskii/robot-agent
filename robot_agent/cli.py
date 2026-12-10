@@ -172,11 +172,11 @@ class ActiveChat:
     session_budget: SessionBudget = NO_SESSION_BUDGET
     usage_untrusted: bool = False
     save_failed_input: bool = False
+    missing_config: tuple[str, ...] = ()
 
 
 def main() -> None:
     load_dotenv()
-    _require_env()
     limits = _request_limits()
     budget = _daily_budget()
     session_budget = _session_budget()
@@ -193,7 +193,8 @@ def main() -> None:
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc
-    run_chat(os.environ["OPENAI_MODEL"], limits, chat)
+    chat.missing_config = _missing_env()
+    run_chat(os.getenv("OPENAI_MODEL", ""), limits, chat)
 
 
 def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
@@ -202,8 +203,9 @@ def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
     Session, memory, user profile, /draft and /time commands run locally. Each
     successful model turn is stored before its reply is printed. A failed or
     interrupted model request saves no turn and returns to the prompt; with
-    AGENT_SAVE_FAILED_INPUT=1 its line is kept as a draft. Ctrl+C
-    at the prompt ends the chat.
+    AGENT_SAVE_FAILED_INPUT=1 its line is kept as a draft. When OPENAI_API_KEY
+    or OPENAI_MODEL is missing, an ordinary line only reports the missing
+    names and returns to the prompt. Ctrl+C at the prompt ends the chat.
     At most limits.max_history_turns complete turns are sent next. Matching
     saved facts and a session summary may be attached to an ordinary request,
     and the stored turn keeps the original line.
@@ -238,17 +240,21 @@ def _open_chat(
     )
 
 
-def _require_env() -> None:
-    missing = [name for name in REQUIRED_ENV if not os.getenv(name)]
-    if not missing:
-        return
-    joined = ", ".join(missing)
+def _missing_env() -> tuple[str, ...]:
+    return tuple(name for name in REQUIRED_ENV if not os.getenv(name))
+
+
+def _provider_ready(chat: ActiveChat) -> bool:
+    """Return whether model requests are configured. Print the reason when not."""
+    if not chat.missing_config:
+        return True
+    joined = ", ".join(chat.missing_config)
     print(
         f"Missing configuration: {joined}. "
         "Copy .env.example to .env and set the values.",
         file=sys.stderr,
     )
-    raise SystemExit(1)
+    return False
 
 
 def _request_limits() -> ModelLimits:
@@ -368,9 +374,10 @@ def _paid_turn(
     The budgets are checked before the summarizer and again before the chat
     request. A refused, failed or interrupted line saves no turn and is not
     retried. A failed or interrupted line may be kept as a draft; a refusal
-    never changes the draft.
+    never changes the draft. Without provider configuration the line is
+    refused first: no tokens are counted and no usage or draft is written.
     """
-    if not _budget_open(chat):
+    if not _provider_ready(chat) or not _budget_open(chat):
         return
     reply = _model_reply(model_name, text, limits, chat)
     if reply is None:
@@ -885,7 +892,7 @@ def _final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> No
             file=sys.stderr,
         )
         return
-    if _budget_open(chat):
+    if _provider_ready(chat) and _budget_open(chat):
         _attempt_final_summary(model_name, limits, chat, state)
 
 

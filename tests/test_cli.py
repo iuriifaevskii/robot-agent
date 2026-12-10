@@ -22,19 +22,6 @@ from robot_agent import agent, cli, identity, storage
 from robot_agent.storage import StorageError
 from robot_agent.tools import ClockReadError
 
-MISSING_BOTH = (
-    "Missing configuration: OPENAI_API_KEY, OPENAI_MODEL. "
-    "Copy .env.example to .env and set the values.\n"
-)
-MISSING_KEY = (
-    "Missing configuration: OPENAI_API_KEY. "
-    "Copy .env.example to .env and set the values.\n"
-)
-MISSING_MODEL = (
-    "Missing configuration: OPENAI_MODEL. "
-    "Copy .env.example to .env and set the values.\n"
-)
-
 
 def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(cli, "load_dotenv", lambda: None)
@@ -763,68 +750,19 @@ def test_invalid_limit_exits_before_input(
     assert calls.token_counts == []
 
 
-def test_missing_only_api_key(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _isolate_env(monkeypatch)
-    monkeypatch.setenv("OPENAI_MODEL", "test-model")
-    calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
-    _forbid_input(monkeypatch)
-
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-
-    assert exc.value.code == 1
-    assert capsys.readouterr().err == MISSING_KEY
-    assert calls == []
-
-
-def test_missing_only_model(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _isolate_env(monkeypatch)
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
-    calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
-    _forbid_input(monkeypatch)
-
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-
-    assert exc.value.code == 1
-    assert capsys.readouterr().err == MISSING_MODEL
-    assert calls == []
-
-
-def test_missing_configuration(
+def test_package_entry_point_starts_without_provider_configuration(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _isolate_env(monkeypatch)
     calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
-    _forbid_input(monkeypatch)
+    _scripted_input(monkeypatch, ["/exit"], after="fail")
 
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
+    runpy.run_module("robot_agent", run_name="__main__")
 
-    assert exc.value.code == 1
-    assert capsys.readouterr().err == MISSING_BOTH
-    assert calls == []
-
-
-def test_package_entry_point_reports_missing_configuration(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    _isolate_env(monkeypatch)
-    calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
-
-    with pytest.raises(SystemExit) as exc:
-        runpy.run_module("robot_agent", run_name="__main__")
-
-    assert exc.value.code == 1
-    assert capsys.readouterr().err == MISSING_BOTH
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""
     assert calls == []
 
 
