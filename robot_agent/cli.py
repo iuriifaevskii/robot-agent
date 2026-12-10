@@ -178,6 +178,9 @@ class ActiveChat:
 
 def main() -> None:
     load_dotenv()
+    # pydantic-ai prints a startup banner on the first request; hide it unless
+    # the operator already set the variable.
+    os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     limits = _request_limits()
     budget = _daily_budget()
     session_budget = _session_budget()

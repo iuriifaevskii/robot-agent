@@ -1,5 +1,6 @@
 """The operator controls chat style independently of summaries and local commands."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -94,3 +95,36 @@ def test_bad_chat_configuration_still_allows_local_commands(
     assert "green tea" in captured.out
     assert _message_rows(database) == []
     assert backend.main == backend.summarizer == []
+
+
+def test_baseline_has_plain_text_and_memory_save_rules() -> None:
+    instructions = ConversationStyle("uk").instructions
+    assert "Write plain text" in instructions
+    assert "markdown emphasis" in instructions
+    assert "/memory save <text>" in instructions
+    assert "cannot save or change memory yourself" in instructions
+    assert "/memory save" not in SUMMARY_INSTRUCTION
+
+
+def test_baseline_rules_come_before_the_style_file(tmp_path: Path) -> None:
+    path = tmp_path / "style.txt"
+    path.write_text("Use occasional dry humor.", encoding="utf-8")
+    instructions = ConversationStyle("uk", str(path)).instructions
+    assert instructions.index("Write plain text") < instructions.index("dry humor")
+    assert instructions.index("/memory save") < instructions.index("dry humor")
+
+
+@pytest.mark.parametrize(("preset", "expected"), [(None, "1"), ("0", "0")])
+def test_pydantic_ai_banner_is_hidden_unless_operator_set_it(
+    monkeypatch: pytest.MonkeyPatch, preset: str | None, expected: str
+) -> None:
+    _ready(monkeypatch)
+    # Register the variable with monkeypatch so main() cannot leak it.
+    monkeypatch.setenv("PYDANTIC_AI_NO_BANNER", "restore")
+    monkeypatch.delenv("PYDANTIC_AI_NO_BANNER")
+    if preset is not None:
+        monkeypatch.setenv("PYDANTIC_AI_NO_BANNER", preset)
+    _install(monkeypatch)
+    _run(monkeypatch, ["/exit"])
+
+    assert os.environ["PYDANTIC_AI_NO_BANNER"] == expected
