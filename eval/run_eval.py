@@ -22,8 +22,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SCENARIOS = Path(__file__).with_name("scenarios.json")
-LOCAL_COMMANDS = ("/exit", "/new", "/sessions", "/resume", "/time", "/memory")
-LOCAL_COMMANDS += ("/user", "/draft", "/help")
 RUN_TIMEOUT_SECONDS = 240
 PROVIDER_FAILURES = ("Agent request failed", "Missing configuration")
 USER_PLACEHOLDER = re.compile(r"\{user:([^}]+)\}")
@@ -50,9 +48,12 @@ class RunResult:
 
 
 def is_local(line: str) -> bool:
-    """Return whether the CLI answers this line locally, without a model."""
-    words = line.split()
-    return bool(words) and words[0] in LOCAL_COMMANDS
+    """Return whether the CLI answers this line locally, without a model.
+
+    A line starting with a slash is a local command or an unknown command; the
+    CLI refuses the latter without a model request.
+    """
+    return line.startswith("/")
 
 
 def load_scenarios(path: Path, only: str | None) -> list[Scenario]:
