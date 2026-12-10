@@ -62,7 +62,8 @@ step is a candidate for a separate future issue; split a step if necessary.
     a meaningful session; avoid repeatedly summarizing unchanged content.
     Status: partly done. Matching saved facts are added to a request when enabled
     (#35). Rolling session summaries are opt-in and triggered by a turn count, not a
-    token threshold (#37). Not done: a summary at the end of a session.
+    token threshold (#37). An explicit final summary is available with
+    `/exit --summarize` (#53). Not done: automatic end-of-session summaries.
 12. Persistent usage limits: session and daily request/token budgets, tool-call rounds,
     and summary/speech/vision costs. Persist counters so restarting or opening a new
     session does not reset the daily limit. Per-turn input/output limits are step 6.
