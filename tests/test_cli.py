@@ -760,6 +760,7 @@ def test_package_entry_point_starts_without_provider_configuration(
     calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
     _scripted_input(monkeypatch, ["/exit"], after="fail")
 
+    monkeypatch.setattr("sys.argv", ["robot_agent"])
     runpy.run_module("robot_agent", run_name="__main__")
 
     captured = capsys.readouterr()

@@ -15,5 +15,16 @@ OS before starting voice mode.
 
 Some speakers use USB for power and 3.5 mm for the audio signal. Both
 connections are needed for those models. The Pi 5 has no built-in 3.5 mm jack.
+To check a Pi independently of the agent, install `alsa-utils`. List capture
+and playback devices with `arecord -l` and `aplay -l`. With the intended OS
+defaults selected, run the following in a temporary directory, say a short
+phrase, and listen to the recording. The card names and numbers can differ
+between input and output.
+
+```bash
+arecord -D default -t wav -f S16_LE -c 1 -r 16000 -d 5 mic-test.wav
+aplay -D default mic-test.wav
+```
+
 For the lowest-cost audio test, use gear you already own or use the MacBook's
 built-in devices first. [Voice setup](robot-agent-voice-pi5.md) · [Raspberry Pi audio](https://www.raspberrypi.com/documentation/computers/getting-started.html) · [M.2 AI Kit](https://www.raspberrypi.com/documentation/accessories/ai-kit.html)

@@ -65,9 +65,9 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 | `commands.py` | Local command dispatcher | `/time`, session and memory commands live in `cli.py`; the first spoken time shortcut uses the existing clock directly |
 | `config.py` | Typed settings loaded from the environment | Configuration checks are still inline in `cli.py` |
 
-Dependency direction: `cli` (and later voice/screen adapters) calls conversation
-operations; those call `agent`, `memory`, `sessions` and `storage`. Lower modules never
-import `cli` or print. Only `cli` reads the environment and talks to the terminal.
+The text and voice modes in `cli` call the same conversation operation in
+`chat`. It calls `agent`, `memory`, `sessions` and `storage`. Lower modules
+never import `cli` or print. Only `cli` reads the environment and talks to the terminal.
 Split a module into a subpackage only when it no longer fits one clear responsibility.
 
 ## Voice on a computer and on Raspberry Pi

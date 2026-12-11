@@ -1,0 +1,39 @@
+name: macOS voice smoke
+
+on:
+  pull_request:
+    paths:
+      - robot_agent/voice.py
+      - robot_agent/__main__.py
+      - robot_agent/cli.py
+      - robot_agent/chat.py
+      - requirements.txt
+      - eval/voice_smoke.py
+      - requirements-voice.txt
+      - .github/workflows/voice-macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  ukrainian-audio:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: brew install sox whisper.cpp
+      - run: python -m pip install -r requirements.txt -r requirements-voice.txt
+      - name: Download the local speech models
+        run: |
+          mkdir -p .voice-models
+          cd .voice-models
+          curl --fail --location --retry 3 --output ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+          python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
+      - run: python -m eval.voice_smoke
+      - name: Start the voice CLI with both dependency sets
+        env:
+          AGENT_DB_PATH: ${{ runner.temp }}/voice-smoke.sqlite3
+        run: printf '/exit\n' | python -m robot_agent --voice

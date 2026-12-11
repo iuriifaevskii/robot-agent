@@ -1,0 +1,2 @@
+# Optional local TTS. The terminal and offline text commands do not import it.
+piper-tts==1.9.0

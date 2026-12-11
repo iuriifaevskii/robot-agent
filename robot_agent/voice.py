@@ -1,0 +1,204 @@
+"""Local, half-duplex audio for the voice CLI. No model credentials are needed."""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import wave
+from dataclasses import dataclass
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+DEFAULT_WHISPER_MODEL = Path(".voice-models/ggml-base.bin")
+DEFAULT_PIPER_MODEL = Path(".voice-models/uk_UA-ukrainian_tts-medium.onnx")
+SAMPLE_RATE = 16_000
+MAX_RECORD_SECONDS = 15
+_UKRAINIAN_DIGITS = (
+    "нуль",
+    "один",
+    "два",
+    "три",
+    "чотири",
+    "п'ять",
+    "шість",
+    "сім",
+    "вісім",
+    "дев'ять",
+)
+
+
+class VoiceError(Exception):
+    """A recoverable audio setup, recording, transcription or playback error."""
+
+
+@dataclass(frozen=True)
+class LocalVoice:
+    whisper_model: Path = DEFAULT_WHISPER_MODEL
+    piper_model: Path = DEFAULT_PIPER_MODEL
+    language: str = "uk"
+
+    def check(self) -> None:
+        for program in ("rec", "whisper-cli", "play"):
+            if shutil.which(program) is None:
+                raise VoiceError(f"Voice setup: {program} is missing from PATH.")
+        if find_spec("piper_tts") is None:
+            raise VoiceError(
+                "Voice setup: install requirements-voice.txt in this venv."
+            )
+        for path in (
+            self.whisper_model,
+            self.piper_model,
+            Path(f"{self.piper_model}.json"),
+        ):
+            if not path.is_file():
+                raise VoiceError(f"Voice setup: missing model file {path}.")
+        if self.language != "en" and re.search(r"\.en[.-]", self.whisper_model.name):
+            raise VoiceError("Voice setup: use a multilingual Whisper model.")
+
+    def listen(self) -> str:
+        """Close capture before running STT. Delete the WAV and text on all exits."""
+        with TemporaryDirectory(prefix="robot-agent-listen-") as tmp:
+            audio = Path(tmp) / "speech.wav"
+            _run(
+                "Recording (check microphone access and input device)",
+                [
+                    "rec",
+                    "-q",
+                    "-c",
+                    "1",
+                    "-r",
+                    str(SAMPLE_RATE),
+                    "-b",
+                    "16",
+                    "-e",
+                    "signed-integer",
+                    str(audio),
+                    "trim",
+                    "0",
+                    str(MAX_RECORD_SECONDS),
+                    "silence",
+                    "1",
+                    "0.1",
+                    "1%",
+                    "1",
+                    "1.2",
+                    "1%",
+                ],
+                timeout=MAX_RECORD_SECONDS + 8,
+            )
+            try:
+                with wave.open(str(audio), "rb") as wav:
+                    if wav.getnframes() < SAMPLE_RATE // 10:
+                        return ""
+            except (OSError, EOFError, wave.Error) as exc:
+                raise VoiceError("Recording produced an unreadable WAV.") from exc
+            return self.transcribe(audio, Path(tmp) / "transcript")
+
+    def transcribe(self, audio: Path, output: Path) -> str:
+        _run(
+            "Whisper transcription (check the model and language)",
+            [
+                "whisper-cli",
+                "-m",
+                str(self.whisper_model),
+                "-l",
+                self.language,
+                "-f",
+                str(audio),
+                "-nt",
+                "-otxt",
+                "-of",
+                str(output),
+            ],
+        )
+        try:
+            text = Path(f"{output}.txt").read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise VoiceError("Whisper did not produce a readable transcript.") from exc
+        # Whisper may emit standalone noise markers such as [BLANK_AUDIO].
+        lines = (
+            line.strip()
+            for line in text.splitlines()
+            if not re.fullmatch(r"(?:\s*(?:\[[^\]]*\]|\([^()]*\)))+[\s.!?]*", line)
+        )
+        text = " ".join(" ".join(lines).split())
+        return text if any(char.isalnum() for char in text) else ""
+
+    def synthesize(self, text: str, output: Path) -> None:
+        _run(
+            "Piper synthesis (check the voice model and its JSON configuration)",
+            [
+                sys.executable,
+                "-m",
+                "piper_tts",
+                "-m",
+                str(self.piper_model),
+                "-f",
+                str(output),
+            ],
+            text=_synthesis_text(text, self.piper_model),
+        )
+        try:
+            with wave.open(str(output), "rb") as wav:
+                if wav.getnframes() == 0:
+                    raise VoiceError("Piper produced an empty WAV.")
+        except (OSError, EOFError, wave.Error) as exc:
+            raise VoiceError("Piper did not produce a readable WAV.") from exc
+
+    def speak(self, text: str) -> None:
+        with TemporaryDirectory(prefix="robot-agent-speak-") as tmp:
+            audio = Path(tmp) / "reply.wav"
+            self.synthesize(text, audio)
+            _run("Playback (check the output device)", ["play", "-q", str(audio)])
+
+
+def _synthesis_text(text: str, model: Path) -> str:
+    """Adapt unsupported uppercase letters for Piper's case-sensitive text voices."""
+    try:
+        config = json.loads(Path(f"{model}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise VoiceError("Piper could not read the voice configuration.") from exc
+    if not isinstance(config, dict):
+        raise VoiceError("Piper voice configuration must be a JSON object.")
+    if config.get("phoneme_type") != "text":
+        return text
+    symbols = config.get("phoneme_id_map", {})
+    if not isinstance(symbols, dict):
+        raise VoiceError("Piper voice configuration has an invalid alphabet.")
+    language = config.get("language")
+    if (
+        isinstance(language, dict)
+        and language.get("family") == "uk"
+        and set("0123456789").isdisjoint(symbols)
+    ):
+        text = re.sub(r"[0-9]+", _speak_digits, text)
+    # Ukrainian grapheme voices omit capital letters. Piper drops unknown
+    # codepoints, e.g. the initial consonant in a greeting or proper name.
+    forms = {}
+    for char in set(text).difference(symbols):
+        candidate = "'" if char in ("\u2019", "\u02bc") else char.lower()
+        if candidate in symbols:
+            forms[ord(char)] = candidate
+    return text.translate(forms)
+
+
+def _speak_digits(match: re.Match[str]) -> str:
+    return " ".join(_UKRAINIAN_DIGITS[int(digit)] for digit in match[0])
+
+
+def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> None:
+    try:
+        subprocess.run(
+            args,
+            input=text.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise VoiceError(f"{stage} timed out.") from exc
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise VoiceError(f"{stage} failed.") from exc

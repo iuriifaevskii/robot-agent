@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 from pydantic_ai import AgentRunError
 
-from robot_agent.cli import DRAFT_DISCARDED, DRAFT_SAVED_MESSAGE, NO_DRAFT
+from robot_agent.chat import DRAFT_SAVED_MESSAGE
+from robot_agent.cli import DRAFT_DISCARDED, NO_DRAFT
 from robot_agent.storage import DRAFT_SAVE_FAILED
 from tests.test_cli import (
     _exchange,

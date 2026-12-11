@@ -1,31 +1,18 @@
 import os
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
 from dotenv import load_dotenv
-from pydantic_ai.messages import ModelMessage
 
 from robot_agent import tools
 from robot_agent.agent import (
     DEFAULT_MAX_MODEL_REQUESTS,
     REQUEST_LIMIT_SETTING,
-    AgentRequestError,
     ModelLimits,
-    ModelReply,
-    request_reply,
-    request_summary,
 )
-from robot_agent.context import (
-    RecalledPrompt,
-    recent_turns,
-    select_fact_texts,
-    sendable_turns,
-    summary_span,
-    summary_transcript,
-)
-from robot_agent.conversation import ConversationConfigError, ConversationStyle
+from robot_agent.chat import ActiveChat, complete_turn, final_summary
+from robot_agent.conversation import ConversationStyle
 from robot_agent.identity import (
     InvalidDisplayName,
     UserProfile,
@@ -48,7 +35,7 @@ from robot_agent.sessions import (
     open_session,
     resume_session,
 )
-from robot_agent.storage import ConversationStore, StorageError, connect
+from robot_agent.storage import StorageError, connect
 from robot_agent.usage import (
     MAX_REQUESTS_SETTING,
     MAX_SESSION_REQUESTS_SETTING,
@@ -56,23 +43,20 @@ from robot_agent.usage import (
     MAX_TOKENS_SETTING,
     NO_BUDGET,
     NO_SESSION_BUDGET,
-    UNTRUSTED_MESSAGE,
     DailyBudget,
     SessionBudget,
-    UsageCounts,
-    blocking_limit,
-    refusal_message,
-    session_refusal_message,
+)
+from robot_agent.voice import (
+    DEFAULT_PIPER_MODEL,
+    DEFAULT_WHISPER_MODEL,
+    LocalVoice,
+    VoiceError,
 )
 
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
 EXIT_COMMAND = "/exit"
 EXIT_SUMMARIZE_COMMAND = "/exit --summarize"
-SUMMARY_DISABLED = (
-    "Summaries are disabled. Set AGENT_SUMMARY_AFTER_TURNS to a positive value "
-    "to summarize on exit."
-)
 NEW_COMMAND = "/new"
 SESSIONS_COMMAND = "/sessions"
 RESUME_COMMAND = "/resume"
@@ -96,7 +80,6 @@ HELP_TEXT = "\n".join(
     ]
 )
 UNKNOWN_COMMAND = "Unknown command: {name}. Type /help to list the commands."
-INTERRUPTED_MESSAGE = "Request interrupted. Nothing was saved for this line."
 NEW_USAGE = "Usage: /new"
 TIME_USAGE = "Usage: /time"
 SESSIONS_USAGE = "Usage: /sessions"
@@ -116,9 +99,6 @@ DRAFT_COMMAND = "/draft"
 DRAFT_USAGE = "Usage: /draft show | discard"
 NO_DRAFT = "No saved draft."
 DRAFT_DISCARDED = "Draft discarded."
-DRAFT_SAVED_MESSAGE = (
-    "Saved failed input as a draft. Use /draft show or /draft discard."
-)
 SAVE_FAILED_INPUT_SETTING = "AGENT_SAVE_FAILED_INPUT"
 
 
@@ -170,32 +150,11 @@ _SESSION_BUDGET_SPECS = (
 _SAVE_FAILED_INPUT_SPEC = _LimitSpec(SAVE_FAILED_INPUT_SETTING, 0, 0, 1, "0 or 1")
 
 
-class _SummaryState(NamedTuple):
-    """The stored summary text, its covered turn position and the saved turns."""
-
-    text: str
-    covered: int
-    total: int
+def _report(message: str) -> None:
+    print(message, file=sys.stderr)
 
 
-@dataclass
-class ActiveChat:
-    """The current user's session and the turns loaded for this process."""
-
-    user_id: str
-    display_name: str
-    session_id: str
-    history: list[ModelMessage]
-    store: ConversationStore
-    summary_failed: bool = False
-    budget: DailyBudget = NO_BUDGET
-    session_budget: SessionBudget = NO_SESSION_BUDGET
-    usage_untrusted: bool = False
-    save_failed_input: bool = False
-    missing_config: tuple[str, ...] = ()
-
-
-def main() -> None:
+def main(*, voice: bool = False) -> None:
     load_dotenv()
     # pydantic-ai prints a startup banner on the first request; hide it unless
     # the operator already set the variable.
@@ -213,11 +172,15 @@ def main() -> None:
             session_budget,
             save_failed_input,
         )
+        chat.missing_config = _missing_env()
+        model_name = os.getenv("OPENAI_MODEL", "")
+        if voice:
+            _voice_chat(model_name, limits, chat)
+        else:
+            run_chat(model_name, limits, chat)
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc
-    chat.missing_config = _missing_env()
-    run_chat(os.getenv("OPENAI_MODEL", ""), limits, chat)
 
 
 def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
@@ -257,6 +220,7 @@ def _open_chat(
         session_id,
         history,
         store,
+        report=_report,
         budget=budget,
         session_budget=session_budget,
         save_failed_input=save_failed_input,
@@ -265,19 +229,6 @@ def _open_chat(
 
 def _missing_env() -> tuple[str, ...]:
     return tuple(name for name in REQUIRED_ENV if not os.getenv(name))
-
-
-def _provider_ready(chat: ActiveChat) -> bool:
-    """Return whether model requests are configured. Print the reason when not."""
-    if not chat.missing_config:
-        return True
-    joined = ", ".join(chat.missing_config)
-    print(
-        f"Missing configuration: {joined}. "
-        "Copy .env.example to .env and set the values.",
-        file=sys.stderr,
-    )
-    return False
 
 
 def _request_limits() -> ModelLimits:
@@ -370,14 +321,16 @@ def _turn(
     if text == EXIT_COMMAND:
         return True
     if text == EXIT_SUMMARIZE_COMMAND:
-        _final_summary(model_name, limits, chat)
+        final_summary(model_name, limits, chat)
         return True
     if _local_command(text, limits, chat):
         return False
     if line.startswith("/"):
         print(UNKNOWN_COMMAND.format(name=text.split()[0]), file=sys.stderr)
         return False
-    _paid_turn(model_name, text, limits, chat)
+    reply = complete_turn(model_name, text, limits, chat)
+    if reply is not None:
+        print(reply)
     return False
 
 
@@ -391,65 +344,6 @@ def _local_command(text: str, limits: ModelLimits, chat: ActiveChat) -> bool:
         or _time_command(text)
         or _help_command(text)
     )
-
-
-def _paid_turn(
-    model_name: str,
-    text: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-) -> None:
-    """Send an ordinary line to the model unless a usage budget is reached.
-
-    The budgets are checked before the summarizer and again before the chat
-    request. A refused, failed or interrupted line saves no turn and is not
-    retried. A failed or interrupted line may be kept as a draft; a refusal
-    never changes the draft. Without provider configuration the line is
-    refused first: no tokens are counted and no usage or draft is written.
-    """
-    if not _provider_ready(chat) or not _budget_open(chat):
-        return
-    # Resolve chat configuration before a rolling summary can use the model.
-    try:
-        _ = limits.style.instructions
-    except ConversationConfigError as exc:
-        print(str(exc), file=sys.stderr)
-        return
-    reply = _model_reply(model_name, text, limits, chat)
-    if reply is None:
-        return
-    _record_usage(chat, reply.usage)
-    _save_turn(chat, reply.produced)
-    chat.history = reply.history
-    print(reply.text)
-
-
-def _model_reply(
-    model_name: str,
-    text: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-) -> ModelReply | None:
-    """Return the chat reply, or None when the line is refused, failed or interrupted.
-
-    Only the model requests are covered by the interrupt handler, not the
-    save of a completed turn.
-    """
-    try:
-        summary, outgoing = _summary_context(model_name, limits, chat)
-        if not _budget_open(chat):
-            return None
-        return _reply(
-            model_name,
-            _recall_prompt(text, summary, limits, chat),
-            outgoing,
-            limits,
-            chat,
-        )
-    except KeyboardInterrupt:
-        print(INTERRUPTED_MESSAGE, file=sys.stderr)
-        _save_draft(chat, text)
-        return None
 
 
 def _session_command(text: str, limits: ModelLimits, chat: ActiveChat) -> bool:
@@ -536,17 +430,6 @@ def _discard_draft(chat: ActiveChat) -> None:
         print(str(exc), file=sys.stderr)
         return
     print(DRAFT_DISCARDED if removed else NO_DRAFT)
-
-
-def _save_draft(chat: ActiveChat, text: str) -> None:
-    if not chat.save_failed_input:
-        return
-    try:
-        chat.store.save_draft(chat.user_id, chat.session_id, text)
-    except StorageError as exc:
-        print(f"Draft not saved: {exc}", file=sys.stderr)
-        return
-    print(DRAFT_SAVED_MESSAGE, file=sys.stderr)
 
 
 def _command_parts(text: str) -> tuple[str, list[str]]:
@@ -816,272 +699,79 @@ _MEMORY_HANDLERS = {
 }
 
 
-def _save_turn(chat: ActiveChat, messages: list[ModelMessage]) -> None:
+def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
+    voice = LocalVoice(
+        Path(os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL).expanduser(),
+        Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
+        os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
+    )
     try:
-        chat.store.append_turn(chat.user_id, chat.session_id, messages)
-    except StorageError as exc:
-        print(str(exc), file=sys.stderr)
+        voice.check()
+    except VoiceError as exc:
+        _report(str(exc))
         raise SystemExit(1) from exc
 
-
-def _summary_context(
-    model_name: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-) -> tuple[str, list[ModelMessage]]:
-    """Return the summary text and the turns to send, refreshing it when due.
-
-    With summaries off, nothing is read and the history is unchanged.
-    """
-    if limits.summary_after_turns <= 0:
-        return "", chat.history
-    try:
-        state = _summary_state(chat)
-    except StorageError as exc:
-        print(f"Warning: {exc}", file=sys.stderr)
-        return "", chat.history
-    state = _refresh_summary(model_name, limits, chat, state)
-    count = sendable_turns(state.total, limits.max_history_turns, state.covered)
-    return state.text, recent_turns(chat.history, count)
-
-
-def _summary_state(chat: ActiveChat) -> _SummaryState:
-    stored = chat.store.load_summary(chat.user_id, chat.session_id)
-    total = chat.store.turn_count(chat.user_id, chat.session_id)
-    if stored is None:
-        return _SummaryState("", 0, total)
-    return _SummaryState(stored[0], stored[1], total)
-
-
-def _refresh_summary(
-    model_name: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-    state: _SummaryState,
-) -> _SummaryState:
-    """Make at most one summarizer request when enough older turns are uncovered.
-
-    A failure or Ctrl+C stops further summary requests in this process; the
-    interrupt is passed on to the current line.
-    """
-    span = summary_span(
-        state.total,
-        limits.max_history_turns,
-        state.covered,
-        limits.summary_after_turns,
-    )
-    if chat.summary_failed or span is None:
-        return state
-    try:
-        text = _summarize(model_name, limits, chat, state, span)
-    except AgentRequestError as exc:
-        _record_usage(chat, exc.usage)
-        return _summary_skipped(chat, state, exc)
-    except StorageError as exc:
-        return _summary_skipped(chat, state, exc)
-    except KeyboardInterrupt:
-        chat.summary_failed = True
-        raise
-    count = span[1] - span[0] + 1
-    noun = "turn" if count == 1 else "turns"
-    print(f"Summarized {count} earlier {noun}.", file=sys.stderr)
-    return _SummaryState(text, span[1], state.total)
-
-
-def _summary_skipped(
-    chat: ActiveChat, state: _SummaryState, exc: Exception
-) -> _SummaryState:
-    chat.summary_failed = True
-    print(f"Warning: summary skipped. {exc}", file=sys.stderr)
-    return state
-
-
-def _summarize(
-    model_name: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-    state: _SummaryState,
-    span: tuple[int, int],
-) -> str:
-    older = chat.store.load_turns(chat.user_id, chat.session_id, span[0], span[1])
-    text, usage = request_summary(
-        model_name, state.text, summary_transcript(older), limits
-    )
-    _record_usage(chat, usage)
-    chat.store.save_summary(chat.user_id, chat.session_id, text, span[1])
-    return text
-
-
-def _final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
-    """Summarize the selected session's new turns for /exit --summarize.
-
-    At most one summarizer request is made, over every saved turn the stored
-    summary does not cover, including the recent-history window. Any refusal
-    or failure is reported once and never stops the exit.
-    """
-    if limits.summary_after_turns <= 0:
-        print(SUMMARY_DISABLED, file=sys.stderr)
-        return
-    if chat.summary_failed:
+    last_reply = None
+    while True:
         print(
-            "Final summary skipped after an earlier summary failure.", file=sys.stderr
+            "Enter to speak, /replay to hear the last reply, /exit to quit.", flush=True
         )
-        return
+        line = _read_line()
+        if line is None or line.strip() == EXIT_COMMAND:
+            return
+        if line.strip() == "/replay":
+            if last_reply is None:
+                _report("No voice reply to replay.")
+            else:
+                _speak(voice, last_reply)
+        elif not line.strip():
+            reply = _voice_turn(voice, model_name, limits, chat)
+            if reply is not None:
+                last_reply = reply
+                print(reply, flush=True)
+                _speak(voice, reply)
+        else:
+            _report("Press Enter to record, or type /replay or /exit.")
+
+
+def _voice_turn(
+    voice: LocalVoice, model_name: str, limits: ModelLimits, chat: ActiveChat
+) -> str | None:
+    print("Listening. Speak now, then pause.", flush=True)
     try:
-        state = _summary_state(chat)
-    except StorageError as exc:
-        print(f"Warning: final summary skipped. {exc}", file=sys.stderr)
-        return
-    new_turns = state.total - state.covered
-    if new_turns < limits.summary_after_turns:
-        print(
-            f"Too few new turns to summarize: {max(new_turns, 0)} of "
-            f"{limits.summary_after_turns} needed.",
-            file=sys.stderr,
-        )
-        return
-    if _provider_ready(chat) and _budget_open(chat):
-        _attempt_final_summary(model_name, limits, chat, state)
-
-
-def _attempt_final_summary(
-    model_name: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-    state: _SummaryState,
-) -> None:
-    span = (state.covered + 1, state.total)
-    try:
-        _summarize(model_name, limits, chat, state, span)
-    except AgentRequestError as exc:
-        _record_usage(chat, exc.usage)
-        _final_summary_failed(chat, exc)
-    except StorageError as exc:
-        _final_summary_failed(chat, exc)
-    except KeyboardInterrupt:
-        chat.summary_failed = True
-        print("Final summary interrupted.", file=sys.stderr)
-    else:
-        count = span[1] - span[0] + 1
-        noun = "turn" if count == 1 else "turns"
-        print(f"Summarized {count} new {noun}.", file=sys.stderr)
-
-
-def _final_summary_failed(chat: ActiveChat, exc: Exception) -> None:
-    chat.summary_failed = True
-    print(f"Warning: final summary skipped. {exc}", file=sys.stderr)
-
-
-def _recall_prompt(
-    text: str,
-    summary: str,
-    limits: ModelLimits,
-    chat: ActiveChat,
-) -> RecalledPrompt:
-    """Attach the summary and current matching facts to the question."""
-    return RecalledPrompt(text, _recalled_facts(text, limits, chat), summary)
-
-
-def _recalled_facts(
-    text: str, limits: ModelLimits, chat: ActiveChat
-) -> tuple[str, ...]:
-    if limits.max_recalled_memories <= 0:
-        return ()
-    try:
-        records = list_memories(chat.store, chat.user_id)
-    except StorageError as exc:
-        print(str(exc), file=sys.stderr)
-        return ()
-    return tuple(select_fact_texts(text, records, limits.max_recalled_memories))
-
-
-def _reply(
-    model_name: str,
-    prompt: RecalledPrompt,
-    history: list[ModelMessage],
-    limits: ModelLimits,
-    chat: ActiveChat,
-) -> ModelReply | None:
-    """Return the reply, or None after printing why the request failed."""
-    try:
-        return request_reply(model_name, chat.user_id, prompt, history, limits)
-    except AgentRequestError as exc:
-        _record_usage(chat, exc.usage)
-        print(f"Agent request failed: {exc}", file=sys.stderr)
-        _save_draft(chat, prompt.text)
+        text = voice.listen()
+    except VoiceError as exc:
+        _report(str(exc))
         return None
+    except KeyboardInterrupt:
+        _report("Recording or transcription cancelled.")
+        return None
+    if not text:
+        _report("No speech recognized.")
+        return None
+    print(f"You: {text}", flush=True)
+    return _spoken_reply(text, model_name, limits, chat)
 
 
-def _today() -> str:
-    return tools.read_local_clock().date().isoformat()
+def _spoken_reply(
+    text: str, model_name: str, limits: ModelLimits, chat: ActiveChat
+) -> str | None:
+    if text.startswith("/"):
+        _report("Spoken slash commands are ignored.")
+        return None
+    if text.casefold().rstrip(".?!") == "котра година":
+        try:
+            return tools.spoken_ukrainian_time()
+        except tools.ClockReadError as exc:
+            _report(str(exc))
+            return None
+    return complete_turn(model_name, text, limits, chat)
 
 
-def _budget_open(chat: ActiveChat) -> bool:
-    """Return whether a paid request may be sent. Print the reason when not.
-
-    With no limit enabled nothing is read. The daily budget is checked first,
-    then the session budget. If a counter cannot be determined, or an earlier
-    recording failed, no request is sent.
-    """
-    if not (chat.budget.enabled or chat.session_budget.enabled):
-        return True
-    if chat.usage_untrusted:
-        print(UNTRUSTED_MESSAGE, file=sys.stderr)
-        return False
-    return _daily_open(chat) and _session_open(chat)
-
-
-def _daily_open(chat: ActiveChat) -> bool:
-    if not chat.budget.enabled:
-        return True
+def _speak(voice: LocalVoice, text: str) -> None:
     try:
-        used = UsageCounts(*chat.store.daily_usage(_today()))
-    except (StorageError, tools.ClockReadError) as exc:
-        print(str(exc), file=sys.stderr)
-        return False
-    limit = blocking_limit(used, chat.budget)
-    if limit is None:
-        return True
-    print(refusal_message(limit, used, chat.budget), file=sys.stderr)
-    return False
-
-
-def _session_open(chat: ActiveChat) -> bool:
-    if not chat.session_budget.enabled:
-        return True
-    try:
-        used = UsageCounts(*chat.store.session_usage(chat.user_id, chat.session_id))
-    except StorageError as exc:
-        print(str(exc), file=sys.stderr)
-        return False
-    limit = blocking_limit(used, chat.session_budget)
-    if limit is None:
-        return True
-    print(session_refusal_message(limit, used, chat.session_budget), file=sys.stderr)
-    return False
-
-
-def _record_usage(chat: ActiveChat, usage: UsageCounts | None) -> None:
-    """Add a completed run's reported usage to each enabled set of counters."""
-    if usage is None:
-        return
-    if chat.budget.enabled:
-        _record_daily(chat, usage)
-    if chat.session_budget.enabled:
-        _record_session(chat, usage)
-
-
-def _record_daily(chat: ActiveChat, usage: UsageCounts) -> None:
-    try:
-        chat.store.add_daily_usage(_today(), *usage)
-    except (StorageError, tools.ClockReadError) as exc:
-        chat.usage_untrusted = True
-        print(f"Warning: daily usage was not recorded. {exc}", file=sys.stderr)
-
-
-def _record_session(chat: ActiveChat, usage: UsageCounts) -> None:
-    try:
-        chat.store.add_session_usage(chat.user_id, chat.session_id, *usage)
-    except StorageError as exc:
-        chat.usage_untrusted = True
-        print(f"Warning: session usage was not recorded. {exc}", file=sys.stderr)
+        voice.speak(text)
+    except VoiceError as exc:
+        _report(f"{exc} Type /replay to hear this reply again.")
+    except KeyboardInterrupt:
+        _report("Speech interrupted. Type /replay to hear this reply again.")

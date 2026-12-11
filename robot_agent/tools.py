@@ -39,3 +39,54 @@ def current_local_time() -> str:
     Do not estimate the current time from prior knowledge.
     """
     return format_local_timestamp(read_local_clock())
+
+
+# The Ukrainian Piper grapheme voice accepts letters. Spell out clock values
+# so that it can pronounce the numbers even without a number normalizer.
+_SMALL_NUMBERS = (
+    "нуль",
+    "одна",
+    "дві",
+    "три",
+    "чотири",
+    "п'ять",
+    "шість",
+    "сім",
+    "вісім",
+    "дев'ять",
+    "десять",
+    "одинадцять",
+    "дванадцять",
+    "тринадцять",
+    "чотирнадцять",
+    "п'ятнадцять",
+    "шістнадцять",
+    "сімнадцять",
+    "вісімнадцять",
+    "дев'ятнадцять",
+)
+_TENS = ("", "", "двадцять", "тридцять", "сорок", "п'ятдесят")
+
+
+def _clock_amount(number: int, forms: tuple[str, str, str]) -> str:
+    unit = number % 10
+    if number < 20:
+        words = _SMALL_NUMBERS[number]
+    else:
+        words = _TENS[number // 10]
+        if unit:
+            words += " " + _SMALL_NUMBERS[unit]
+    noun = forms[2]
+    if not 11 <= number % 100 <= 14:
+        if unit == 1:
+            noun = forms[0]
+        elif 2 <= unit <= 4:
+            noun = forms[1]
+    return f"{words} {noun}"
+
+
+def spoken_ukrainian_time() -> str:
+    moment = read_local_clock()
+    hours = _clock_amount(moment.hour, ("година", "години", "годин"))
+    minutes = _clock_amount(moment.minute, ("хвилина", "хвилини", "хвилин"))
+    return f"Зараз {hours} та {minutes}."
