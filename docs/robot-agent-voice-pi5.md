@@ -1,0 +1,153 @@
+# Talk to robot-agent on a MacBook or Raspberry Pi 5
+
+Start on a MacBook with its built-in microphone and speakers. After setup, press
+Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
+the agent's reply. You hear the reply before recording can start again. The same
+command works on 64-bit Raspberry Pi OS.
+
+## 1. Install the native programs
+
+**MacBook.** In Terminal, run `uname -m` to check your architecture. On a
+supported Apple Silicon Mac with Homebrew, use:
+
+```bash
+brew install python@3.12 sox whisper.cpp
+command -v rec play whisper-cli
+```
+
+In **System Settings → Sound**, select the MacBook microphone and speakers.
+Allow microphone access for the app hosting the terminal under **Privacy &
+Security → Microphone**. If using Cursor's integrated terminal, grant access
+to Cursor, or run the first test in Terminal. Reopen the app after changing
+permission if recording still fails.
+
+**Intel Mac.** Piper 1.9.0 publishes both x86-64 and arm64 macOS wheels. Use
+native Python 3.12, and let pip select a compatible ONNX Runtime wheel. Python,
+Homebrew, and native dependencies must support your macOS release. Homebrew
+lists Apple Silicon bottles for whisper.cpp. If the formula is unavailable for
+your Intel Mac, install SoX and CMake and use the CPU build below. A recent OS
+with Xcode Command Line Tools is the practical starting point. An Apple Silicon
+terminal running under Rosetta can report x86_64; use a native terminal and
+interpreter where possible. Check the interpreter with
+`python3.12 -c 'import platform; print(platform.machine())'`.
+
+**Raspberry Pi 5.** Use 64-bit Raspberry Pi OS and the project's Python 3.12
+interpreter. Install the native tools and follow the CPU build. The M.2 HAT+
+can stay installed. [Pi audio connections](pi-audio-connections.md)
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake git curl sox libsox-fmt-alsa
+```
+
+**CPU build for Pi or an Intel Mac without a Whisper bottle.** Run once, then
+keep the build directory and add its bin directory to PATH in any terminal
+that starts the agent. This builds only the CLI and the libraries it needs.
+
+```bash
+mkdir -p "$HOME/.local/src"
+git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp.git "$HOME/.local/src/whisper.cpp"
+cmake -S "$HOME/.local/src/whisper.cpp" -B "$HOME/.local/src/whisper.cpp/build" -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF
+cmake --build "$HOME/.local/src/whisper.cpp/build" --config Release --target whisper-cli -j 2
+export PATH="$HOME/.local/src/whisper.cpp/build/bin:$PATH"
+whisper-cli --help
+```
+
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) · [Homebrew formula](https://formulae.brew.sh/formula/whisper.cpp) · [SoX](https://formulae.brew.sh/formula/sox) · [Piper wheels](https://pypi.org/project/piper-tts/1.9.0/#files)
+
+## 2. Install Python packages and download the two models
+
+Run from the repository root. Use your existing project venv if you have one.
+The voice requirements add Piper. The text CLI only needs `requirements.txt`.
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r requirements-voice.txt
+mkdir -p .voice-models
+curl --fail --location --retry 3 --output .voice-models/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
+python -m piper_tts.download_voices --data-dir .voice-models uk_UA-ukrainian_tts-medium
+```
+
+Whisper `base` is multilingual. English-only models ending in `.en.bin` cannot
+transcribe Ukrainian. Piper needs both `uk_UA-ukrainian_tts-medium.onnx` and
+`uk_UA-ukrainian_tts-medium.onnx.json` in the same directory. Download the models
+once per machine. For the first offline test, the defaults below work without
+editing any configuration files.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `AGENT_WHISPER_MODEL` | `.voice-models/ggml-base.bin` | Local whisper.cpp model path |
+| `AGENT_STT_LANGUAGE` | `uk` | Language passed to Whisper for transcription |
+| `AGENT_PIPER_MODEL` | `.voice-models/uk_UA-ukrainian_tts-medium.onnx` | Local TTS voice path |
+| `AGENT_REPLY_LANGUAGE` | `uk` | Existing language setting for the chat model |
+| `OPENAI_API_KEY`, `OPENAI_MODEL` | Operator configuration | Required for ordinary conversational answers |
+
+Use a matching STT language, chat language and Piper voice when changing
+languages. The bundled Ukrainian Piper model includes three speakers and the
+agent uses the model's default. [Whisper model files](https://huggingface.co/ggerganov/whisper.cpp/tree/main) · [Ukrainian voice files](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium) · [Listen to voice samples](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium/samples)
+
+## 3. Run the first conversation
+
+1. **Check the engines for free.** From the repository root run
+   `python -m eval.voice_smoke`. It uses the default model paths, synthesizes
+   a known Ukrainian phrase, converts it to mono 16 kHz audio, and transcribes
+   it back. It uses temporary files, without a microphone, speakers or OpenAI.
+2. **Check your real microphone and speakers for free.** Run
+   `python -m robot_agent --voice`. Press Enter, say **«Котра година?»** and
+   pause. The recognized phrase is displayed. This exact Ukrainian question
+   gets a spoken local-clock answer and creates no paid request or saved turn.
+   You can leave OpenAI unconfigured for this test. If the transcription is
+   different, read the line printed after `You:` and try again.
+3. **Try your existing agent.** Set `OPENAI_API_KEY` and `OPENAI_MODEL` in your
+   environment or project `.env` and restart. You can copy `.env.example` to
+   `.env` if one does not exist. Say **«У п'ятницю їду до Львова»**, then start
+   the next turn and ask **«До якого міста я їду?»**. Both turns use the same
+   selected session and configured usage limits. To isolate the trial, set
+   `AGENT_DB_PATH` to a separate local SQLite path before starting.
+4. Type `/replay` to speak the most recent answer again in this voice process.
+   Replay can recover from a disconnected speaker or interrupted playback. It
+   does not call the chat model or append another turn. Type `/exit` to quit.
+   Use `python -m robot_agent` for the regular terminal and profile commands.
+
+## 4. What happens during one turn
+
+| Stage | Operation |
+| --- | --- |
+| Capture | Enter starts SoX on the default input. It stops after about 1.2 seconds of quiet following speech or after 15 seconds of input. Ctrl+C cancels capture. |
+| Transcribe | whisper.cpp reads a local mono PCM16 WAV at 16 kHz. Silence, an empty transcript, and standalone non-speech markers give the microphone back to the user. |
+| Answer | The explicit time question reads the local clock. Ordinary transcribed text goes through the same chat operation used by the terminal. The application supplies user and session identity. A spoken slash command does not execute. |
+| Save | A completed chat turn is stored once in SQLite, including its text and model-tool exchanges. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
+| Speak | Piper synthesizes the reply locally and SoX plays the WAV. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
+
+Speech recognition and synthesis have no per-minute API charge. General
+conversation still uses the existing paid text provider, which receives the
+transcript and relevant text context. The voice adapter keeps raw audio on the
+machine. Models are started per utterance in this first version; measure this
+cost on the Pi before optimizing. Hailo, a wake word and continuously listening
+to the room are independent of the push-to-talk prototype.
+
+## 5. Troubleshooting and measuring readiness
+
+- **Recording failed or stayed silent.** Check microphone permission, the
+  selected default input, mute and input level. Speak near the mic and away
+  from the Pi fan. The silence detector uses a 1% amplitude threshold.
+  On the Pi, `arecord -l` and `aplay -l` list capture and playback devices
+  when `alsa-utils` is installed. Select the USB device as the OS default.
+- **Isolate a bad input or output.** In a temporary directory, run
+  `rec -q -c 1 -r 16000 -b 16 mic-test.wav trim 0 5` and then
+  `play mic-test.wav`. You should hear your own voice. You can transcribe the
+  same file with `whisper-cli -m /absolute/path/to/ggml-base.bin -l uk -f mic-test.wav`.
+  Delete this manually made diagnostic file when finished.
+- **Piper setup failed.** Activate the venv, check `python -m pip show piper-tts`
+  and confirm both voice files exist. Use `python -m piper_tts -m /absolute/path/to/voice.onnx -f reply.wav -- 'Привіт!'`
+  and `play reply.wav` to check synthesis separately from playback. A successful
+  file-only smoke test verifies the engines; physical audio still depends on the
+  selected device.
+- **Measure on each machine.** Try ten short phrases including a name, a
+  number and a city, then silence and fan noise. Record transcription errors,
+  mic distance, end-of-speech to first audible reply, and the time spent in STT,
+  the chat provider and TTS. Use the same recordings to compare multilingual
+  `tiny` and `base`. The first practical milestone is two related spoken turns
+  with context, understandable Ukrainian output, and no recording of the robot's
+  own reply.
