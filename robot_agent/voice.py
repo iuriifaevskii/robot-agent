@@ -1,5 +1,6 @@
 """Local, half-duplex audio for the voice CLI. No model credentials are needed."""
 
+import json
 import re
 import shutil
 import subprocess
@@ -125,7 +126,7 @@ class LocalVoice:
                 "-f",
                 str(output),
             ],
-            text=text,
+            text=_synthesis_text(text, self.piper_model),
         )
         try:
             with wave.open(str(output), "rb") as wav:
@@ -139,6 +140,29 @@ class LocalVoice:
             audio = Path(tmp) / "reply.wav"
             self.synthesize(text, audio)
             _run("Playback (check the output device)", ["play", "-q", str(audio)])
+
+
+def _synthesis_text(text: str, model: Path) -> str:
+    """Adapt unsupported uppercase letters for Piper's case-sensitive text voices."""
+    try:
+        config = json.loads(Path(f"{model}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise VoiceError("Piper could not read the voice configuration.") from exc
+    if not isinstance(config, dict):
+        raise VoiceError("Piper voice configuration must be a JSON object.")
+    if config.get("phoneme_type") != "text":
+        return text
+    symbols = config.get("phoneme_id_map", {})
+    if not isinstance(symbols, dict):
+        raise VoiceError("Piper voice configuration has an invalid alphabet.")
+    # Ukrainian grapheme voices omit capital letters. Piper drops unknown
+    # codepoints, e.g. the initial consonant in a greeting or proper name.
+    forms = {}
+    for char in set(text).difference(symbols):
+        candidate = "'" if char in ("\u2019", "\u02bc") else char.lower()
+        if candidate in symbols:
+            forms[ord(char)] = candidate
+    return text.translate(forms)
 
 
 def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> None:

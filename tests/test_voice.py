@@ -1,5 +1,6 @@
 """Voice mode uses the existing chat and never submits audio or retries a turn."""
 
+import json
 import subprocess
 import wave
 from datetime import UTC, datetime
@@ -154,7 +155,9 @@ def test_capture_cleans_files_and_filters_non_speech(
 
 
 @pytest.mark.parametrize("stage", ["rec", "whisper-cli", "piper_tts", "play"])
-def test_native_stage_failure_cleans_up(monkeypatch, stage):
+def test_native_stage_failure_cleans_up(monkeypatch, tmp_path, stage):
+    engine = LocalVoice(piper_model=tmp_path / "voice.onnx")
+    Path(f"{engine.piper_model}.json").write_text("{}", encoding="utf-8")
     files = []
 
     def run(args, **_kwargs):
@@ -174,7 +177,7 @@ def test_native_stage_failure_cleans_up(monkeypatch, stage):
         if stage in ("rec", "whisper-cli"):
             LocalVoice().listen()
         else:
-            LocalVoice().speak("Привіт!")
+            engine.speak("Привіт!")
     assert files and all(not path.exists() for path in files)
 
 
@@ -199,3 +202,23 @@ def test_voice_setup_is_optional_and_reports_missing_components(monkeypatch, tmp
         engine.check()
     Path(f"{engine.piper_model}.json").touch()
     engine.check()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [("text", "привіт, олено! п'ять."), ("espeak", "Привіт, Олено! П\u2019ять.")],
+)
+def test_piper_speaks_capitals_and_names_in_a_ukrainian_reply(
+    monkeypatch, tmp_path, kind, expected
+):
+    engine = LocalVoice(piper_model=tmp_path / "voice.onnx")
+    config = {"phoneme_type": kind, "phoneme_id_map": dict.fromkeys("по'", [1])}
+    Path(f"{engine.piper_model}.json").write_text(json.dumps(config), encoding="utf-8")
+    output = tmp_path / "spoken.wav"
+
+    def run(stage, args, *, text):
+        assert text == expected
+        write_wav(output, 4000)
+
+    monkeypatch.setattr(voice, "_run", run)
+    engine.synthesize("Привіт, Олено! П\u2019ять.", output)
