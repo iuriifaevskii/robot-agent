@@ -1,0 +1,245 @@
+"""Speech and serial timing tests with a simulated output device clock."""
+
+import struct
+import sys
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from robot_agent import mouth
+from robot_agent.voice import VoiceError
+
+
+class Clock:
+    def __init__(self):
+        self.now = 10.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class FakeAudio:
+    class CallbackStop(Exception):
+        pass
+
+    class PortAudioError(Exception):
+        pass
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.streams = []
+        self.has_dac_times = True
+
+    def check_output_settings(self, **_settings):
+        pass
+
+    def RawOutputStream(self, **settings):
+        stream = BufferedSpeaker(self, settings)
+        self.streams.append(stream)
+        return stream
+
+
+class BufferedSpeaker:
+    """Queue the whole clip ahead of the speaker, like a high-latency device."""
+
+    latency = 0.1
+
+    def __init__(self, audio, settings):
+        self.audio = audio
+        self.settings = settings
+        self.pcm = bytearray()
+        self.closed = False
+        self.active = False
+
+    @property
+    def time(self):
+        return self.audio.clock.now
+
+    def start(self):
+        self.active = True
+        position = 0
+        for frames in (11, 23, 17, 29):
+            buffer = bytearray(frames * 2 * self.settings["channels"])
+            now = self.time + position / self.settings["samplerate"]
+            dac_time = now + self.latency if self.audio.has_dac_times else 0
+            timing = SimpleNamespace(
+                currentTime=now,
+                outputBufferDacTime=dac_time,
+            )
+            try:
+                self.settings["callback"](buffer, frames, timing, None)
+            except self.audio.CallbackStop:
+                self.pcm.extend(buffer)
+                return
+            self.pcm.extend(buffer)
+            position += frames
+        raise AssertionError("Clip exceeded the fake device buffer.")
+
+    def stop(self):
+        self.active = False
+
+    def abort(self):
+        self.active = False
+
+    def close(self):
+        self.closed = True
+
+
+def speech_wav(path):
+    # 25 ms silence, 25 ms quiet stereo in opposite phase, 7 ms loud.
+    samples = [(0, 0)] * 25 + [(1024, -1024)] * 25 + [(20000, -20000)] * 7
+    pcm = b"".join(struct.pack("<hh", *pair) for pair in samples)
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((2, 2, 1000, 0, "NONE", "not compressed"))
+        wav.writeframes(pcm)
+    return pcm
+
+
+class MouthTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        self.audio = FakeAudio(self.clock)
+        self.report = Mock()
+        self.port = Mock()
+        self.packets = []
+
+        def write(packet):
+            self.packets.append((self.clock.now, packet))
+            return len(packet)
+
+        self.port.write.side_effect = write
+        self.serial = Mock()
+        self.serial.Serial.return_value = self.port
+        self.enterContext(patch.object(mouth, "time", self.clock))
+        self.enterContext(
+            patch.dict(sys.modules, serial=self.serial, sounddevice=self.audio)
+        )
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(directory) / "reply.wav"
+        self.pcm = speech_wav(self.path)
+
+    def test_both_transports_sync_levels_to_output_and_keep_the_port_for_replay(self):
+        for port in ("/dev/cu.usbmodem101", "/dev/ttyAMA0"):
+            with self.subTest(port=port):
+                self.serial.reset_mock()
+                self.packets.clear()
+                self.clock.now = 10
+                with mouth.mouth_playback(port, self.report) as play:
+                    origin = self.clock.now
+                    self.assertEqual(origin, 12 if port.startswith("/dev/cu.") else 10)
+                    self.assertEqual(self.packets, [(origin, b"\nS\n")])
+                    self.packets.clear()
+                    play(self.path)
+                    self.assertEqual(
+                        [p for _, p in self.packets],
+                        [b"0\n", b"115\n", b"255\n", b"S\n"],
+                    )
+                    for (t, _), offset in zip(
+                        self.packets, (0.100, 0.125, 0.150, 0.157), strict=True
+                    ):
+                        self.assertAlmostEqual(t - origin, offset)
+                    rendered = self.audio.streams[-1].pcm
+                    self.assertEqual(rendered[: len(self.pcm)], self.pcm)
+                    self.assertFalse(any(rendered[len(self.pcm) :]))
+                    play(self.path)
+                self.serial.Serial.assert_called_once_with(
+                    port, baudrate=115200, timeout=0, write_timeout=0.025
+                )
+                self.port.close.assert_called_once()
+                self.assertTrue(self.audio.streams[-1].closed)
+
+    def test_fixed_rate_speaker_uses_converted_pcm_for_both_outputs(self):
+        self.audio.check_output_settings = Mock(side_effect=self.audio.PortAudioError())
+        self.audio.query_devices = Mock(
+            return_value={"default_samplerate": 2000, "max_output_channels": 2}
+        )
+        converted_paths = []
+
+        def convert(args, **_options):
+            self.assertEqual(args[2:8], ["-r", "2000", "-c", "2", "-b", "16"])
+            path = Path(args[-1])
+            converted_paths.append(path)
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((2, 2, 2000, 0, "NONE", "not compressed"))
+                wav.writeframes(bytes(4 * 50))
+
+        with (
+            patch.object(mouth.subprocess, "run", side_effect=convert),
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            play(self.path)
+        self.assertEqual(self.audio.streams[0].settings["samplerate"], 2000)
+        self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"0\n", b"S\n"])
+        self.assertFalse(converted_paths[0].exists())
+
+    def test_device_without_dac_timestamp_uses_its_reported_latency(self):
+        self.audio.has_dac_times = False
+        with mouth.mouth_playback("/dev/ttyAMA0", self.report) as play:
+            play(self.path)
+        self.assertAlmostEqual(self.packets[1][0], 10.1)
+
+    def test_disabled_missing_dependency_and_missing_port_use_ordinary_audio(self):
+        with patch.object(mouth, "play_wav") as ordinary:
+            with mouth.mouth_playback("", self.report) as play:
+                play(self.path)
+            self.serial.Serial.assert_not_called()
+            self.report.assert_not_called()
+            with (
+                patch.dict(sys.modules, {"sounddevice": None}),
+                mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+            ):
+                play(self.path)
+            self.serial.Serial.side_effect = OSError("port busy")
+            with mouth.mouth_playback("/dev/ttyAMA0", self.report) as play:
+                play(self.path)
+            self.assertEqual(ordinary.call_count, 3)
+            self.assertEqual(self.report.call_count, 2)
+            self.assertFalse(self.audio.streams)
+
+    def test_output_open_failure_falls_back_before_any_audio_is_played(self):
+        self.audio.RawOutputStream = Mock(side_effect=self.audio.PortAudioError())
+        with (
+            patch.object(mouth, "play_wav") as ordinary,
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            play(self.path)
+            ordinary.assert_called_once_with(self.path)
+        self.report.assert_called_once()
+        self.assertEqual([p for _, p in self.packets], [b"\nS\n"])
+
+    def test_unplug_finishes_this_audio_once_and_next_reply_uses_sox(self):
+        with (
+            patch.object(mouth, "play_wav") as ordinary,
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            self.port.write.side_effect = OSError("unplugged")
+            play(self.path)
+            self.assertEqual(self.audio.streams[0].pcm[: len(self.pcm)], self.pcm)
+            self.assertTrue(self.audio.streams[0].closed)
+            ordinary.assert_not_called()
+            play(self.path)
+            ordinary.assert_called_once_with(self.path)
+        self.report.assert_called_once()
+
+    def test_cancel_and_audio_failure_stop_the_mouth_without_replaying(self):
+        for failure in (KeyboardInterrupt(), self.audio.PortAudioError("output lost")):
+            with (
+                self.subTest(failure=type(failure)),
+                patch.object(mouth, "play_wav") as ordinary,
+            ):
+                self.packets.clear()
+                with (
+                    mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+                    patch.object(self.clock, "sleep", side_effect=failure),
+                    self.assertRaises((KeyboardInterrupt, VoiceError)),
+                ):
+                    play(self.path)
+                self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"S\n"])
+                self.assertTrue(self.audio.streams[-1].closed)
+                ordinary.assert_not_called()

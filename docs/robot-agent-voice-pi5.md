@@ -3,7 +3,8 @@
 Start on a MacBook with its built-in microphone and speakers. After setup, press
 Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
 the agent's reply. You hear the reply before recording can start again. The same
-command works on 64-bit Raspberry Pi OS.
+command works on 64-bit Raspberry Pi OS. For the optional Uno display, see
+[32×16 LED mouth, Mac USB and Pi 5 UART](led-mouth.md).
 
 ## 1. Install the native programs
 
@@ -130,14 +131,13 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 | Transcribe | whisper.cpp reads a local mono PCM16 WAV at 16 kHz. Silence, an empty transcript, and standalone non-speech markers give the microphone back to the user. |
 | Answer | The explicit time question reads the local clock. Ordinary transcribed text goes through the same chat operation used by the terminal. The application supplies user and session identity. A spoken slash command does not execute. |
 | Save | A completed chat turn is stored once in SQLite, including its text and model-tool exchanges. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
-| Speak | Piper synthesizes the reply locally and SoX plays the WAV. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
+| Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
 Speech recognition and synthesis have no per-minute API charge. General
 conversation still uses the existing paid text provider, which receives the
 transcript and relevant text context. The voice adapter keeps raw audio on the
 machine. Each utterance starts the models afresh. Measure this startup cost on
-the Pi before keeping them in memory. Later eye and mouth animations can
-follow the actual recording, processing and playback start/end events. Hailo, a wake word and continuously listening
+the Pi before keeping them in memory. The optional mouth follows only reply playback. Hailo, a wake word and continuously listening
 to the room are independent of the push-to-talk prototype.
 
 ## 5. Troubleshooting and measuring readiness
