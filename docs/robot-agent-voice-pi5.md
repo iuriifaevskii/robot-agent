@@ -25,14 +25,16 @@ permission if recording still fails.
 native Python 3.12, and let pip select a compatible ONNX Runtime wheel. Python,
 Homebrew, and native dependencies must support your macOS release. Homebrew
 lists Apple Silicon bottles for whisper.cpp. If the formula is unavailable for
-your Intel Mac, install SoX and CMake and use the CPU build below. A recent OS
+your Intel Mac, install the prerequisites with `brew install python@3.12 sox cmake`
+and use the CPU build below. A recent OS
 with Xcode Command Line Tools is the practical starting point. An Apple Silicon
 terminal running under Rosetta can report x86_64; use a native terminal and
 interpreter where possible. Check the interpreter with
 `python3.12 -c 'import platform; print(platform.machine())'`.
 
 **Raspberry Pi 5.** Use 64-bit Raspberry Pi OS and the project's Python 3.12
-interpreter. Install the native tools and follow the CPU build. The M.2 HAT+
+interpreter. If the OS provides a different Python, see the venv option
+in section 2. Install the native tools and follow the CPU build. The M.2 HAT+
 can stay installed. [Pi audio connections](pi-audio-connections.md)
 
 ```bash
@@ -60,6 +62,12 @@ whisper-cli --help
 Run from the repository root. Use your existing project venv if you have one.
 The voice requirements add Piper. The text CLI only needs `requirements.txt`.
 
+On a fresh Pi where `python3.12` is missing, one option is to install `pipx`
+with `sudo apt install pipx`, then run
+`pipx run --spec uv uv venv --python 3.12 --seed .venv` from the repo root.
+This creates a venv with Python 3.12 and pip. Continue with the activation line
+of the block below. [Python versions in uv](https://docs.astral.sh/uv/concepts/python-versions/)
+
 ```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
@@ -84,8 +92,12 @@ editing any configuration files.
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Operator configuration | Required for ordinary conversational answers |
 
 Use a matching STT language, chat language and Piper voice when changing
-languages. The bundled Ukrainian Piper model includes three speakers and the
-agent uses the model's default. [Whisper model files](https://huggingface.co/ggerganov/whisper.cpp/tree/main) · [Ukrainian voice files](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium) · [Listen to voice samples](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium/samples)
+languages. The recommended Ukrainian Piper model includes Lada, Mykyta and
+Tetiana. The agent uses its default speaker, Lada. The model's alphabet
+contains lowercase Ukrainian letters. The adapter prepares a spoken copy of
+capitalized words and reads digit strings one digit at a time, preserving leading
+zeros. SQLite keeps the original text. The spoken clock uses full number words.
+Latin abbreviations can sound incomplete with this voice. [Whisper model files](https://huggingface.co/ggerganov/whisper.cpp/tree/main) · [Ukrainian voice files](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium) · [Listen to voice samples](https://huggingface.co/rhasspy/piper-voices/tree/main/uk/uk_UA/ukrainian_tts/medium/samples)
 
 ## 3. Run the first conversation
 
@@ -123,8 +135,9 @@ agent uses the model's default. [Whisper model files](https://huggingface.co/gge
 Speech recognition and synthesis have no per-minute API charge. General
 conversation still uses the existing paid text provider, which receives the
 transcript and relevant text context. The voice adapter keeps raw audio on the
-machine. Models are started per utterance in this first version; measure this
-cost on the Pi before optimizing. Hailo, a wake word and continuously listening
+machine. Each utterance starts the models afresh. Measure this startup cost on
+the Pi before keeping them in memory. Later eye and mouth animations can
+follow the actual recording, processing and playback start/end events. Hailo, a wake word and continuously listening
 to the room are independent of the push-to-talk prototype.
 
 ## 5. Troubleshooting and measuring readiness
@@ -140,7 +153,7 @@ to the room are independent of the push-to-talk prototype.
   same file with `whisper-cli -m /absolute/path/to/ggml-base.bin -l uk -f mic-test.wav`.
   Delete this manually made diagnostic file when finished.
 - **Piper setup failed.** Activate the venv, check `python -m pip show piper-tts`
-  and confirm both voice files exist. Use `python -m piper_tts -m /absolute/path/to/voice.onnx -f reply.wav -- 'Привіт!'`
+  and confirm both voice files exist. Use `python -m piper_tts -m /absolute/path/to/voice.onnx -f reply.wav -- 'привіт!'`
   and `play reply.wav` to check synthesis separately from playback. A successful
   file-only smoke test verifies the engines; physical audio still depends on the
   selected device.
