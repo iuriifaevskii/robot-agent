@@ -15,6 +15,18 @@ DEFAULT_WHISPER_MODEL = Path(".voice-models/ggml-base.bin")
 DEFAULT_PIPER_MODEL = Path(".voice-models/uk_UA-ukrainian_tts-medium.onnx")
 SAMPLE_RATE = 16_000
 MAX_RECORD_SECONDS = 15
+_UKRAINIAN_DIGITS = (
+    "нуль",
+    "один",
+    "два",
+    "три",
+    "чотири",
+    "п'ять",
+    "шість",
+    "сім",
+    "вісім",
+    "дев'ять",
+)
 
 
 class VoiceError(Exception):
@@ -155,6 +167,13 @@ def _synthesis_text(text: str, model: Path) -> str:
     symbols = config.get("phoneme_id_map", {})
     if not isinstance(symbols, dict):
         raise VoiceError("Piper voice configuration has an invalid alphabet.")
+    language = config.get("language")
+    if (
+        isinstance(language, dict)
+        and language.get("family") == "uk"
+        and set("0123456789").isdisjoint(symbols)
+    ):
+        text = re.sub(r"[0-9]+", _speak_digits, text)
     # Ukrainian grapheme voices omit capital letters. Piper drops unknown
     # codepoints, e.g. the initial consonant in a greeting or proper name.
     forms = {}
@@ -163,6 +182,10 @@ def _synthesis_text(text: str, model: Path) -> str:
         if candidate in symbols:
             forms[ord(char)] = candidate
     return text.translate(forms)
+
+
+def _speak_digits(match: re.Match[str]) -> str:
+    return " ".join(_UKRAINIAN_DIGITS[int(digit)] for digit in match[0])
 
 
 def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> None:

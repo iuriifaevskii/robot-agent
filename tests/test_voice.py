@@ -206,13 +206,21 @@ def test_voice_setup_is_optional_and_reports_missing_components(monkeypatch, tmp
 
 @pytest.mark.parametrize(
     ("kind", "expected"),
-    [("text", "привіт, олено! п'ять."), ("espeak", "Привіт, Олено! П\u2019ять.")],
+    [
+        ("text", "привіт, олено! п'ять. код нуль сім."),
+        ("espeak", "Привіт, Олено! П\u2019ять. Код 07."),
+    ],
 )
 def test_piper_speaks_capitals_and_names_in_a_ukrainian_reply(
     monkeypatch, tmp_path, kind, expected
 ):
     engine = LocalVoice(piper_model=tmp_path / "voice.onnx")
-    config = {"phoneme_type": kind, "phoneme_id_map": dict.fromkeys("по'", [1])}
+    symbols = {key: [i] for i, key in enumerate("пок'")}
+    config = {
+        "phoneme_type": kind,
+        "phoneme_id_map": symbols,
+        "language": {"family": "uk"},
+    }
     Path(f"{engine.piper_model}.json").write_text(json.dumps(config), encoding="utf-8")
     output = tmp_path / "spoken.wav"
 
@@ -221,4 +229,4 @@ def test_piper_speaks_capitals_and_names_in_a_ukrainian_reply(
         write_wav(output, 4000)
 
     monkeypatch.setattr(voice, "_run", run)
-    engine.synthesize("Привіт, Олено! П\u2019ять.", output)
+    engine.synthesize("Привіт, Олено! П\u2019ять. Код 07.", output)

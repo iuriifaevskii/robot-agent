@@ -23,7 +23,8 @@ def main() -> None:
         )
         text = voice.transcribe(speech, directory / "recognized")
     print(text)
-    if not any(word in text.casefold() for word in ("привіт", "олена", "україн")):
+    keywords = ("привіт", "олена", "україн")
+    if sum(word in text.casefold() for word in keywords) < 2:
         raise SystemExit("The Ukrainian transcript did not match the test phrase.")
 
 
