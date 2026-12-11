@@ -38,8 +38,9 @@ is installed as a distribution on the Pi.
 ```text
 robot_agent/
   __main__.py   entry point, calls cli.main()
-  cli.py        terminal input/output, configuration checks, turn handling
-                and the local commands
+  cli.py        terminal and voice interaction, configuration and local commands
+  chat.py       shared chat turns, context, usage accounting and persistence
+  voice.py      optional local recording, transcription, synthesis and playback
   agent.py      PydanticAI agent and model calls
   conversation.py  builds the main chat instructions from the bundled prompt,
                 the reply language and the optional operator style file
@@ -61,14 +62,21 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 
 | Module | Responsibility | Why it does not exist yet |
 | --- | --- | --- |
-| `chat.py` | Conversation turns for the current user and session | Turn handling is still in `cli.py` |
-| `commands.py` | Local command dispatcher | `/time`, session and memory commands live in `cli.py`; extract a shared dispatcher when voice needs them (#41) |
+| `commands.py` | Local command dispatcher | `/time`, session and memory commands live in `cli.py`; the first spoken time shortcut uses the existing clock directly |
 | `config.py` | Typed settings loaded from the environment | Configuration checks are still inline in `cli.py` |
 
-Dependency direction: `cli` (and later voice/screen adapters) calls conversation
-operations; those call `agent`, `memory`, `sessions` and `storage`. Lower modules never
-import `cli` or print. Only `cli` reads the environment and talks to the terminal.
+The text and voice modes in `cli` call the same conversation operation in
+`chat`. It calls `agent`, `memory`, `sessions` and `storage`. Lower modules
+never import `cli` or print. Only `cli` reads the environment and talks to the terminal.
 Split a module into a subpackage only when it no longer fits one clear responsibility.
+
+## Voice on a computer and on Raspberry Pi
+
+Both clients use the same chat turn and application-selected session. The voice
+client records only on explicit activation. whisper.cpp supplies text, Piper
+receives the finished reply, and playback completes before the next recording.
+Audio failures can be recovered independently of a completed, persisted chat
+turn. [MacBook and Pi 5 voice setup](docs/robot-agent-voice-pi5.md)
 
 ## Current implementation notes
 
