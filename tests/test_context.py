@@ -14,7 +14,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from robot_agent import cli, identity, storage
+from robot_agent import chat, cli, identity, storage
 from robot_agent.context import REFERENCE_LABEL, reference_prompt
 from robot_agent.storage import StorageError
 from tests.test_cli import (
@@ -94,7 +94,7 @@ def test_disabled_recall_skips_memory_reads(
     def fail(*_args: object, **_kwargs: object) -> list[object]:
         raise AssertionError("memories should not be read")
 
-    monkeypatch.setattr(cli, "list_memories", fail)
+    monkeypatch.setattr(chat, "list_memories", fail)
     calls = _run(
         monkeypatch,
         [_QUESTION, "/exit"],
@@ -363,7 +363,7 @@ def test_memory_read_failure_sends_one_ordinary_request(
     _enable(monkeypatch, "1")
     _prepare(database)
     _store_fact(database, "mem-pi", _FACT, "2026-05-01T00:00:00+00:00")
-    original = cli.list_memories
+    original = chat.list_memories
     reads = {"count": 0}
 
     def flaky(store: object, user_id: str) -> list[object]:
@@ -372,7 +372,7 @@ def test_memory_read_failure_sends_one_ordinary_request(
             raise StorageError(storage.MEMORY_READ_FAILED)
         return original(store, user_id)
 
-    monkeypatch.setattr(cli, "list_memories", flaky)
+    monkeypatch.setattr(chat, "list_memories", flaky)
     sent = reference_prompt(_QUESTION, [_FACT])
     echo = _exchange(sent, "the 5")
     ordinary = _exchange(_QUESTION, "ordinary")
@@ -456,7 +456,7 @@ def test_local_commands_do_not_recall(
     def fail(*_args: object, **_kwargs: object) -> list[object]:
         raise AssertionError("memories should not be read")
 
-    monkeypatch.setattr(cli, "list_memories", fail)
+    monkeypatch.setattr(chat, "list_memories", fail)
     calls = _replace_model(monkeypatch, _ModelScript(replies=["model reply"]))
     _scripted_input(monkeypatch, [])
     cli.main()

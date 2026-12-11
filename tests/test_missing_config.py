@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from robot_agent import cli
+from robot_agent import chat, cli
 from tests.test_cli import (
     _forbid_input,
     _isolate_env,
@@ -115,7 +115,7 @@ def test_ordinary_line_reports_once_and_leaves_no_trace(
 @pytest.mark.parametrize(
     "skip",
     [
-        pytest.param(("0", 5, cli.SUMMARY_DISABLED), id="disabled"),
+        pytest.param(("0", 5, chat.SUMMARY_DISABLED), id="disabled"),
         pytest.param(("3", 2, "Too few new turns"), id="below-threshold"),
     ],
 )

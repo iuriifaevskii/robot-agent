@@ -1,0 +1,171 @@
+"""Voice mode uses the existing chat and never submits audio or retries a turn."""
+
+import subprocess
+import wave
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from pydantic_ai import AgentRunError
+
+from robot_agent import cli, tools, voice
+from robot_agent.voice import LocalVoice, VoiceError
+from tests.test_cli import (
+    _configure,
+    _exchange,
+    _isolate_env,
+    _message_rows,
+    _ModelScript,
+    _replace_model,
+    _scripted_input,
+)
+
+
+class FakeAudio:
+    def __init__(self, transcripts, fail_first_play=False):
+        self.transcripts = iter(transcripts)
+        self.events = []
+        self.fail_first_play = fail_first_play
+
+    def check(self):
+        pass
+
+    def listen(self):
+        self.events.append("listen")
+        item = next(self.transcripts)
+        if isinstance(item, BaseException):
+            raise item
+        return item
+
+    def speak(self, text):
+        self.events.append(("speak", text))
+        if self.fail_first_play:
+            self.fail_first_play = False
+            raise VoiceError("Playback failed.")
+
+
+def use_audio(monkeypatch, audio, commands):
+    monkeypatch.setattr(cli, "LocalVoice", lambda *_args: audio)
+    _scripted_input(monkeypatch, commands)
+
+
+def test_voice_shares_history_and_replays_without_another_turn(monkeypatch, capsys):
+    database = _isolate_env(monkeypatch)
+    _configure(monkeypatch)
+    first = _exchange("first", "one")
+    second = _exchange("and then?", "two")
+    calls = _replace_model(
+        monkeypatch, _ModelScript(replies=["one", "two"], histories=[first, [first, second]])
+    )
+    audio = FakeAudio(["first", "and then?"], fail_first_play=True)
+    use_audio(monkeypatch, audio, ["", "/replay", "", "/exit"])
+    cli.main(voice=True)
+    assert [c.prompt for c in calls] == ["first", "and then?"]
+    assert calls[1].message_history == first
+    assert audio.events == ["listen", ("speak", "one"), ("speak", "one"), "listen", ("speak", "two")]
+    assert len(_message_rows(database)) == 2
+    assert "Playback failed." in capsys.readouterr().err
+
+    # A fresh text process opens exactly the two turns recorded by voice.
+    calls = _replace_model(monkeypatch, _ModelScript(replies=["three"]))
+    _scripted_input(monkeypatch, ["continue", "/exit"])
+    cli.main()
+    assert calls[0].message_history == first + second
+
+
+def test_offline_time_silence_cancel_and_spoken_commands(monkeypatch, capsys):
+    database = _isolate_env(monkeypatch)
+    calls = _replace_model(monkeypatch, _ModelScript())
+    monkeypatch.setattr(tools, "read_local_clock", lambda: datetime(2026, 1, 1, 13, 22, tzinfo=UTC))
+    audio = FakeAudio(["", KeyboardInterrupt(), "/memory save wrong", "/user use other", "Котра година?", "hello"])
+    use_audio(monkeypatch, audio, [""] * 6 + ["/exit"])
+    cli.main(voice=True)
+    assert calls == []
+    assert _message_rows(database) == []
+    assert [e for e in audio.events if e != "listen"] == [("speak", "Зараз тринадцять годин і двадцять дві хвилини.")]
+    err = capsys.readouterr().err
+    assert "No speech" in err and "cancelled" in err and "Missing configuration" in err
+
+
+def test_failed_chat_does_not_play_old_reply(monkeypatch, capsys):
+    database = _isolate_env(monkeypatch)
+    _configure(monkeypatch)
+    _replace_model(monkeypatch, _ModelScript(error=AgentRunError("unavailable")))
+    audio = FakeAudio(["Котра година?", "question", VoiceError("Recording failed.")])
+    use_audio(monkeypatch, audio, ["", "", "", "/exit"])
+    cli.main(voice=True)
+    assert len([e for e in audio.events if e != "listen"]) == 1
+    assert _message_rows(database) == []
+    assert "Recording failed." in capsys.readouterr().err
+
+
+def write_wav(path, frames):
+    with wave.open(str(path), "wb") as f:
+        f.setparams((1, 2, voice.SAMPLE_RATE, 0, "NONE", "not compressed"))
+        f.writeframes(b"\x00\x00" * frames)
+
+
+@pytest.mark.parametrize(
+    ("frames", "transcript", "expected"),
+    [(0, "", ""), (4000, "[BLANK_AUDIO]\n(музика)", ""), (4000, "Привіт (друже)!\nЯк ти?", "Привіт (друже)! Як ти?")],
+)
+def test_capture_cleans_files_and_filters_non_speech(monkeypatch, frames, transcript, expected):
+    files = []
+    def run(_stage, args, **_kwargs):
+        if args[0] == "rec":
+            path = Path(args[args.index("trim") - 1])
+            write_wav(path, frames)
+        else:
+            assert frames
+            path = Path(args[args.index("-of") + 1] + ".txt")
+            path.write_text(transcript, encoding="utf-8")
+        files.append(path)
+    monkeypatch.setattr(voice, "_run", run)
+    assert LocalVoice().listen() == expected
+    assert files and all(not path.exists() for path in files)
+
+
+@pytest.mark.parametrize("stage", ["rec", "whisper-cli", "piper_tts", "play"])
+def test_native_stage_failure_cleans_up(monkeypatch, stage):
+    files = []
+    def run(args, **_kwargs):
+        if "piper_tts" in args:
+            path = Path(args[args.index("-f") + 1])
+            files.append(path)
+            write_wav(path, 4000)
+        if args[0] == "rec":
+            path = Path(args[args.index("trim") - 1])
+            files.append(path)
+            write_wav(path, 4000)
+        if stage in args:
+            raise subprocess.CalledProcessError(1, args)
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(VoiceError, match="failed"):
+        if stage in ("rec", "whisper-cli"):
+            LocalVoice().listen()
+        else:
+            LocalVoice().speak("Привіт!")
+    assert files and all(not path.exists() for path in files)
+
+
+def test_voice_setup_is_optional_and_reports_missing_components(monkeypatch, tmp_path):
+    _isolate_env(monkeypatch)
+    monkeypatch.setattr(voice.shutil, "which", lambda name: None)
+    _scripted_input(monkeypatch, ["/exit"])
+    cli.main()
+    with pytest.raises(VoiceError, match="rec is missing"):
+        LocalVoice().check()
+    monkeypatch.setattr(voice.shutil, "which", lambda name: name)
+    monkeypatch.setattr(voice, "find_spec", lambda name: None)
+    with pytest.raises(VoiceError, match="requirements-voice"):
+        LocalVoice().check()
+    monkeypatch.setattr(voice, "find_spec", lambda name: True)
+    engine = LocalVoice(tmp_path / "model.bin", tmp_path / "voice.onnx")
+    with pytest.raises(VoiceError, match="model.bin"):
+        engine.check()
+    engine.whisper_model.touch()
+    engine.piper_model.touch()
+    with pytest.raises(VoiceError, match="voice.onnx.json"):
+        engine.check()
+    Path(f"{engine.piper_model}.json").touch()
+    engine.check()

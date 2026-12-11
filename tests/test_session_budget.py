@@ -10,6 +10,7 @@ from pydantic_ai import AgentRunError
 from robot_agent import cli, storage
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.tools import ClockReadError
+from robot_agent.usage import UNTRUSTED_MESSAGE
 from tests.test_cli import (
     _exchange,
     _ModelScript,
@@ -361,7 +362,7 @@ def test_failed_recording_warns_saves_the_turn_and_refuses_the_next_line(
     assert captured.out == "one\n"
     warning = "Warning: session usage was not recorded."
     assert f"{warning} {storage.SESSION_USAGE_SAVE_FAILED}\n" in captured.err
-    assert captured.err.endswith(f"{cli.UNTRUSTED_MESSAGE}\n")
+    assert captured.err.endswith(f"{UNTRUSTED_MESSAGE}\n")
     assert storage.connect(database).turn_count(_user_id(), session_id) == 1
 
 

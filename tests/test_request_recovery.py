@@ -8,7 +8,7 @@ from pydantic_ai import AgentRunError, UsageLimitExceeded
 from pydantic_ai.messages import ModelMessage
 
 from robot_agent import cli, identity
-from robot_agent.cli import INTERRUPTED_MESSAGE
+from robot_agent.chat import INTERRUPTED_MESSAGE
 from tests.test_cli import (
     RecordedCalls,
     _exchange,

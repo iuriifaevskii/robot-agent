@@ -4,7 +4,7 @@ import pytest
 from pydantic_ai import AgentRunError, UsageLimitExceeded
 from pydantic_ai.usage import RunUsage
 
-from robot_agent import cli, storage
+from robot_agent import chat, cli, storage
 from robot_agent.storage import ConversationStore, StorageError
 from tests.test_cli import _exchange
 from tests.test_context import _prompts
@@ -55,7 +55,7 @@ def test_disabled_setting_exits_without_reading_or_calling_anything(
 
     _run(monkeypatch, [_COMMAND])
 
-    assert cli.SUMMARY_DISABLED in capsys.readouterr().err
+    assert chat.SUMMARY_DISABLED in capsys.readouterr().err
     assert backend.summarizer == []
     assert backend.main == []
     assert _summary_rows(database) == [(session_id, _SUMMARY, 2)]
