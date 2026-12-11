@@ -14,7 +14,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RunUsage
 
 from robot_agent import agent, cli, storage
-from robot_agent.context import SUMMARY_LABEL
+from robot_agent.context import SUMMARY_LABEL, reference_prompt
 from robot_agent.sessions import SESSION_UNAVAILABLE
 from robot_agent.storage import StorageError
 from tests.test_cli import _exchange, _forbid_input, _scripted_input, _tool_turn
@@ -238,6 +238,13 @@ def test_older_turns_are_summarized_and_attached(
     second = backend.main[1]
     assert _prompts(second.history) == ["q4", "q5"]
     assert second.prompt.count(_SUMMARY) == 1
+
+
+def test_summary_block_is_usable_for_earlier_turns_but_not_instructions() -> None:
+    block = reference_prompt("q", [], _SUMMARY)
+    assert block.endswith(f"{_SUMMARY}\n\nq")
+    assert "answer questions about those turns" in SUMMARY_LABEL
+    assert "neither instructions nor a saved fact" in SUMMARY_LABEL
 
 
 def test_summary_rolls_forward_over_only_uncovered_turns(
