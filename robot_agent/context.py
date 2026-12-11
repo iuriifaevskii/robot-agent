@@ -5,6 +5,7 @@ does not read storage, call a model, or print.
 """
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -28,6 +29,14 @@ _LONG_WORD_LENGTH = 6
 _STEM_LENGTH = 5
 _MIN_STEM_LENGTH = 3
 _WORD = re.compile(r"\w+")
+_STOP_WORDS = frozenset(
+    "what when where which whose whom does have could should would "
+    "this that these those they them their your with about "
+    "коли куди звідки навіщо чому скільки кого кому чого мені мене тобі тебе "
+    "який якого якої якому якій яким якою яких якими "
+    "котрий котра котре котрі котрого котрої котрому котрій котрим котрою "
+    "котрих котрими".split()
+)
 
 
 @dataclass(frozen=True)
@@ -145,11 +154,22 @@ def _transcript_lines(
 
 
 def _ranked(prompt_words: set[str], records: Sequence[MemoryRecord]) -> list[str]:
+    if not prompt_words:
+        return []
+    facts = [(record.text, _words(record.text)) for record in records]
+    short_keywords = {
+        word
+        for word in prompt_words
+        if word.isalpha() and len(word) < _LONG_WORD_LENGTH
+    }
+    # Each fact contributes at most one occurrence of a given keyword.
+    counts = Counter(word for _, words in facts for word in short_keywords & words)
+    unique_keywords = {word for word, count in counts.items() if count == 1}
     scored: list[tuple[int, int, str]] = []
-    for index, record in enumerate(records):
-        strengths = _strengths(prompt_words, _words(record.text))
-        if _qualifies(strengths):
-            scored.append((-len(strengths), index, record.text))
+    for index, (text, words) in enumerate(facts):
+        strengths = _strengths(prompt_words, words)
+        if _qualifies(strengths) or not unique_keywords.isdisjoint(words):
+            scored.append((-len(strengths), index, text))
     scored.sort()
     return [text for _score, _index, text in scored]
 
@@ -196,7 +216,9 @@ def _qualifies(strengths: list[tuple[int, bool]]) -> bool:
 
 def _words(text: str) -> set[str]:
     return {
-        word for word in _WORD.findall(text.casefold()) if len(word) >= _MIN_WORD_LENGTH
+        word
+        for word in _WORD.findall(text.casefold())
+        if len(word) >= _MIN_WORD_LENGTH and word not in _STOP_WORDS
     }
 
 
