@@ -103,7 +103,9 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   the first chat use. Bad settings skip that chat attempt with one message; local
   commands still work. The summarizer keeps its own fixed instruction.
 - Recall of saved facts is lexical with a stem rule (a shared prefix covering all but
-  the last two letters). A single short keyword never recalls a fact (planned: #82).
+  the last two letters). A single exact word of four or five letters also qualifies
+  if it appears in just one of the current user's saved facts. Common English and
+  Ukrainian question words are ignored.
 - The bundled prompt asks for plain text (no markdown, rare emoji) because replies
   are read in a terminal and later spoken. It is only a request to the model; replies
   are not post-processed. `cli.py` hides the pydantic-ai banner by default.

@@ -107,14 +107,24 @@ def test_disabled_recall_skips_memory_reads(
     assert calls.token_counts[0].prompt == _QUESTION
 
 
+@pytest.mark.parametrize(
+    ("fact", "other_user_fact", "question"),
+    [
+        (_FACT, _OTHER, _QUESTION),
+        ("I live in Kharkiv", "I live in London", "Where do I live?"),
+    ],
+)
 def test_matching_fact_is_recalled_after_restart(
     monkeypatch: pytest.MonkeyPatch,
+    fact: str,
+    other_user_fact: str,
+    question: str,
 ) -> None:
     database = _ready(monkeypatch)
     _enable(monkeypatch, "1")
     saved = _run(
         monkeypatch,
-        [f"/memory save {_FACT}", f"/memory save {_UNRELATED}", "/exit"],
+        [f"/memory save {fact}", f"/memory save {_UNRELATED}", "/exit"],
         _ModelScript(),
     )
     assert saved == []
@@ -124,24 +134,24 @@ def test_matching_fact_is_recalled_after_restart(
         database,
         "other-user",
         "mem-other",
-        _OTHER,
+        other_user_fact,
         "2026-05-02T00:00:00+00:00",
     )
     calls = _run(
         monkeypatch,
-        ["/new", _QUESTION, "/exit"],
+        ["/new", question, "/exit"],
         _ModelScript(
-            replies=["a Pi 5"],
-            histories=[_exchange(_QUESTION, "a Pi 5")],
+            replies=["ok"],
+            histories=[_exchange(question, "ok")],
         ),
     )
 
     prompt = calls[0].prompt
     assert calls[0].message_history == []
-    assert prompt.count(_FACT) == 1
-    assert prompt.count(_QUESTION) == 1
+    assert prompt.count(fact) == 1
+    assert prompt.count(question) == 1
     assert _UNRELATED not in prompt
-    assert _OTHER not in prompt
+    assert other_user_fact not in prompt
     assert calls.token_counts[0].prompt == prompt
 
 
