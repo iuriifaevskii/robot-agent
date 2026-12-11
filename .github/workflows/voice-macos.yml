@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - robot_agent/voice.py
+      - robot_agent/mouth.py
       - robot_agent/__main__.py
       - robot_agent/cli.py
       - robot_agent/chat.py
       - requirements.txt
       - eval/voice_smoke.py
       - requirements-voice.txt
+      - requirements-mouth.txt
       - .github/workflows/voice-macos.yml
 
 permissions:
@@ -25,7 +27,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: brew install sox whisper.cpp
-      - run: python -m pip install -r requirements.txt -r requirements-voice.txt
+      - run: python -m pip install -r requirements.txt -r requirements-voice.txt -r requirements-mouth.txt
       - name: Download the local speech models
         run: |
           mkdir -p .voice-models
@@ -33,7 +35,31 @@ jobs:
           curl --fail --location --retry 3 --output ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
           python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
       - run: python -m eval.voice_smoke
-      - name: Start the voice CLI with both dependency sets
+      - name: Start the voice CLI with ordinary playback
         env:
           AGENT_DB_PATH: ${{ runner.temp }}/voice-smoke.sqlite3
         run: printf '/exit\n' | python -m robot_agent --voice
+      - name: Open a real serial port on a macOS pseudo-terminal
+        env:
+          AGENT_DB_PATH: ${{ runner.temp }}/voice-mouth-smoke.sqlite3
+        run: |
+          python - <<'PYTHON'
+          import os
+          import pty
+          import select
+          import subprocess
+          import sys
+
+          master, slave = pty.openpty()
+          try:
+              env = dict(os.environ, AGENT_MOUTH_PORT=os.ttyname(slave))
+              subprocess.run(
+                  [sys.executable, "-m", "robot_agent", "--voice"],
+                  input=b"/exit\n", env=env, check=True, timeout=30,
+              )
+              assert select.select([master], [], [], 2)[0], "No Uno startup packet"
+              assert os.read(master, 64) == b"\nS\n", "Unexpected Uno startup packet"
+          finally:
+              os.close(slave)
+              os.close(master)
+          PYTHON
