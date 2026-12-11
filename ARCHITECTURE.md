@@ -94,14 +94,19 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 - Local commands (`/time`, session, memory, `/user` and `/draft` commands) run in
   `cli.py` before any model request, and also without OpenAI configuration.
   Natural-language time questions still go to the model and its tool. A line that
-  starts with `/` but is not a known command is currently sent to the model as chat
-  (planned fix: #71). The model is not told the local commands exist (planned: #70).
+  starts with `/` and is not a known command is refused locally; `/help` lists the
+  commands. A leading space or text before the slash makes it ordinary chat. The
+  baseline prompt tells the model that only the user can save facts, with
+  `/memory save`.
 - Chat instructions come from `conversation.py`: the bundled baseline with
   `AGENT_REPLY_LANGUAGE` substituted, plus the operator's `AGENT_STYLE_FILE`, read on
   the first chat use. Bad settings skip that chat attempt with one message; local
   commands still work. The summarizer keeps its own fixed instruction.
-- Recall of saved facts is lexical: shared whole words, so inflected Ukrainian forms
-  can be missed (planned: #69).
+- Recall of saved facts is lexical with a stem rule (a shared prefix covering all but
+  the last two letters). A single short keyword never recalls a fact (planned: #82).
+- The bundled prompt asks for plain text (no markdown, rare emoji) because replies
+  are read in a terminal and later spoken. It is only a request to the model; replies
+  are not post-processed. `cli.py` hides the pydantic-ai banner by default.
 - Failure handling: a failed summary is skipped with a warning. A failed or
   interrupted chat request (including Ctrl+C) prints a message, saves no turn and
   returns to the prompt; nothing is retried. Ctrl+C at the prompt ends the chat. A

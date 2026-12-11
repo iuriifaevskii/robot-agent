@@ -6,7 +6,7 @@ incrementally after the agent, sessions and memory work well.
 This is an ordered product plan. An item being listed does not authorize
 implementing it. Track actual work in GitHub issues, with one observable outcome
 per implementation issue. The **Status** notes in stage 1 are a snapshot as of
-PR #68; the linked issues and PRs remain the source of truth.
+PR #79; the linked issues and PRs remain the source of truth.
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the boundaries to preserve.
 
 ## Product goal
@@ -93,12 +93,13 @@ step is a candidate for a separate future issue; split a step if necessary.
     `AGENT_REPLY_LANGUAGE` (default `uk`) and an optional operator style file,
     `AGENT_STYLE_FILE`, used only for the main chat, not the summarizer.
     Status: done (#63, #65, #67).
-16. Improvements found by the first live evaluation (`eval/run_eval.py`, 19 chat
-    lines against the real model). Status: planned, one issue each:
-    recall of inflected Ukrainian word forms (#69); telling the model which local
-    commands exist, such as `/memory save` (#70); local handling of unknown slash
-    commands and `/help` (#71); hiding the pydantic-ai startup banner (#72);
-    plain-text replies for terminal and later speech (#73).
+16. Improvements found by live evaluation (`eval/run_eval.py`, `eval/scenarios.json`,
+    13 scenarios, 25 chat lines against the real model).
+    Status: fixed in PRs, one issue each: stem-aware recall (#69), the model knowing
+    `/memory save` (#70), unknown slash commands and `/help` (#71), hidden pydantic-ai
+    banner (#72), plain-text replies (#73), gender-neutral wording (#81). A second
+    live run found: an unrequested translation that a prompt sentence did not stop
+    (#80) and facts that match only one short keyword not being recalled (#82).
 
 **Done when:** a terminal conversation survives restart, sessions remain separate,
 explicit memories are available in later sessions for the same user, and each model
