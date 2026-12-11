@@ -435,7 +435,7 @@ def test_invalid_session_commands_keep_the_current_session(
             f"/resume {other}",
             "/new now",
             "/sessions now",
-            "/New",
+            " /New",
             "/exit",
         ],
         _ModelScript(replies=["reply"], new_turns=[follow]),

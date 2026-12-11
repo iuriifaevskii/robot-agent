@@ -437,7 +437,7 @@ def test_exit_word_variants_are_messages(
     _isolate_env(monkeypatch)
     _configure(monkeypatch)
     calls = _replace_model(monkeypatch, _ModelScript(replies=["a", "b", "c"]))
-    _scripted_input(monkeypatch, ["exit", "/EXIT", "/exit please", "/exit"])
+    _scripted_input(monkeypatch, ["exit", " /EXIT", " /exit please", "/exit"])
 
     cli.main()
 

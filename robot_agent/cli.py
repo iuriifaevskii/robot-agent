@@ -77,6 +77,25 @@ NEW_COMMAND = "/new"
 SESSIONS_COMMAND = "/sessions"
 RESUME_COMMAND = "/resume"
 TIME_COMMAND = "/time"
+HELP_COMMAND = "/help"
+HELP_USAGE = "Usage: /help"
+HELP_TEXT = "\n".join(
+    [
+        "Local commands (no model request):",
+        "  /new                      start a new session",
+        "  /sessions                 list your sessions",
+        "  /resume <session_id>      resume one of your sessions",
+        "  /time                     print the local time",
+        "  /memory save <text> | list | search <query>",
+        "          | update <id> <text> | delete <id>",
+        "  /user create <display name> | list | use <user_id>",
+        "  /draft show | discard     the saved failed-input draft",
+        "  /exit [--summarize]       leave the chat",
+        "  /help                     show this list",
+        "To chat about a line that starts with a slash, put a space or text before it.",
+    ]
+)
+UNKNOWN_COMMAND = "Unknown command: {name}. Type /help to list the commands."
 INTERRUPTED_MESSAGE = "Request interrupted. Nothing was saved for this line."
 NEW_USAGE = "Usage: /new"
 TIME_USAGE = "Usage: /time"
@@ -352,6 +371,9 @@ def _turn(
         return True
     if _local_command(text, limits, chat):
         return False
+    if line.startswith("/"):
+        print(UNKNOWN_COMMAND.format(name=text.split()[0]), file=sys.stderr)
+        return False
     _paid_turn(model_name, text, limits, chat)
     return False
 
@@ -364,6 +386,7 @@ def _local_command(text: str, limits: ModelLimits, chat: ActiveChat) -> bool:
         or _user_command(text, limits, chat)
         or _draft_command(text, chat)
         or _time_command(text)
+        or _help_command(text)
     )
 
 
@@ -462,6 +485,18 @@ def _time_command(text: str) -> bool:
         print(str(exc), file=sys.stderr)
         return True
     print(timestamp)
+    return True
+
+
+def _help_command(text: str) -> bool:
+    """Print the local command list. Return whether the line was /help."""
+    name, args = _command_parts(text)
+    if name != HELP_COMMAND:
+        return False
+    if args:
+        print(HELP_USAGE, file=sys.stderr)
+    else:
+        print(HELP_TEXT)
     return True
 
 
