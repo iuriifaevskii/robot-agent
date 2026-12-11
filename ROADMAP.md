@@ -138,6 +138,12 @@ choices have been validated enough to begin integration.
 
 ## 4. Voice conversation
 
+The MacBook and Pi 5 prototype uses explicit recording, local Ukrainian
+whisper.cpp and Piper, and the text agent's existing session. The guide
+includes a file-only smoke test and a real-device, two-turn acceptance check.
+Pi latency, room acoustics and the future physical activation button require
+device validation. [Setup and first conversation](docs/robot-agent-voice-pi5.md)
+
 - Start with a button or explicit recording action: audio -> text -> agent -> speech.
 - Choose speech recognition and synthesis after the Pi feasibility checks;
   prefer local processing where quality and latency are acceptable.
