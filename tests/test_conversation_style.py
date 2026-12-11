@@ -131,6 +131,9 @@ def test_pydantic_ai_banner_is_hidden_unless_operator_set_it(
 
 
 def test_baseline_limits_translations_and_gender_endings() -> None:
-    instructions = ConversationStyle("uk").instructions
-    assert "is not a request to translate" in instructions
+    instructions = ConversationStyle().instructions
+    assert "is not a request to translate or to answer in that language" in instructions
+    assert "explicitly asks in the current message" in instructions
+    assert "explicit standing request" in instructions
+    assert "one short question at most once per conversation" in instructions
     assert "avoid gendered past forms" in instructions
