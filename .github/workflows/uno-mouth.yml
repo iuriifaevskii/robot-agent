@@ -1,0 +1,27 @@
+name: Uno mouth
+on:
+  pull_request:
+    paths:
+      - firmware/robot_mouth/**
+      - tests/firmware/**
+      - .github/workflows/uno-mouth.yml
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise serial input and the MAX7219 chain
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -Itests/firmware tests/firmware/robot_mouth_test.cpp -o "$RUNNER_TEMP/robot-mouth-test"
+          "$RUNNER_TEMP/robot-mouth-test"
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Compile the sketch for Uno R3
+        run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.6
+          arduino-cli compile --fqbn arduino:avr:uno firmware/robot_mouth
