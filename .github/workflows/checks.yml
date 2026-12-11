@@ -14,11 +14,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt -r requirements-dev.txt
-      - name: Show formatter changes for review
-        run: |
-          ruff check --select I,F401 --fix .
-          ruff format .
-          git diff --no-color
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest

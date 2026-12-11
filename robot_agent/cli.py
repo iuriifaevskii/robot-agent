@@ -46,8 +46,12 @@ from robot_agent.usage import (
     DailyBudget,
     SessionBudget,
 )
-
-from robot_agent.voice import DEFAULT_PIPER_MODEL, DEFAULT_WHISPER_MODEL, LocalVoice, VoiceError
+from robot_agent.voice import (
+    DEFAULT_PIPER_MODEL,
+    DEFAULT_WHISPER_MODEL,
+    LocalVoice,
+    VoiceError,
+)
 
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
@@ -216,7 +220,7 @@ def _open_chat(
         session_id,
         history,
         store,
-        _report,
+        report=_report,
         budget=budget,
         session_budget=session_budget,
         save_failed_input=save_failed_input,
@@ -709,7 +713,9 @@ def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
 
     last_reply = None
     while True:
-        print("Enter to speak, /replay to hear the last reply, /exit to quit.", flush=True)
+        print(
+            "Enter to speak, /replay to hear the last reply, /exit to quit.", flush=True
+        )
         line = _read_line()
         if line is None or line.strip() == EXIT_COMMAND:
             return

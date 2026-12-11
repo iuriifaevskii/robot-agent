@@ -322,7 +322,6 @@ def _chat(path: Path) -> cli.ActiveChat:
         session_id,
         [],
         store,
-        cli._report,
     )
 
 

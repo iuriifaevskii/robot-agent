@@ -1,20 +1,41 @@
 """Conversation operations shared by typed and spoken input."""
-    
+
+import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple
-    
+
 from pydantic_ai.messages import ModelMessage
-    
+
 from robot_agent import tools
-from robot_agent.agent import AgentRequestError, ModelLimits, ModelReply, request_reply, request_summary
-from robot_agent.context import RecalledPrompt, recent_turns, select_fact_texts, sendable_turns, summary_span, summary_transcript
+from robot_agent.agent import (
+    AgentRequestError,
+    ModelLimits,
+    ModelReply,
+    request_reply,
+    request_summary,
+)
+from robot_agent.context import (
+    RecalledPrompt,
+    recent_turns,
+    select_fact_texts,
+    sendable_turns,
+    summary_span,
+    summary_transcript,
+)
 from robot_agent.conversation import ConversationConfigError
 from robot_agent.memory import list_memories
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.usage import (
-    NO_BUDGET, NO_SESSION_BUDGET, UNTRUSTED_MESSAGE, DailyBudget, SessionBudget,
-    UsageCounts, blocking_limit, refusal_message, session_refusal_message,
+    NO_BUDGET,
+    NO_SESSION_BUDGET,
+    UNTRUSTED_MESSAGE,
+    DailyBudget,
+    SessionBudget,
+    UsageCounts,
+    blocking_limit,
+    refusal_message,
+    session_refusal_message,
 )
 
 SUMMARY_DISABLED = (
@@ -44,7 +65,9 @@ class ActiveChat:
     session_id: str
     history: list[ModelMessage]
     store: ConversationStore
-    report: Callable[[str], None]
+    report: Callable[[str], None] = field(
+        default=logging.getLogger(__name__).warning, kw_only=True, repr=False
+    )
     summary_failed: bool = False
     budget: DailyBudget = NO_BUDGET
     session_budget: SessionBudget = NO_SESSION_BUDGET
@@ -60,7 +83,8 @@ def _provider_ready(chat: ActiveChat) -> bool:
     joined = ", ".join(chat.missing_config)
     chat.report(
         f"Missing configuration: {joined}. "
-        "Copy .env.example to .env and set the values.")
+        "Copy .env.example to .env and set the values."
+    )
     return False
 
 
@@ -233,8 +257,7 @@ def final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> Non
         chat.report(SUMMARY_DISABLED)
         return
     if chat.summary_failed:
-        chat.report(
-            "Final summary skipped after an earlier summary failure.")
+        chat.report("Final summary skipped after an earlier summary failure.")
         return
     try:
         state = _summary_state(chat)
@@ -245,7 +268,8 @@ def final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> Non
     if new_turns < limits.summary_after_turns:
         chat.report(
             f"Too few new turns to summarize: {max(new_turns, 0)} of "
-            f"{limits.summary_after_turns} needed.")
+            f"{limits.summary_after_turns} needed."
+        )
         return
     if _provider_ready(chat) and _budget_open(chat):
         _attempt_final_summary(model_name, limits, chat, state)

@@ -1,4 +1,4 @@
-"""File-only Ukrainian Piper → whisper.cpp smoke test. Run as python -m eval.voice_smoke."""
+"""Exercise Ukrainian Piper and whisper.cpp together without physical devices."""
 
 import subprocess
 from pathlib import Path

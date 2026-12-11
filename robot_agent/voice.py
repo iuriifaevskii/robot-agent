@@ -31,7 +31,9 @@ class LocalVoice:
             if shutil.which(program) is None:
                 raise VoiceError(f"Voice setup: {program} is missing from PATH.")
         if find_spec("piper_tts") is None:
-            raise VoiceError("Voice setup: install requirements-voice.txt in this venv.")
+            raise VoiceError(
+                "Voice setup: install requirements-voice.txt in this venv."
+            )
         for path in (
             self.whisper_model,
             self.piper_model,
@@ -39,7 +41,7 @@ class LocalVoice:
         ):
             if not path.is_file():
                 raise VoiceError(f"Voice setup: missing model file {path}.")
-        if self.language != "en" and ".en." in self.whisper_model.name:
+        if self.language != "en" and re.search(r"\.en[.-]", self.whisper_model.name):
             raise VoiceError("Voice setup: use a multilingual Whisper model.")
 
     def listen(self) -> str:
@@ -49,10 +51,27 @@ class LocalVoice:
             _run(
                 "Recording (check microphone access and input device)",
                 [
-                    "rec", "-q", "-c", "1", "-r", str(SAMPLE_RATE), "-b", "16",
-                    "-e", "signed-integer", str(audio), "trim", "0",
-                    str(MAX_RECORD_SECONDS), "silence", "1", "0.1", "1%",
-                    "1", "1.2", "1%",
+                    "rec",
+                    "-q",
+                    "-c",
+                    "1",
+                    "-r",
+                    str(SAMPLE_RATE),
+                    "-b",
+                    "16",
+                    "-e",
+                    "signed-integer",
+                    str(audio),
+                    "trim",
+                    "0",
+                    str(MAX_RECORD_SECONDS),
+                    "silence",
+                    "1",
+                    "0.1",
+                    "1%",
+                    "1",
+                    "1.2",
+                    "1%",
                 ],
                 timeout=MAX_RECORD_SECONDS + 8,
             )
@@ -68,8 +87,17 @@ class LocalVoice:
         _run(
             "Whisper transcription (check the model and language)",
             [
-                "whisper-cli", "-m", str(self.whisper_model), "-l", self.language,
-                "-f", str(audio), "-nt", "-otxt", "-of", str(output),
+                "whisper-cli",
+                "-m",
+                str(self.whisper_model),
+                "-l",
+                self.language,
+                "-f",
+                str(audio),
+                "-nt",
+                "-otxt",
+                "-of",
+                str(output),
             ],
         )
         try:
@@ -78,8 +106,9 @@ class LocalVoice:
             raise VoiceError("Whisper did not produce a readable transcript.") from exc
         # Whisper may emit standalone noise markers such as [BLANK_AUDIO].
         lines = (
-            line.strip() for line in text.splitlines()
-            if not re.fullmatch(r"(?:\s*(?:\[[^\]]*\]|\([^()]*\)))+\s*", line)
+            line.strip()
+            for line in text.splitlines()
+            if not re.fullmatch(r"(?:\s*(?:\[[^\]]*\]|\([^()]*\)))+[\s.!?]*", line)
         )
         text = " ".join(" ".join(lines).split())
         return text if any(char.isalnum() for char in text) else ""
@@ -87,8 +116,15 @@ class LocalVoice:
     def synthesize(self, text: str, output: Path) -> None:
         _run(
             "Piper synthesis (check the voice model and its JSON configuration)",
-            [sys.executable, "-m", "piper_tts", "-m", str(self.piper_model),
-             "-f", str(output)],
+            [
+                sys.executable,
+                "-m",
+                "piper_tts",
+                "-m",
+                str(self.piper_model),
+                "-f",
+                str(output),
+            ],
             text=text,
         )
         try:
@@ -108,8 +144,12 @@ class LocalVoice:
 def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> None:
     try:
         subprocess.run(
-            args, input=text.encode("utf-8"), stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, check=True, timeout=timeout,
+            args,
+            input=text.encode("utf-8"),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired as exc:
         raise VoiceError(f"{stage} timed out.") from exc
