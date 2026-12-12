@@ -134,23 +134,50 @@ def _send_on_playback_clock(stream, cues, send, duration):
 
 
 class _MouthPlayer:
-    def __init__(self, port, audio, report):
-        self.port = port
+    def __init__(self, open_port, timeout_error, audio, report):
+        self.open_port = open_port
+        self.timeout_error = timeout_error
         self.audio = audio
         self.report = report
+        self.port = None
+        self.connected = False
+
+    def connect(self) -> bool:
+        try:
+            self.port = self.open_port()
+        except OSError as exc:
+            self.report(
+                f"LED mouth unavailable ({exc}). Continuing with ordinary voice."
+            )
+            return False
         self.connected = True
+        self.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
+        return self.connected
 
     def send(self, packet: bytes) -> None:
         if self.connected:
             try:
                 if self.port.write(packet) != len(packet):
                     raise OSError("incomplete serial write")
+            except self.timeout_error:
+                # A slow USB write only loses this level. The next one resyncs;
+                # the firmware also drops to silence after 200 ms without input.
+                pass
             except OSError as exc:
                 self.connected = False
+                self.close()
                 self.report(f"LED mouth disconnected ({exc}). Voice will continue.")
 
+    def close(self) -> None:
+        if self.port is not None:
+            try:
+                self.port.close()
+            except OSError as exc:
+                self.report(f"LED mouth port closed with an error: {exc}")
+            self.port = None
+
     def play(self, path: Path) -> None:
-        if not self.connected:
+        if not self.connected and not self.connect():
             play_wav(path)
             return
         cues = SimpleQueue()
@@ -201,23 +228,24 @@ def mouth_playback(
     try:
         import serial
         import sounddevice
-
-        port = serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.025)
-    except (ImportError, OSError) as exc:
+    except ImportError as exc:
         report(f"LED mouth unavailable ({exc}). Continuing with ordinary voice.")
         yield play_wav
         return
 
-    try:
-        # USB open can reset an Uno. Wait once, before recording the first turn.
+    def open_port():
+        port = serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.1)
+        # USB open can reset an Uno. Wait before sending or recording.
         usb_prefixes = ("/dev/cu.", "/dev/tty.usb", "/dev/ttyACM", "/dev/ttyUSB")
         if device.startswith(usb_prefixes):
             time.sleep(2)
-        player = _MouthPlayer(port, sounddevice, report)
-        player.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
-        yield player.play
+        return port
+
+    player = _MouthPlayer(open_port, serial.SerialTimeoutException, sounddevice, report)
+    try:
+        if player.connect():
+            yield player.play
+        else:
+            yield play_wav
     finally:
-        try:
-            port.close()
-        except OSError as exc:
-            report(f"LED mouth port closed with an error: {exc}")
+        player.close()
