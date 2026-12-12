@@ -61,6 +61,8 @@ arduino-cli upload -p /dev/cu.usbmodem101 --fqbn arduino:avr:uno firmware/robot_
 
 Replace the example port with the one listed for your board. [Arduino CLI guide](https://arduino.github.io/arduino-cli/latest/getting-started/) · [Uno USB/UART schematic](https://docs.arduino.cc/resources/schematics/A000066-schematics.pdf)
 
+Optional PlatformIO (VS Code) upload: open the `firmware/robot_mouth` folder, which contains `platformio.ini`, then run **Upload** for the `uno` environment or `pio run -e uno -t upload`. The config uses `-V -u` because some CH340 clones leave programming mode before avrdude can verify flash. In **Monitor**, type `T` or `S` and press Enter; typed text is echoed locally and the result is visible only on the LED strips, because the sketch never writes to Serial. Opening Monitor resets the Uno, so wait about 2 s before the first command. Stop Monitor with `Ctrl+C` after editing `platformio.ini` and before starting the agent.
+
 ## 3. Talk to the agent on the Mac
 
 Use the venv where you already run voice mode. If voice has not been set up on this computer, complete the [voice setup](robot-agent-voice-pi5.md) first. Run from the repository root:
