@@ -9,7 +9,12 @@ struct FakeSPI {
   bool selected = false;
   std::vector<uint8_t> bytes;
   std::array<std::array<uint8_t, 16>, 8> registers{};
-  void begin() {}
+  int sck = -1, mosi = -1;  // pins passed to begin(), -1 for the default pins
+  void begin(int sckPin = -1, int misoPin = -1, int mosiPin = -1, int ssPin = -1) {
+    assert(misoPin == -1 && ssPin == -1);
+    sck = sckPin;
+    mosi = mosiPin;
+  }
   void beginTransaction(SPISettings) { assert(!selected && bytes.empty()); }
   void transfer(uint8_t value) {
     assert(selected);
@@ -19,7 +24,7 @@ struct FakeSPI {
 } SPI;
 
 void digitalWrite(uint8_t pin, int state) {
-  assert(pin == 10);
+  assert(pin == EXPECTED_LOAD_PIN);
   if (state == HIGH && SPI.selected) {
     assert(SPI.bytes.size() == 16);
     for (unsigned i = 0; i < 8; ++i) {
