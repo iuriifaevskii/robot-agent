@@ -17,12 +17,12 @@ constexpr bool SWAP_AXES[2] = {false, false};
 constexpr bool MIRROR_X[2] = {false, false};
 constexpr bool MIRROR_Y[2] = {false, false};
 constexpr uint8_t INTENSITY = 1;  // 0..15; start dim
-constexpr uint32_t FRAME_MS = 33, INPUT_TIMEOUT_MS = 200;
+constexpr uint32_t FRAME_MS = 33, INPUT_TIMEOUT_MS = 200, CONFIG_MS = 1000;
 constexpr float WAVE_TAU = 6.28318530718f;
 uint8_t pixels[8][8];  // [device nearest DIN first][MAX7219 digit index]
 uint8_t target = 0;
 float level = 0;
-uint32_t lastInput = 0, lastFrame = 0, testStart = 0;
+uint32_t lastInput = 0, lastFrame = 0, lastConfig = 0, testStart = 0;
 bool testing = false;
 
 void setPixel(uint8_t x, uint8_t y) {
@@ -129,16 +129,22 @@ void readSerial(uint32_t now) {
   }
 }
 
+// Rewritten periodically so a power or SPI glitch cannot leave a chip in a
+// wrong mode until the next reset.
+void configureChips() {
+  writeChain(0x0f, 0, -1);          // display test off
+  writeChain(0x09, 0, -1);          // direct segment control
+  writeChain(0x0b, 7, -1);          // scan all eight digits
+  writeChain(0x0a, INTENSITY, -1);
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(LOAD_PIN, OUTPUT);
   digitalWrite(LOAD_PIN, HIGH);
   SPI.begin();
-  writeChain(0x0f, 0, -1);          // display test off
   writeChain(0x0c, 0, -1);          // blank while configuring
-  writeChain(0x09, 0, -1);          // direct segment control
-  writeChain(0x0b, 7, -1);          // scan all eight digits
-  writeChain(0x0a, INTENSITY, -1);
+  configureChips();
   drawMouth(0);
   flushFrame();
   writeChain(0x0c, 1, -1);          // normal operation
@@ -149,6 +155,11 @@ void loop() {
   readSerial(now);
   if (now - lastFrame < FRAME_MS) return;
   lastFrame = now;
+  if (now - lastConfig >= CONFIG_MS) {
+    lastConfig = now;
+    configureChips();
+    writeChain(0x0c, 1, -1);        // normal operation
+  }
   memset(pixels, 0, sizeof(pixels));
   if (testing) {
     drawTest(now);

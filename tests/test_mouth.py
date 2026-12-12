@@ -116,6 +116,7 @@ class MouthTests(unittest.TestCase):
         self.port.write.side_effect = write
         self.serial = Mock()
         self.serial.Serial.return_value = self.port
+        self.serial.SerialTimeoutException = type("SerialTimeout", (OSError,), {})
         self.enterContext(patch.object(mouth, "time", self.clock))
         self.enterContext(
             patch.dict(sys.modules, serial=self.serial, sounddevice=self.audio)
@@ -149,7 +150,7 @@ class MouthTests(unittest.TestCase):
                     self.assertFalse(any(rendered[len(self.pcm) :]))
                     play(self.path)
                 self.serial.Serial.assert_called_once_with(
-                    port, baudrate=115200, timeout=0, write_timeout=0.025
+                    port, baudrate=115200, timeout=0, write_timeout=0.1
                 )
                 self.port.close.assert_called_once()
                 self.assertTrue(self.audio.streams[-1].closed)
@@ -213,19 +214,67 @@ class MouthTests(unittest.TestCase):
         self.report.assert_called_once()
         self.assertEqual([p for _, p in self.packets], [b"\nS\n"])
 
-    def test_unplug_finishes_this_audio_once_and_next_reply_uses_sox(self):
+    def test_write_timeout_skips_one_level_and_keeps_the_mouth_connected(self):
+        timeouts = [self.serial.SerialTimeoutException("slow")]
+        original = self.port.write.side_effect
+
+        def write(packet):
+            if packet == b"115\n" and timeouts:
+                raise timeouts.pop()
+            return original(packet)
+
+        self.port.write.side_effect = write
+        with (
+            patch.object(mouth, "play_wav") as ordinary,
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            play(self.path)
+            play(self.path)
+        sent = [p for _, p in self.packets]
+        self.assertEqual(sent.count(b"115\n"), 1)
+        self.assertEqual(sent.count(b"255\n"), 2)
+        self.assertEqual(sent.count(b"S\n"), 2)
+        ordinary.assert_not_called()
+        self.report.assert_not_called()
+        self.assertEqual(self.serial.Serial.call_count, 1)
+
+    def test_unplug_finishes_this_audio_and_next_reply_reopens_the_port(self):
+        with (
+            patch.object(mouth, "play_wav") as ordinary,
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            original = self.port.write.side_effect
+            self.port.write.side_effect = OSError("unplugged")
+            play(self.path)
+            self.assertEqual(self.audio.streams[0].pcm[: len(self.pcm)], self.pcm)
+            self.assertTrue(self.audio.streams[0].closed)
+            self.assertEqual(self.report.call_count, 1)
+            self.port.write.side_effect = original
+            self.packets.clear()
+            play(self.path)
+            ordinary.assert_not_called()
+            self.assertEqual(
+                [p for _, p in self.packets],
+                [b"\nS\n", b"0\n", b"115\n", b"255\n", b"S\n"],
+            )
+        self.assertEqual(self.serial.Serial.call_count, 2)
+        self.assertEqual(self.report.call_count, 1)
+
+    def test_unplug_with_unavailable_port_uses_sox_and_keeps_retrying(self):
         with (
             patch.object(mouth, "play_wav") as ordinary,
             mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
         ):
             self.port.write.side_effect = OSError("unplugged")
             play(self.path)
-            self.assertEqual(self.audio.streams[0].pcm[: len(self.pcm)], self.pcm)
-            self.assertTrue(self.audio.streams[0].closed)
-            ordinary.assert_not_called()
+            self.serial.Serial.side_effect = OSError("gone")
             play(self.path)
             ordinary.assert_called_once_with(self.path)
-        self.report.assert_called_once()
+            self.serial.Serial.side_effect = None
+            self.port.write.side_effect = lambda packet: len(packet)
+            play(self.path)
+            ordinary.assert_called_once()
+        self.assertEqual(self.serial.Serial.call_count, 3)
 
     def test_cancel_and_audio_failure_stop_the_mouth_without_replaying(self):
         for failure in (KeyboardInterrupt(), self.audio.PortAudioError("output lost")):
