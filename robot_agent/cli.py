@@ -29,6 +29,7 @@ from robot_agent.memory import (
     search_memories,
     update_memory,
 )
+from robot_agent.mouth import mouth_playback
 from robot_agent.sessions import (
     create_session,
     list_sessions,
@@ -700,17 +701,27 @@ _MEMORY_HANDLERS = {
 
 
 def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
-    voice = LocalVoice(
-        Path(os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL).expanduser(),
-        Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
-        os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
-    )
-    try:
-        voice.check()
-    except VoiceError as exc:
-        _report(str(exc))
-        raise SystemExit(1) from exc
+    device = os.getenv("AGENT_MOUTH_PORT", "").strip()
+    with mouth_playback(device, _report) as playback:
+        voice = LocalVoice(
+            Path(
+                os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL
+            ).expanduser(),
+            Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
+            os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
+            playback,
+        )
+        try:
+            voice.check()
+        except VoiceError as exc:
+            _report(str(exc))
+            raise SystemExit(1) from exc
+        _voice_loop(voice, model_name, limits, chat)
 
+
+def _voice_loop(
+    voice: LocalVoice, model_name: str, limits: ModelLimits, chat: ActiveChat
+) -> None:
     last_reply = None
     while True:
         print(

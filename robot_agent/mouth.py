@@ -1,0 +1,223 @@
+"""Play a Piper WAV once and send its volume to the optional serial mouth."""
+
+import math
+import subprocess
+import sys
+import time
+import wave
+from array import array
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from queue import Empty, SimpleQueue
+from tempfile import TemporaryDirectory
+
+from robot_agent.voice import VoiceError, play_wav
+
+WINDOW_SECONDS = 0.025
+STOP = b"S\n"
+
+
+@dataclass(frozen=True)
+class _Clip:
+    pcm: memoryview
+    channels: int
+    rate: int
+    window: int
+    levels: list[int]
+
+    @property
+    def frames(self) -> int:
+        return len(self.pcm) // (2 * self.channels)
+
+
+def _level(samples: memoryview) -> int:
+    rms = math.sqrt(sum(x * x for x in samples) / len(samples))
+    # Map a speech envelope in dBFS onto the Uno's 0..255 range.
+    db = 20 * math.log10(max(1.0, rms) / 32768)
+    return round(255 * min(1.0, max(0.0, (db + 45) / 33)))
+
+
+def _read_clip(path: Path) -> _Clip:
+    with wave.open(str(path), "rb") as wav:
+        channels, width, rate, frames, encoding, _ = wav.getparams()
+        if width != 2 or channels not in (1, 2) or encoding != "NONE":
+            raise ValueError("Mouth playback needs a mono or stereo PCM16 WAV.")
+        raw = wav.readframes(frames)
+    if not frames or len(raw) != 2 * channels * frames:
+        raise ValueError("Empty or truncated speech WAV.")
+    samples = array("h", raw)
+    if sys.byteorder == "big":
+        samples.byteswap()
+    window = max(1, round(rate * WINDOW_SECONDS))
+    stride = window * channels
+    words = memoryview(samples)
+    levels = [_level(words[i : i + stride]) for i in range(0, len(words), stride)]
+    return _Clip(words.cast("B"), channels, rate, window, levels)
+
+
+def _output_clip(path, audio) -> _Clip:
+    clip = _read_clip(path)
+    try:
+        audio.check_output_settings(
+            channels=clip.channels, dtype="int16", samplerate=clip.rate
+        )
+        return clip
+    except audio.PortAudioError:
+        # Some USB/HDMI outputs accept only stereo or a fixed sample rate.
+        output = audio.query_devices(kind="output")
+        rate = str(round(output["default_samplerate"]))
+        channels = str(min(2, output["max_output_channels"]))
+    with TemporaryDirectory(prefix="robot-agent-mouth-") as directory:
+        converted = Path(directory) / "speaker.wav"
+        subprocess.run(
+            ["sox", str(path), "-r", rate, "-c", channels, "-b", "16", str(converted)],
+            check=True,
+            timeout=30,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return _read_clip(converted)
+
+
+def _audio_callback(clip, cues, audio):
+    cursor = 0
+    stride = 2 * clip.channels
+
+    def fill(outdata, frames, timing, _status):
+        nonlocal cursor
+        end = min(clip.frames, cursor + frames)
+        size = (end - cursor) * stride
+        outdata[:size] = clip.pcm[cursor * stride : end * stride]
+        if size < len(outdata):
+            outdata[size:] = bytes(len(outdata) - size)
+
+        # Queue the output time of each window, even across partial buffers.
+        # The callback never waits for USB/UART or reads from disk.
+        estimate = not timing.outputBufferDacTime
+        start_time = timing.outputBufferDacTime or timing.currentTime
+        first = (cursor + clip.window - 1) // clip.window
+        stop = (end + clip.window - 1) // clip.window
+        for i in range(first, stop):
+            due = start_time + (i * clip.window - cursor) / clip.rate
+            cues.put((due, clip.levels[i], estimate))
+        if end == clip.frames:
+            cues.put((start_time + (end - cursor) / clip.rate, None, estimate))
+            raise audio.CallbackStop
+        cursor = end
+
+    return fill
+
+
+def _send_on_playback_clock(stream, cues, send, duration):
+    deadline = time.monotonic() + duration + 5
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            due, level, estimate = cues.get(timeout=0.1)
+        except Empty:
+            if not stream.active:
+                raise VoiceError("Audio output stopped during speech.") from None
+            continue
+        if estimate:
+            due += stream.latency
+        delay = due - stream.time
+        if delay > remaining:
+            break
+        if delay > 0:
+            time.sleep(delay)
+        if level is None:
+            return
+        if stream.time - due < WINDOW_SECONDS:
+            send(f"{level}\n".encode("ascii"))
+    raise VoiceError("Audio output timed out during speech.")
+
+
+class _MouthPlayer:
+    def __init__(self, port, audio, report):
+        self.port = port
+        self.audio = audio
+        self.report = report
+        self.connected = True
+
+    def send(self, packet: bytes) -> None:
+        if self.connected:
+            try:
+                if self.port.write(packet) != len(packet):
+                    raise OSError("incomplete serial write")
+            except OSError as exc:
+                self.connected = False
+                self.report(f"LED mouth disconnected ({exc}). Voice will continue.")
+
+    def play(self, path: Path) -> None:
+        if not self.connected:
+            play_wav(path)
+            return
+        cues = SimpleQueue()
+        try:
+            clip = _output_clip(path, self.audio)
+            stream = self.audio.RawOutputStream(
+                samplerate=clip.rate,
+                channels=clip.channels,
+                dtype="int16",
+                blocksize=clip.window,
+                callback=_audio_callback(clip, cues, self.audio),
+            )
+        except (
+            OSError,
+            EOFError,
+            wave.Error,
+            ValueError,
+            subprocess.SubprocessError,
+            self.audio.PortAudioError,
+        ):
+            # Audio has not started. SoX can still play this reply once.
+            self.report("LED mouth playback unavailable for this reply. Using SoX.")
+            play_wav(path)
+            return
+        with closing(stream):
+            try:
+                stream.start()
+                duration = clip.frames / clip.rate
+                _send_on_playback_clock(stream, cues, self.send, duration)
+                stream.stop()
+            except self.audio.PortAudioError as exc:
+                raise VoiceError(f"Audio playback failed: {exc}") from exc
+            finally:
+                try:
+                    self.send(STOP)
+                finally:
+                    stream.abort()
+
+
+@contextmanager
+def mouth_playback(
+    device: str, report: Callable[[str], None]
+) -> Iterator[Callable[[Path], None]]:
+    """Own one optional port for the voice session, including explicit replays."""
+    if not device:
+        yield play_wav
+        return
+    try:
+        import serial
+        import sounddevice
+
+        port = serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.025)
+    except (ImportError, OSError) as exc:
+        report(f"LED mouth unavailable ({exc}). Continuing with ordinary voice.")
+        yield play_wav
+        return
+
+    try:
+        # USB open can reset an Uno. Wait once, before recording the first turn.
+        usb_prefixes = ("/dev/cu.", "/dev/tty.usb", "/dev/ttyACM", "/dev/ttyUSB")
+        if device.startswith(usb_prefixes):
+            time.sleep(2)
+        player = _MouthPlayer(port, sounddevice, report)
+        player.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
+        yield player.play
+    finally:
+        try:
+            port.close()
+        except OSError as exc:
+            report(f"LED mouth port closed with an error: {exc}")

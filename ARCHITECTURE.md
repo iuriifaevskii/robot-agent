@@ -76,7 +76,11 @@ Both clients use the same chat turn and application-selected session. The voice
 client records only on explicit activation. whisper.cpp supplies text, Piper
 receives the finished reply, and playback completes before the next recording.
 Audio failures can be recovered independently of a completed, persisted chat
-turn. [MacBook and Pi 5 voice setup](docs/robot-agent-voice-pi5.md)
+turn. When `AGENT_MOUTH_PORT` is set, the optional playback adapter in
+`mouth.py` sends levels calculated from the outgoing WAV at its playback times.
+The Uno renders the LED frames over SPI. Microphone capture, chat and storage
+have no dependency on the link. [LED mouth wiring and protocol](docs/led-mouth.md) ·
+[MacBook and Pi 5 voice setup](docs/robot-agent-voice-pi5.md)
 
 ## Current implementation notes
 

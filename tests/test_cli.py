@@ -39,6 +39,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_SESSION_MAX_REQUESTS",
         "AGENT_SESSION_MAX_TOKENS",
         "AGENT_DB_PATH",
+        "AGENT_MOUTH_PORT",
         "AGENT_REPLY_LANGUAGE",
         "AGENT_STYLE_FILE",
     ):

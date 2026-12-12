@@ -3,6 +3,7 @@
 import json
 import subprocess
 import wave
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -230,3 +231,49 @@ def test_piper_speaks_capitals_and_names_in_a_ukrainian_reply(
 
     monkeypatch.setattr(voice, "_run", run)
     engine.synthesize("Привіт, Олено! П\u2019ять. Код 07.", output)
+
+
+def test_mouth_is_only_used_for_playback_of_local_chat_and_replay(monkeypatch):
+    database = _isolate_env(monkeypatch)
+    _configure(monkeypatch)
+    calls = _replace_model(monkeypatch, _ModelScript(replies=["answer"]))
+    events = []
+    inputs = iter(["Котра година?", "hello"])
+    monkeypatch.setenv("AGENT_MOUTH_PORT", "/dev/ttyAMA0")
+    monkeypatch.setattr(LocalVoice, "check", lambda self: None)
+    monkeypatch.setattr(tools, "spoken_ukrainian_time", lambda: "clock")
+
+    def listen(_voice):
+        events.append("listen")
+        return next(inputs)
+
+    def synthesize(_voice, text, path):
+        events.append(f"synthesize {text}")
+        path.write_text(text, encoding="utf-8")
+
+    @contextmanager
+    def mouth_session(port, _report):
+        assert port == "/dev/ttyAMA0"
+        events.append("open")
+        yield lambda path: events.append("play " + path.read_text(encoding="utf-8"))
+        events.append("close")
+
+    monkeypatch.setattr(LocalVoice, "listen", listen)
+    monkeypatch.setattr(LocalVoice, "synthesize", synthesize)
+    monkeypatch.setattr(cli, "mouth_playback", mouth_session)
+    _scripted_input(monkeypatch, ["", "", "/replay", "/exit"])
+    cli.main(voice=True)
+    assert events == [
+        "open",
+        "listen",
+        "synthesize clock",
+        "play clock",
+        "listen",
+        "synthesize answer",
+        "play answer",
+        "synthesize answer",
+        "play answer",
+        "close",
+    ]
+    assert [call.prompt for call in calls] == ["hello"]
+    assert len(_message_rows(database)) == 1

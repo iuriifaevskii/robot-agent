@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
@@ -33,11 +34,16 @@ class VoiceError(Exception):
     """A recoverable audio setup, recording, transcription or playback error."""
 
 
+def play_wav(audio: Path) -> None:
+    _run("Playback (check the output device)", ["play", "-q", str(audio)])
+
+
 @dataclass(frozen=True)
 class LocalVoice:
     whisper_model: Path = DEFAULT_WHISPER_MODEL
     piper_model: Path = DEFAULT_PIPER_MODEL
     language: str = "uk"
+    playback: Callable[[Path], None] = play_wav
 
     def check(self) -> None:
         for program in ("rec", "whisper-cli", "play"):
@@ -151,7 +157,7 @@ class LocalVoice:
         with TemporaryDirectory(prefix="robot-agent-speak-") as tmp:
             audio = Path(tmp) / "reply.wav"
             self.synthesize(text, audio)
-            _run("Playback (check the output device)", ["play", "-q", str(audio)])
+            self.playback(audio)
 
 
 def _synthesis_text(text: str, model: Path) -> str:
