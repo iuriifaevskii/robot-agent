@@ -1,5 +1,7 @@
 # Speak with a 32×16 LED mouth
 
+> Using an ESP32-WROOM-32 instead of the Uno? The same sketch supports it with different pins. Follow [esp32-mouth.md](esp32-mouth.md) for wiring and flashing. The rest of this guide applies to both boards.
+
 One Arduino Uno R3 sketch drives two four-in-one MAX7219 strips. Start with the Mac's microphone, speakers and one USB data cable to the Uno. On the Pi 5, use the same sketch with a one-way GPIO UART. Each host keeps its own microphone and speaker.
 
 ## Signal path

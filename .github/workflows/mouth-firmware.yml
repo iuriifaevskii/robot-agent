@@ -1,0 +1,34 @@
+name: Mouth firmware
+on:
+  pull_request:
+    paths:
+      - firmware/robot_mouth/**
+      - tests/firmware/**
+      - .github/workflows/mouth-firmware.yml
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exercise serial input and the MAX7219 chain (Uno)
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -Itests/firmware tests/firmware/robot_mouth_test.cpp -o "$RUNNER_TEMP/robot-mouth-test"
+          "$RUNNER_TEMP/robot-mouth-test"
+      - name: Exercise serial input and the MAX7219 chain (ESP32)
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -DARDUINO_ARCH_ESP32 -Itests/firmware tests/firmware/robot_mouth_test.cpp -o "$RUNNER_TEMP/robot-mouth-test-esp32"
+          "$RUNNER_TEMP/robot-mouth-test-esp32"
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Compile the sketch for Uno R3 and ESP32
+        run: |
+          arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr@1.8.6
+          arduino-cli core install esp32:esp32@3.3.13
+          arduino-cli compile --fqbn arduino:avr:uno firmware/robot_mouth
+          arduino-cli compile --fqbn esp32:esp32:esp32 firmware/robot_mouth

@@ -3,8 +3,8 @@
 Start on a MacBook with its built-in microphone and speakers. After setup, press
 Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
 the agent's reply. You hear the reply before recording can start again. The same
-command works on 64-bit Raspberry Pi OS. For the optional Uno display, see
-[32×16 LED mouth, Mac USB and Pi 5 UART](led-mouth.md).
+command works on 64-bit Raspberry Pi OS. For the optional LED mouth, see
+[Uno wiring, Mac USB and Pi 5 UART](led-mouth.md) or [ESP32 wiring](esp32-mouth.md).
 
 ## 1. Install the native programs
 

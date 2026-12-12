@@ -1,13 +1,23 @@
 // Two four-in-one MAX7219 strips, viewed from the LED side. USB or TTL UART,
 // 115200 baud, one line per command: 0..255 speech level, S stop, T tile test.
+// Builds for Arduino Uno R3 and ESP32-WROOM-32; the board selects the pins.
 #include <Arduino.h>
 #include <SPI.h>
 #include <math.h>
 #include <string.h>
 
+#ifdef ARDUINO_ARCH_ESP32
+// ESP32 dev board. USB serial (UART0) and the Pi GPIO UART (UART2) are read
+// independently, so both may stay connected. Hardware SPI (VSPI) uses
+// GPIO23/DIN and GPIO18/CLK. The signals are 3.3 V: use the 5 V buffer.
+constexpr uint8_t LOAD_PIN = 5;
+constexpr int8_t SCK_PIN = 18, MOSI_PIN = 23;
+constexpr int8_t PI_RX_PIN = 16, PI_TX_PIN = 17;  // TX stays unconnected
+#else
 // Uno R3. The USB bridge and GPIO UART both feed hardware RX (D0).
 // Connect one data source at a time. Hardware SPI uses D11/DIN and D13/CLK.
 constexpr uint8_t LOAD_PIN = 10;
+#endif
 
 // Daisy-chain the top strip first. Its OUT goes to the lower strip's IN.
 constexpr bool INPUT_AT_LEFT[2] = {true, false};   // top, bottom (from front)
@@ -24,6 +34,13 @@ uint8_t target = 0;
 float level = 0;
 uint32_t lastInput = 0, lastFrame = 0, lastConfig = 0, testStart = 0;
 bool testing = false;
+
+// Declared before any function so Arduino's generated prototypes can use it.
+struct LineReader {
+  char line[5];  // up to three digits, optional CR, and NUL
+  uint8_t length;
+  bool discard;
+};
 
 void setPixel(uint8_t x, uint8_t y) {
   uint8_t strip = y / 8;
@@ -110,23 +127,30 @@ void applyCommand(const char* line, uint32_t now) {
   }
 }
 
-void readSerial(uint32_t now) {
-  static char line[5];  // up to three digits, optional CR, and NUL
-  static uint8_t length = 0;
-  static bool discard = false;
-  while (Serial.available()) {
-    char c = Serial.read();
+void readLines(Stream& port, LineReader& in, uint32_t now) {
+  while (port.available()) {
+    char c = port.read();
     if (c == '\n') {
-      if (length && line[length - 1] == '\r') --length;
-      line[length] = '\0';
-      if (!discard) applyCommand(line, now);
-      length = 0;
-      discard = false;
-    } else if (!discard) {
-      if (c != '\0' && length < sizeof(line) - 1) line[length++] = c;
-      else discard = true;
+      if (in.length && in.line[in.length - 1] == '\r') --in.length;
+      in.line[in.length] = '\0';
+      if (!in.discard) applyCommand(in.line, now);
+      in.length = 0;
+      in.discard = false;
+    } else if (!in.discard) {
+      if (c != '\0' && in.length < sizeof(in.line) - 1) in.line[in.length++] = c;
+      else in.discard = true;
     }
   }
+}
+
+// Each port keeps its own partial line so two sources cannot corrupt each other.
+void readSerial(uint32_t now) {
+  static LineReader usb;
+  readLines(Serial, usb, now);
+#ifdef ARDUINO_ARCH_ESP32
+  static LineReader pi;
+  readLines(Serial2, pi, now);
+#endif
 }
 
 // Rewritten periodically so a power or SPI glitch cannot leave a chip in a
@@ -142,7 +166,12 @@ void setup() {
   Serial.begin(115200);
   pinMode(LOAD_PIN, OUTPUT);
   digitalWrite(LOAD_PIN, HIGH);
+#ifdef ARDUINO_ARCH_ESP32
+  Serial2.begin(115200, SERIAL_8N1, PI_RX_PIN, PI_TX_PIN);
+  SPI.begin(SCK_PIN, -1, MOSI_PIN, -1);  // LOAD is driven manually
+#else
   SPI.begin();
+#endif
   writeChain(0x0c, 0, -1);          // blank while configuring
   configureChips();
   drawMouth(0);

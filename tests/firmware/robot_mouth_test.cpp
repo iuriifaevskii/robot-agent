@@ -45,11 +45,29 @@ void tileTest() {
   }
 }
 
-void step(const std::string& input, unsigned elapsed = 33) {
+void step(const std::string& input, unsigned elapsed = 33, FakeSerial& port = Serial) {
   ticks += elapsed;
-  Serial.input = input;
+  port.input = input;
   loop();
 }
+
+#ifdef ARDUINO_ARCH_ESP32
+// Pi UART levels are applied, and a partial USB line does not corrupt them.
+void piUart(const Frame& idle) {
+  assert(SPI.sck == 18 && SPI.mosi == 23);
+  assert(Serial2.rx == 16 && Serial2.tx == 17);
+  step("25");  // partial line on USB
+  assert(panel() == idle);
+  step("255\n", 33, Serial2);
+  assert(panel() != idle);
+  step("5\n");  // completes the USB line "255"
+  step("", 201);
+  assert(panel() == idle);
+  step("T\n", 33, Serial2);
+  step("S\n");
+  assert(panel() == idle);
+}
+#endif
 
 int main() {
   setup();
@@ -89,4 +107,7 @@ int main() {
   assert(panel() == idle);
   for (int i = 0; i < 8; ++i) step("0\n");
   assert(panel() == idle);
+#ifdef ARDUINO_ARCH_ESP32
+  piUart(idle);
+#endif
 }

@@ -34,7 +34,7 @@ class _Clip:
 
 def _level(samples: memoryview) -> int:
     rms = math.sqrt(sum(x * x for x in samples) / len(samples))
-    # Map a speech envelope in dBFS onto the Uno's 0..255 range.
+    # Map a speech envelope in dBFS onto the mouth firmware's 0..255 range.
     db = 20 * math.log10(max(1.0, rms) / 32768)
     return round(255 * min(1.0, max(0.0, (db + 45) / 33)))
 
@@ -235,7 +235,7 @@ def mouth_playback(
 
     def open_port():
         port = serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.1)
-        # USB open can reset an Uno. Wait before sending or recording.
+        # USB open can reset an Uno or ESP32. Wait before sending or recording.
         usb_prefixes = ("/dev/cu.", "/dev/tty.usb", "/dev/ttyACM", "/dev/ttyUSB")
         if device.startswith(usb_prefixes):
             time.sleep(2)

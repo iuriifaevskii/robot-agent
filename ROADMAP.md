@@ -143,8 +143,9 @@ whisper.cpp and Piper, and the text agent's existing session. The guide
 includes a file-only smoke test and a real-device, two-turn acceptance check.
 Pi latency, room acoustics and the future physical activation button require
 device validation. The optional 32×16 mouth can be tested with Mac USB first,
-then Pi 5 GPIO UART using the same Uno sketch. Hardware acceptance covers
-tile order, playback timing and link loss. [Wiring and bench test](docs/led-mouth.md) ·
+then Pi 5 GPIO UART using the same sketch on an Uno or an ESP32-WROOM-32.
+Hardware acceptance covers tile order, playback timing and link loss.
+[Uno wiring and bench test](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [Setup and first conversation](docs/robot-agent-voice-pi5.md)
 
 - Start with a button or explicit recording action: audio -> text -> agent -> speech.
