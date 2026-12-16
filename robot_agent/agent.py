@@ -200,7 +200,9 @@ def _reported(result: AgentRunResult[Any]) -> UsageCounts:
 def _outgoing_prompt(prompt: str | RecalledPrompt) -> tuple[str, str]:
     if isinstance(prompt, str):
         return prompt, prompt
-    return prompt.text, reference_prompt(prompt.text, prompt.facts, prompt.summary)
+    return prompt.text, reference_prompt(
+        prompt.text, prompt.facts, prompt.summary, prompt.pending
+    )
 
 
 def _drop_reference(
