@@ -14,7 +14,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import RunUsage
 
 from robot_agent import agent, cli, storage
-from robot_agent.context import SUMMARY_LABEL, reference_prompt
+from robot_agent.context import PENDING_LABEL, SUMMARY_LABEL, reference_prompt
 from robot_agent.sessions import SESSION_UNAVAILABLE
 from robot_agent.storage import StorageError
 from tests.test_cli import _exchange, _forbid_input, _scripted_input, _tool_turn
@@ -197,7 +197,10 @@ def test_below_the_threshold_nothing_is_summarized(
 
     assert backend.summarizer == []
     assert _summary_rows(database) == []
-    assert backend.main[0].prompt == "q4"
+    prompt = backend.main[0].prompt
+    assert PENDING_LABEL in prompt
+    assert "User: q1\nAssistant: a1" in prompt
+    assert prompt.endswith("Current user message:\nq4")
     assert _prompts(backend.main[0].history) == ["q2", "q3"]
 
 

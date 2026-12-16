@@ -16,7 +16,9 @@ from robot_agent.agent import (
     request_summary,
 )
 from robot_agent.context import (
+    MAX_PENDING_TURNS,
     RecalledPrompt,
+    pending_transcript,
     recent_turns,
     select_fact_texts,
     sendable_turns,
@@ -131,12 +133,12 @@ def _model_reply(
     save of a completed turn.
     """
     try:
-        summary, outgoing = _summary_context(model_name, limits, chat)
+        state, outgoing = _summary_context(model_name, limits, chat)
         if not _budget_open(chat):
             return None
         return _reply(
             model_name,
-            _recall_prompt(text, summary, limits, chat),
+            _recall_prompt(text, state, limits, chat),
             outgoing,
             limits,
             chat,
@@ -162,21 +164,21 @@ def _summary_context(
     model_name: str,
     limits: ModelLimits,
     chat: ActiveChat,
-) -> tuple[str, list[ModelMessage]]:
-    """Return the summary text and the turns to send, refreshing it when due.
+) -> tuple[_SummaryState, list[ModelMessage]]:
+    """Return summary coverage and the turns to send, refreshing it when due.
 
     With summaries off, nothing is read and the history is unchanged.
     """
     if limits.summary_after_turns <= 0:
-        return "", chat.history
+        return _SummaryState("", 0, 0), chat.history
     try:
         state = _summary_state(chat)
     except StorageError as exc:
         chat.report(f"Warning: {exc}")
-        return "", chat.history
+        return _SummaryState("", 0, 0), chat.history
     state = _refresh_summary(model_name, limits, chat, state)
     count = sendable_turns(state.total, limits.max_history_turns, state.covered)
-    return state.text, recent_turns(chat.history, count)
+    return state, recent_turns(chat.history, count)
 
 
 def _summary_state(chat: ActiveChat) -> _SummaryState:
@@ -305,12 +307,31 @@ def _final_summary_failed(chat: ActiveChat, exc: Exception) -> None:
 
 def _recall_prompt(
     text: str,
-    summary: str,
+    state: _SummaryState,
     limits: ModelLimits,
     chat: ActiveChat,
 ) -> RecalledPrompt:
-    """Attach the summary and current matching facts to the question."""
-    return RecalledPrompt(text, _recalled_facts(text, limits, chat), summary)
+    """Attach only the current session's context and matching user facts."""
+    return RecalledPrompt(
+        text=text,
+        facts=_recalled_facts(text, limits, chat),
+        summary=state.text,
+        pending=_pending_text(chat, state, limits.max_history_turns),
+    )
+
+
+def _pending_text(chat: ActiveChat, state: _SummaryState, window: int) -> str:
+    """Read only the gap between the saved summary and the recent window."""
+    last = state.total - window
+    if not window or chat.summary_failed or last <= state.covered:
+        return ""
+    first = max(state.covered + 1, last - MAX_PENDING_TURNS + 1)
+    try:
+        messages = chat.store.load_turns(chat.user_id, chat.session_id, first, last)
+    except StorageError as exc:
+        chat.report(f"Warning: pending context skipped. {exc}")
+        return ""
+    return pending_transcript(messages)
 
 
 def _recalled_facts(

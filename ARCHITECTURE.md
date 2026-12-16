@@ -218,6 +218,24 @@ number of recent complete turns and relevant memories belonging to the current u
 Keep complete tool exchanges together when trimming history. Do not send the entire
 database, every past session or continuous camera footage.
 
+When rolling summaries and recent history are both enabled, some exchanges
+may have left the window before the next summary is due. For text and voice,
+read at most the newest two such exchanges from the active user's session.
+Attach their user and assistant text as untrusted reference material in the
+current request, after any summary. The label places these exchanges before
+the recent history in conversation time. Tool calls and results stay in the
+original turns. The excerpt is stripped before saving or reusing the new turn.
+
+Keep at most 2,048 characters of transcript, dropping the older exchange
+first and omitting the excerpt if the newest exchange alone is too large.
+For a 12-turn window and a batch of 3, requests 14 and 15 can thus refer to
+turn 1. After a successful summary on request 16, turns 1–3 are covered
+and the excerpt disappears. Larger batches can still have gaps. A failed
+summary leaves the previous summary and recent history in use without an
+excerpt. A failed excerpt read skips only the excerpt. The usual preflight
+counts the full request, including the excerpt. Over-limit requests are
+refused without retry. There is no extra model call.
+
 For the first text-agent milestone, bound model input before each paid request: keep a
 configurable number of recent complete turns, reject an oversized current prompt before
 sending it when the provider supports pre-request token counting, and set a provider-side
