@@ -98,7 +98,7 @@ def run_model(
     The third list is only the messages produced by this run. The usage is
     what the completed run reported, including every model request it made.
     """
-    question, sent = _outgoing_prompt(prompt)
+    request = RecalledPrompt(prompt) if isinstance(prompt, str) else prompt
     outgoing = recent_turns(message_history, limits.max_history_turns)
     # The openai: provider reads OPENAI_API_KEY from the environment.
     # count_tokens_before_request uses the OpenAI Responses input-token endpoint
@@ -108,24 +108,13 @@ def run_model(
         tools=[current_local_time],
         instructions=limits.style.instructions,
     )
-    settings: ModelSettings = {"max_tokens": limits.max_output_tokens}
-    usage_limits = UsageLimits(
-        request_limit=limits.max_model_requests,
-        per_request_input_tokens_limit=limits.max_request_input_tokens,
-        count_tokens_before_request=True,
-    )
-    result = model_agent.run_sync(
-        sent,
-        message_history=list(outgoing),
-        model_settings=settings,
-        usage_limits=usage_limits,
-    )
+    result, sent = _run_chat(model_agent, request, outgoing, limits)
     reported = _reported(result)
     if not isinstance(result.output, str):
         raise AgentRequestError("The model returned a non-text response.", reported)
-    produced = _drop_reference(list(result.new_messages()), sent, question)
+    produced = _drop_reference(list(result.new_messages()), sent, request.text)
     kept = recent_turns(
-        _drop_reference(list(result.all_messages()), sent, question),
+        _drop_reference(list(result.all_messages()), sent, request.text),
         limits.max_history_turns,
     )
     return ModelReply(result.output, kept, produced, reported)
@@ -197,12 +186,58 @@ def _reported(result: AgentRunResult[Any]) -> UsageCounts:
     return UsageCounts(usage.requests, usage.input_tokens, usage.output_tokens)
 
 
-def _outgoing_prompt(prompt: str | RecalledPrompt) -> tuple[str, str]:
-    if isinstance(prompt, str):
-        return prompt, prompt
-    return prompt.text, reference_prompt(
-        prompt.text, prompt.facts, prompt.summary, prompt.pending
-    )
+@dataclass(kw_only=True)
+class _ChatLimits(UsageLimits):
+    """Distinguish a rejected initial count from any later limit failure."""
+
+    first_input_tokens: int | None = field(default=None, init=False)
+
+    def check_per_request_input_tokens(self, request_input_tokens: int) -> None:
+        # With preflight enabled this runs before generation, then again for
+        # responses and tool rounds. Only the first check can permit trimming.
+        if self.first_input_tokens is None:
+            self.first_input_tokens = request_input_tokens
+        super().check_per_request_input_tokens(request_input_tokens)
+
+
+def _run_chat(
+    model_agent: Agent,
+    request: RecalledPrompt,
+    outgoing: list[ModelMessage],
+    limits: ModelLimits,
+) -> tuple[AgentRunResult[Any], str]:
+    """Try smaller excerpts only while the first generation has not started."""
+    settings: ModelSettings = {"max_tokens": limits.max_output_tokens}
+    pending = request.pending
+    while True:
+        sent = reference_prompt(
+            request.text, request.facts, request.summary, "\n".join(pending)
+        )
+        checks = _ChatLimits(
+            request_limit=limits.max_model_requests,
+            per_request_input_tokens_limit=limits.max_request_input_tokens,
+            count_tokens_before_request=True,
+        )
+        try:
+            result = model_agent.run_sync(
+                sent,
+                message_history=list(outgoing),
+                model_settings=settings,
+                usage_limits=checks,
+            )
+            return result, sent
+        except UsageLimitExceeded:
+            counted = checks.first_input_tokens
+            if not pending or (counted or 0) <= limits.max_request_input_tokens:
+                raise
+            # Bound counting latency regardless of batch size. Try the newer
+            # half once, then the newest exchange alone, then no excerpt.
+            if len(pending) == len(request.pending) and len(pending) > 2:
+                pending = pending[len(pending) // 2 :]
+            elif len(pending) > 1:
+                pending = pending[-1:]
+            else:
+                pending = ()
 
 
 def _drop_reference(

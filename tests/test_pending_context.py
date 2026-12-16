@@ -5,15 +5,16 @@ from pydantic_ai import models
 from pydantic_ai.messages import ModelResponse, TextPart
 
 from robot_agent import cli, storage
-from robot_agent.context import MAX_PENDING_CHARS, PENDING_LABEL
-from tests.test_cli import _exchange, _ModelScript, _replace_model, _tool_turn
+from robot_agent.context import PENDING_LABEL
+from tests.test_cli import _exchange, _tool_turn
 from tests.test_context import _prompts
-from tests.test_sessions import _insert_user, _seed_turns
+from tests.test_sessions import _insert_user, _seed_turns, _user_id
 from tests.test_summary import (
     _install,
     _run,
     _saved,
     _setup,
+    _store_summary,
     _summary_rows,
     _turns,
 )
@@ -109,22 +110,100 @@ def test_pending_tool_turn_excludes_tool_data_and_never_enters_summary(monkeypat
     assert _saved(database, session)[:4] == turns[0]
 
 
-def test_large_threshold_prefers_newest_whole_exchanges(monkeypatch):
-    database = _setup(monkeypatch, after="100")
-    oversized = _exchange("long", "x" * MAX_PENDING_CHARS)
-    _seed_turns(database, [*_turns(6), oversized, *_turns(2, start=8)])
+@pytest.mark.parametrize(
+    ("window", "batch"), [(2, 2), (6, 3), (12, 3), (20, 4), (12, 5), (6, 10)]
+)
+def test_every_pending_turn_is_available_until_summary(monkeypatch, window, batch):
+    database = _setup(monkeypatch, window=str(window), after=str(batch))
+    session = _seed_turns(database, _turns(window + batch - 1))
+    backend = _install(monkeypatch, ["condensed"])
+
+    _run(monkeypatch, ["before", "after"])
+
+    before, after = backend.main
+    pending = [f"User: q{i}\nAssistant: a{i}" for i in range(1, batch)]
+    assert "\n".join(pending) in before.prompt
+    assert before.prompt.count("User: ") == batch - 1
+    assert _prompts(before.history) == [f"q{i}" for i in range(batch, batch + window)]
+    assert PENDING_LABEL not in after.prompt and "condensed" in after.prompt
+    assert len(backend.summarizer) == 1
+    assert _summary_rows(database) == [(session, "condensed", batch)]
+
+
+def test_long_ukrainian_exchanges_reach_model_and_stay_out_of_history(monkeypatch):
+    database = _setup(monkeypatch, window="2", after="5")
+    monkeypatch.setenv("AGENT_MAX_REQUEST_INPUT_TOKENS", "12000")
+    long_reply = "Сьогодні працюємо над голосом. " * 80
+    session = _seed_turns(database, [_exchange(_NAME, long_reply), *_turns(4)])
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    seen = []
+
+    def respond(messages, _info):
+        seen.append(_prompts(messages))
+        return ModelResponse(parts=[TextPart(content="ok")])
+
+    model = _LocalFunctionModel(respond)
+    _use_model(monkeypatch, model)
+    _run(monkeypatch, [_QUESTION])
+
+    (prompts,) = seen
+    assert prompts[:-1] == ["q3", "q4"]
+    assert prompts[-1].count(long_reply) == 1
+    assert prompts[-1].count(_NAME) == 1
+    assert model.token_counts == 1
+    assert _prompts(_saved(database, session))[-1] == _QUESTION
+
+
+def test_restart_recomputes_gap_from_new_settings_and_coverage(monkeypatch):
+    database = _setup(monkeypatch, window="5", after="4")
+    session = _seed_turns(database, _turns(8))
+    _store_summary(database, session, "covered", 4)
+    backend = _install(monkeypatch, ["updated"])
+    _run(monkeypatch, ["wide"])
+    monkeypatch.setenv("AGENT_MAX_HISTORY_TURNS", "2")
+    monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "6")
+    _run(monkeypatch, ["narrow"])
+    monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "2")
+    _run(monkeypatch, ["due"])
+
+    wide, narrow, due = backend.main
+    assert PENDING_LABEL not in wide.prompt
+    assert _prompts(wide.history) == ["q5", "q6", "q7", "q8"]
+    assert narrow.prompt.count("User: ") == 3
+    assert "User: q5" in narrow.prompt and "User: q7" in narrow.prompt
+    assert _prompts(narrow.history) == ["q8", "wide"]
+    assert PENDING_LABEL not in due.prompt and "updated" in due.prompt
+    assert _summary_rows(database) == [(session, "updated", 8)]
+
+
+def test_large_batch_stops_at_oversized_row_and_checks_ownership(monkeypatch):
+    database = _setup(monkeypatch, after="1000000")
+    oversized = _exchange("oversized", "x" * storage.MAX_PENDING_READ_BYTES)
+    session = _seed_turns(database, [*_turns(6), oversized, *_turns(2, start=8)])
     backend = _install(monkeypatch)
 
     _run(monkeypatch, ["first", "second", "third", "fourth"])
 
     first, second, third, fourth = backend.main
     assert first.prompt == "first"
-    assert "User: q8" in second.prompt and "long" not in second.prompt
+    assert "User: q8" in second.prompt and "oversized" not in second.prompt
     assert third.prompt.index("User: q8") < third.prompt.index("User: q9")
-    assert "long" not in third.prompt
-    assert "User: q8" not in fourth.prompt
-    assert fourth.prompt.index("User: q9") < fourth.prompt.index("User: first")
+    assert "q6" not in fourth.prompt
+    assert fourth.prompt.index("User: q8") < fourth.prompt.index("User: first")
     assert not backend.summarizer
+    store = storage.connect(database)
+    with pytest.raises(storage.StorageError, match=storage.NOT_OWNER):
+        list(store.iter_pending_turns("other", session, 1, 3))
+
+
+def test_pending_read_caps_total_serialized_bytes(monkeypatch):
+    database = _setup(monkeypatch, after="1000000")
+    size = storage.MAX_PENDING_READ_BYTES // 3
+    turns = [_exchange(f"turn-{i}", "x" * size) for i in range(4)]
+    session = _seed_turns(database, turns)
+    store = storage.connect(database)
+    loaded = list(store.iter_pending_turns(_user_id(), session, 1, 4))
+    assert [_prompts(turn) for turn in loaded] == [["turn-3"], ["turn-2"]]
 
 
 @pytest.mark.parametrize(("window", "after"), [("0", "3"), ("2", "1")])
@@ -149,24 +228,10 @@ def test_pending_read_failure_keeps_recent_context(monkeypatch, capsys):
     def fail(*args):
         raise storage.StorageError("unavailable")
 
-    monkeypatch.setattr(storage.ConversationStore, "load_turns", fail)
+    monkeypatch.setattr(storage.ConversationStore, "iter_pending_turns", fail)
     _run(monkeypatch, ["probe"])
 
     assert "pending context skipped" in capsys.readouterr().err
     (call,) = backend.main
     assert call.prompt == "probe"
     assert _prompts(call.history) == ["q2", "q3"]
-
-
-def test_input_limit_still_refuses_once_without_saving_or_retrying(monkeypatch, capsys):
-    database = _setup(monkeypatch)
-    session = _seed_turns(database, _turns(3))
-    calls = _replace_model(monkeypatch, _ModelScript(token_counts=[4097]))
-
-    _run(monkeypatch, ["probe"])
-
-    assert not calls
-    (counted,) = calls.token_counts
-    assert PENDING_LABEL in counted.prompt
-    assert "input token limit of 4096" in capsys.readouterr().err
-    assert _prompts(_saved(database, session)) == ["q1", "q2", "q3"]

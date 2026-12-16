@@ -218,23 +218,43 @@ number of recent complete turns and relevant memories belonging to the current u
 Keep complete tool exchanges together when trimming history. Do not send the entire
 database, every past session or continuous camera footage.
 
-When rolling summaries and recent history are both enabled, some exchanges
-may have left the window before the next summary is due. For text and voice,
-read at most the newest two such exchanges from the active user's session.
-Attach their user and assistant text as untrusted reference material in the
-current request, after any summary. The label places these exchanges before
-the recent history in conversation time. Tool calls and results stay in the
-original turns. The excerpt is stripped before saving or reusing the new turn.
+### Exchanges waiting for a summary
 
-Keep at most 2,048 characters of transcript, dropping the older exchange
-first and omitting the excerpt if the newest exchange alone is too large.
-For a 12-turn window and a batch of 3, requests 14 and 15 can thus refer to
-turn 1. After a successful summary on request 16, turns 1–3 are covered
-and the excerpt disappears. Larger batches can still have gaps. A failed
-summary leaves the previous summary and recent history in use without an
-excerpt. A failed excerpt read skips only the excerpt. The usual preflight
-counts the full request, including the excerpt. Over-limit requests are
-refused without retry. There is no extra model call.
+Text and voice use the same selection when both `AGENT_SUMMARY_AFTER_TURNS`
+and `AGENT_MAX_HISTORY_TURNS` are positive. After any due summary, the pending
+range runs from `covered_through + 1` through `total_saved_turns - history_window`,
+inclusive. An empty range adds nothing. Recompute from the active session on
+each turn, including after a restart with different settings.
+
+For example, with a history window of 6, a batch of 10 and 15 saved turns,
+turns 1–9 can accompany recent turns 10–15. After one more saved turn the next
+request first summarizes turns 1–10. Recent history then contains turns 11–16
+and the pending range is empty. A failed summary suppresses the excerpt while
+summary attempts are disabled. A failed excerpt read skips only the excerpt.
+
+Read complete turns newest first from the active user's session. Stop before
+deserializing more than 512 KiB of stored JSON in total, including tool data
+and metadata. This bounds temporary work on small hosts such as the 4 GB Pi
+even for an enormous batch setting. It applies only to the optional excerpt.
+If the newest row alone exceeds it, omit the excerpt. Render selected user and
+assistant text oldest first as untrusted reference material after the summary,
+labelled as preceding recent history. Leave tool data in the original turns.
+Strip the reference material before saving or reusing the new turn.
+
+### Input token limits
+
+The provider counts the full request against `AGENT_MAX_REQUEST_INPUT_TOKENS`.
+If the initial count exceeds the limit, try the newer half of the pending
+exchanges (rounded up), then just the newest, then none. Skip duplicate sizes.
+Keep instructions, tools, summary, selected facts, recent history and the
+current question intact. Refuse generation if even this base exceeds the limit.
+
+This takes one count when the full request fits and at most four before the
+first generation. The bounded search can omit some exchanges that would fit,
+but limits network latency for large batches. Larger excerpts use more chat
+input tokens. Trimming never retries a provider failure, generation or tool
+round. Subsequent tool rounds retain their usual independent checks. Summary
+frequency and reported usage accounting are unchanged.
 
 For the first text-agent milestone, bound model input before each paid request: keep a
 configurable number of recent complete turns, reject an oversized current prompt before

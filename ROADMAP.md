@@ -64,7 +64,9 @@ step is a candidate for a separate future issue; split a step if necessary.
     Status: partly done. Matching saved facts are added to a request when enabled
     (#35). Rolling session summaries are opt-in and triggered by a turn count, not a
     token threshold (#37). An explicit final summary is available with
-    `/exit --summarize` (#53). Not done: automatic end-of-session summaries.
+    `/exit --summarize` (#53). Text and voice can use complete exchanges waiting
+    for the next summary, subject to the input budget and a bounded local read
+    (#115, #119). Automatic end-of-session summaries remain open.
 12. Persistent usage limits: session and daily request/token budgets, tool-call rounds,
     and summary/speech/vision costs. Persist counters so restarting or opening a new
     session does not reset the daily limit. Per-turn input/output limits are step 6.
