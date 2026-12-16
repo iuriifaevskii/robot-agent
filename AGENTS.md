@@ -49,7 +49,9 @@ Initially save long-term memories only when explicitly requested.
 Summaries are conversation context, not automatically confirmed user facts.
 Keep context bounded and account for summary calls in API budgets when those features are introduced.
 
-Keep configuration and hardware-independent logic portable to Raspberry Pi.
+Develop and test on macOS with Raspberry Pi 5 (4 GB) as the deployment target.
+Keep Pi drivers optional and shared logic portable. Distinguish Mac checks from
+on-device validation. See the [hardware and vision plan](ARCHITECTURE.md#raspberry-pi-deployment-target).
 Route supported simple commands locally; keep hardware control outside model-generated text.
 Introduce modules only with the feature that needs them; do not create empty future adapters or tables.
 
