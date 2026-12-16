@@ -4,6 +4,36 @@ These are boundaries for future implementation, not a description of completed c
 Follow [ROADMAP.md](ROADMAP.md) in order and introduce each component only when its
 feature is requested. Keep Python, PydanticAI, OpenAI API and SQLite as the foundation.
 
+## Raspberry Pi deployment target
+
+Develop and test on macOS today. Design for the **Raspberry Pi 5 (4 GB RAM)**
+from the start. The owner has a **Raspberry Pi Camera Module 3** and a
+**Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L)**. On-device validation is pending.
+
+### Planned local vision path
+
+```mermaid
+flowchart TD
+    Camera["Camera Module 3"] --> Capture["Frame capture on Pi 5"]
+    Capture --> Prep["Prepare frame on Pi CPU"]
+    Prep -->|Compatible model| Hailo["Hailo-8L via M.2 HAT+"]
+    Hailo --> Decode["Interpret detections on Pi CPU"]
+    Decode --> Observation["Local observation"]
+    Observation --> Agent["Conversation logic on Pi 5"]
+```
+
+For example, an object query can pass a label and confidence to the conversation
+logic. Keep frames local. OpenAI handles conversational inference. Evaluate each
+vision model separately before assigning it to the accelerator.
+
+- **On Mac**, use recorded frames or sample observations to test processing and
+  conversation logic. Keep Pi camera and Hailo imports inside Pi-specific code
+  so terminal and voice modes can run without those drivers.
+- **On Pi**, verify camera capture and a compatible model independently, then run
+  them alongside voice and SQLite. Measure peak RAM and response time under
+  combined load. Bound frame queues and drop stale frames to avoid building up
+  a backlog within the shared 4 GB.
+
 ## Start small
 
 Keep terminal I/O separate from agent logic. Add identity resolution when introducing
