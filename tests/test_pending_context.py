@@ -20,8 +20,8 @@ from tests.test_summary import (
 from tests.test_tools import _LocalFunctionModel, _use_model
 from tests.test_voice import FakeAudio, use_audio
 
-_NAME = "Для робота я обрав ім’я Орбіта"
-_QUESTION = "Яке ім’я ми обрали?"
+_NAME = "Для робота я обрав ім'я Орбіта"
+_QUESTION = "Яке ім'я ми обрали?"
 
 
 @pytest.mark.parametrize("completed", [12, 13, 14])
