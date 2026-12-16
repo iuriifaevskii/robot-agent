@@ -47,7 +47,11 @@ Distinguish session history from long-term user memories.
 
 Initially save long-term memories only when explicitly requested.
 Summaries are conversation context, not automatically confirmed user facts.
-Keep context bounded and account for summary calls in API budgets when those features are introduced.
+Keep context bounded and account for summary calls in API budgets.
+Derive context selection from the active settings and saved coverage.
+Treat example settings as examples. Test different history windows, summary
+batches and input limits, including changes after restart. Document independent
+resource limits and what happens when they are reached.
 
 Develop and test on macOS with Raspberry Pi 5 (4 GB) as the deployment target.
 Keep Pi drivers optional and shared logic portable. Distinguish Mac checks from

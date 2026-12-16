@@ -5,7 +5,7 @@ the model.
 """
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -37,6 +37,10 @@ DRAFT_READ_FAILED = "Could not read the saved draft."
 DRAFT_SAVE_FAILED = "Could not save the draft."
 DRAFT_DELETE_FAILED = "Could not delete the saved draft."
 CLI_MEMORY_SOURCE = "cli"
+
+# Bound temporary SQLite data on small hosts even if a batch is enormous.
+# Serialized bytes include tool results and metadata. This is not a token count.
+MAX_PENDING_READ_BYTES = 512 * 1024
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -302,6 +306,36 @@ class ConversationStore:
         for row in rows:
             loaded.extend(_deserialize(str(row["body"])))
         return loaded
+
+    def iter_pending_turns(
+        self,
+        user_id: str,
+        session_id: str,
+        first: int,
+        last: int,
+    ) -> Iterator[list[ModelMessage]]:
+        """Stream a bounded suffix of whole saved turns, newest first."""
+        try:
+            self._require_owner(user_id, session_id)
+            remaining = MAX_PENDING_READ_BYTES
+            rows = self._connection.execute(
+                """
+                SELECT CASE WHEN length(CAST(body AS BLOB)) <= ? THEN body END
+                FROM messages
+                WHERE session_id = ? AND position BETWEEN ? AND ?
+                ORDER BY position DESC
+                """,
+                (remaining, session_id, first, last),
+            )
+            for (body,) in rows:
+                if body is None:
+                    break
+                remaining -= len(body.encode("utf-8"))
+                if remaining < 0:
+                    break
+                yield _deserialize(body)
+        except sqlite3.Error as exc:
+            raise StorageError(READ_FAILED) from exc
 
     def load_summary(self, user_id: str, session_id: str) -> tuple[str, int] | None:
         """Return (text, covered_through) for the session, or None if absent.

@@ -16,9 +16,7 @@ from robot_agent.agent import (
     request_summary,
 )
 from robot_agent.context import (
-    MAX_PENDING_TURNS,
     RecalledPrompt,
-    pending_transcript,
     recent_turns,
     select_fact_texts,
     sendable_turns,
@@ -316,22 +314,26 @@ def _recall_prompt(
         text=text,
         facts=_recalled_facts(text, limits, chat),
         summary=state.text,
-        pending=_pending_text(chat, state, limits.max_history_turns),
+        pending=_pending_turns(chat, state, limits.max_history_turns),
     )
 
 
-def _pending_text(chat: ActiveChat, state: _SummaryState, window: int) -> str:
-    """Read only the gap between the saved summary and the recent window."""
-    last = state.total - window
-    if not window or chat.summary_failed or last <= state.covered:
-        return ""
-    first = max(state.covered + 1, last - MAX_PENDING_TURNS + 1)
+def _pending_turns(
+    chat: ActiveChat, state: _SummaryState, window: int
+) -> tuple[str, ...]:
+    """Read only the gap after a successful refresh or before a batch is due."""
+    first, last = state.covered + 1, state.total - window
+    if not window or chat.summary_failed or last < first:
+        return ()
     try:
-        messages = chat.store.load_turns(chat.user_id, chat.session_id, first, last)
+        turns = chat.store.iter_pending_turns(
+            chat.user_id, chat.session_id, first, last
+        )
+        excerpts = [summary_transcript(turn) for turn in turns]
     except StorageError as exc:
         chat.report(f"Warning: pending context skipped. {exc}")
-        return ""
-    return pending_transcript(messages)
+        return ()
+    return tuple(reversed(excerpts))
 
 
 def _recalled_facts(
