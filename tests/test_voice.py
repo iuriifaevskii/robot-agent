@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic_ai import AgentRunError
+from pydantic_ai import AgentRunError, models
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
 
 from robot_agent import cli, tools, voice
+from robot_agent.agent import SUMMARY_INSTRUCTION
 from robot_agent.voice import LocalVoice, VoiceError
 from tests.test_cli import (
     _configure,
@@ -21,6 +23,7 @@ from tests.test_cli import (
     _replace_model,
     _scripted_input,
 )
+from tests.test_tools import _LocalFunctionModel, _use_model
 
 
 class FakeAudio:
@@ -80,6 +83,48 @@ def test_voice_shares_history_and_replays_without_another_turn(monkeypatch, caps
     _scripted_input(monkeypatch, ["continue", "/exit"])
     cli.main()
     assert calls[0].message_history == first + second
+
+
+def test_spoken_instructions_apply_only_to_voice_chat(monkeypatch, tmp_path):
+    database = _isolate_env(monkeypatch)
+    _configure(monkeypatch)
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    style = tmp_path / "tone.txt"
+    style.write_text("Use gentle humor.", encoding="utf-8")
+    monkeypatch.setenv("AGENT_STYLE_FILE", str(style))
+    monkeypatch.setenv("AGENT_REPLY_LANGUAGE", "en")
+    monkeypatch.setenv("AGENT_MAX_HISTORY_TURNS", "1")
+    monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "1")
+    instructions = []
+
+    def respond(messages, _info):
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        instructions.append(request.instructions)
+        return ModelResponse(parts=[TextPart(content="A short reply.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(respond))
+    _scripted_input(monkeypatch, ["first", "/exit"])
+    cli.main()
+    audio = FakeAudio(["second", "third"])
+    use_audio(monkeypatch, audio, ["", "/replay", "", "/exit"])
+    cli.main(voice=True)
+
+    typed, spoken, summary, follow_up = instructions
+    assert "Today you communicate through text." in typed
+    assert "transcript of the person's speech" not in typed
+    assert "transcript of the person's speech" in spoken
+    assert "text-only" not in spoken
+    assert "default reply language is en." in spoken
+    assert "avoid a string of follow-up questions" in spoken.lower()
+    assert "/memory save" in spoken
+    assert spoken.endswith("Use gentle humor.")
+    assert follow_up == spoken
+    assert summary == SUMMARY_INSTRUCTION
+    assert audio.events.count(("speak", "A short reply.")) == 3
+    rows = _message_rows(database)
+    assert len(rows) == 3
+    assert all("Use gentle humor." not in body for _, _, body in rows)
 
 
 def test_offline_time_silence_cancel_and_spoken_commands(monkeypatch, capsys):

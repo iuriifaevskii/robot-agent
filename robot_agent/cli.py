@@ -160,7 +160,7 @@ def main(*, voice: bool = False) -> None:
     # pydantic-ai prints a startup banner on the first request; hide it unless
     # the operator already set the variable.
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
-    limits = _request_limits()
+    limits = _request_limits(voice=voice)
     budget = _daily_budget()
     session_budget = _session_budget()
     save_failed_input = _save_failed_input()
@@ -232,7 +232,7 @@ def _missing_env() -> tuple[str, ...]:
     return tuple(name for name in REQUIRED_ENV if not os.getenv(name))
 
 
-def _request_limits() -> ModelLimits:
+def _request_limits(*, voice: bool = False) -> ModelLimits:
     values = {spec.name: _parse_limit(spec) for spec in _LIMIT_SPECS}
     return ModelLimits(
         max_history_turns=values["AGENT_MAX_HISTORY_TURNS"],
@@ -242,7 +242,9 @@ def _request_limits() -> ModelLimits:
         summary_after_turns=values["AGENT_SUMMARY_AFTER_TURNS"],
         max_model_requests=values[REQUEST_LIMIT_SETTING],
         style=ConversationStyle(
-            os.getenv("AGENT_REPLY_LANGUAGE", "uk"), os.getenv("AGENT_STYLE_FILE", "")
+            os.getenv("AGENT_REPLY_LANGUAGE", "uk"),
+            os.getenv("AGENT_STYLE_FILE", ""),
+            voice=voice,
         ),
     )
 
