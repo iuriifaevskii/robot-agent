@@ -17,9 +17,10 @@ and displays expressive eyes and interaction states. It handles simple commands
 locally and identifies a single object presented to its camera on request.
 
 The application runs on Raspberry Pi; conversational model inference uses OpenAI API.
-Planned hardware: Raspberry Pi 5, Pi Camera, a Hailo AI HAT, microphone, speaker,
-small screen, and an Arduino connected to the Pi to control the head servo.
-Confirm the exact HAT model and supported workloads before choosing vision models.
+Develop on Mac for the [Raspberry Pi 5 (4 GB) deployment target](ARCHITECTURE.md#raspberry-pi-deployment-target).
+The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand.
+Validate them on the Pi in stage 3. Other planned peripherals include a microphone,
+speaker, small screen and an Arduino for the head servo.
 
 ## 1. Usable text agent on a computer
 
@@ -129,7 +130,7 @@ memories. Recognition can later select a profile without changing the storage mo
 - Run the same agent and SQLite storage on Raspberry Pi 5.
 - Add startup/restart handling, useful logs and basic health/error reporting.
 - Check camera, microphone, speaker and screen individually.
-- Confirm the Hailo board model, software compatibility and supported vision models.
+- Verify the Hailo-8L runtime and run a compatible vision model on the Pi.
 - Measure local speech/vision latency and resource use before choosing implementations.
   Hailo acceleration is optional per workload, not assumed for every model.
 
