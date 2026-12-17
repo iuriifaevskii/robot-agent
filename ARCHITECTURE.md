@@ -113,6 +113,29 @@ chat and storage have no dependency on the link.
 [LED mouth wiring and protocol](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [MacBook and Pi 5 voice setup](docs/robot-agent-voice-pi5.md)
 
+### Planned hands-free mode
+
+Keep Enter-to-talk as the default. In opt-in standby, only a local wake detector
+uses the microphone. Show when the mic is active. Keep a short transient buffer
+to avoid clipping the first request. Discard unrelated audio without storage,
+transcript logs or network calls. Configure the wake phrase and language variants
+independently of the model prompt. Start with “Robot” and «Робот».
+
+| Event | Response |
+| --- | --- |
+| Wake phrase alone | Give a local cue, then listen for a bounded time. |
+| Wake phrase followed by speech | Strip the leading address and dispatch the remainder once. Skip the cue. |
+| Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
+| Processing or speaking | Suspend normal capture and wake detection through playback, including cues, replay and confirmation prompts. Resume only after playback ends. |
+| Goodbye or inactivity | Cancel pending work, clear replay and return to wake-only standby. In manual mode return to the prompt. |
+| Explicit program exit | Close capture and playback, stop the mouth and quit. Restart is required to hear a wake word again. |
+
+Wake is a local event before tool selection. It cannot authenticate a speaker,
+create a new chat session or authorize an operation. Silence or failed capture
+must never start a model retry loop. Release a failed device and offer manual
+recovery. A future local interruption detector (#103) may listen only for stop
+during playback.
+
 ## Current implementation notes
 
 A snapshot as of PR #68, for the places where the code differs from the intent
@@ -294,6 +317,70 @@ Display and motion controllers react to application states without extra model c
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
 Use local eyes/blinking/idle animations and a small set of allowed expressions.
 
+### Voice tool policy
+
+Planned for [stage 4](ROADMAP.md#hands-free-conversation-and-voice-tools-planned).
+Currently the model has only `current_local_time`. The voice loop takes a local
+shortcut for «Котра година?» and ignores spoken slash commands.
+
+1. Route a clear supported phrase locally. For other requests the existing
+   voice agent can select a typed PydanticAI tool during its normal budgeted
+   turn. Do not add a separate model call to classify every utterance.
+   Ordinary conversation needs no tool. Keep the summarizer tool-free.
+2. A typed CLI command, a local phrase and an agent-selected call share the
+   same underlying operation. Keep CLI parsing and presentation separate.
+   Offer only enabled tools. Check current intent, mode, arguments, ownership
+   and confirmation policy in application code. Reject invented actions,
+   quoted or negated instructions and spoken slash syntax. Clarify ambiguity.
+3. Use trusted context for user and session IDs. Resolve “the second one”
+   against a short, current list of permitted choices. Keep private lists and
+   draft text local. Never treat their content as instructions. Selection
+   alone cannot approve a change.
+4. Dispatch at most one action per utterance. Deduplicate repeated calls and
+   never retry a side effect after a failed response. Use the handler result
+   for feedback. Preserve complete model tool exchanges and usage accounting.
+   Local shortcuts add no synthetic chat turns. Finish any model tool exchange
+   in its original session before switching context. A control action such as
+   exit must not wait for another model response.
+
+The following names describe planned tools. The confirmation column applies
+to speech. Preserve explicit typed shortcuts and their existing behavior.
+
+| CLI equivalent | Tool | Example after activation | Ask first? |
+| --- | --- | --- | --- |
+| `/help` | `show_help` | Що ти вмієш? | No |
+| `/time` | `current_local_time` | Котра година? | No |
+| `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
+| Voice standby | `sleep` | До побачення | No |
+| `/exit` | `exit_agent` | Заверши програму | No |
+| `/exit --summarize` | `summarize_and_exit` | Підсумуй і вийди | Yes, may use a paid request |
+| `/memory list`, `/memory search` | `list_memories`, `search_memories` | Що ти пам’ятаєш про каву? | No, authorized reads only |
+| `/memory save` | `propose_memory_save` | Запам’ятай, що я люблю каву | Yes, exact fact |
+| `/memory update`, `/memory delete` | `propose_memory_update`, `propose_memory_delete` | Виправ цей факт / Видали другий факт | Yes, exact target and change |
+| `/sessions` | `list_sessions` | Покажи мої розмови | No |
+| `/new`, `/resume` | `new_session`, `resume_session` | Почни нову розмову / Повернись до попередньої | Yes |
+| `/draft show`, `/draft discard` | `show_draft`, `discard_draft` | Прочитай чернетку / Видали чернетку | Show immediately, confirm discard |
+| `/user list` | `list_profiles` | Які є профілі? | No, allowed choices only |
+| `/user create`, `/user use` | `create_profile`, `switch_profile` | Створи профіль Марія / Перемкни профіль | Yes, after local authorization |
+
+#### Confirmation belongs to the application
+
+A protected tool returns a proposal. Keep one expiring, single-use request in
+memory bound to the user, session, action, target and exact arguments. Speak
+the proposed change and ask for approval. Only successful playback opens a
+short window for a separate local yes or no in the configured language.
+No Enter, wake phrase or model round is required. A model cannot supply
+approval, and a recorded “yes” in history cannot be reused.
+
+On a clear yes, recheck ownership and unchanged target, consume the request
+and execute once. Announce success only after the operation succeeds. Cancel
+on refusal, uncertainty, timeout, interrupted playback, a different request,
+sleep, exit, restart or context change. A correction needs a new read-back.
+Keep pending state and confirmation replies out of chat, summaries, drafts
+and replay. A saved tool result may describe a proposal without authorizing it.
+Clear choices and replay on user or session change. Ordinary exit and standby
+never trigger a paid summary.
+
 ## Security and privacy
 
 - Treat terminal text, future speech transcripts and camera/model observations as
@@ -326,9 +413,9 @@ Once the later voice/vision stages exist:
 3. Bind the session to that user. Brief tracking loss does not end it immediately.
 4. Do not reassign ownership when another person appears. An explicit handover ends
    or pauses the old session and starts/selects a session for the new user.
-5. Goodbye or configurable inactivity/absence ends the interaction, saves any needed
-   summary and returns to idle. A later encounter can start a new session with the
-   same user's long-term memory.
+5. Goodbye or sustained inactivity/absence ends the interaction and returns to
+   standby. Keep final summaries explicit by default. A later encounter can start
+   a new session with the same user's long-term memory.
 
 Start with one active conversation. Keep face enrollment local and separate from
 general conversation history. Choose recognition thresholds and speech/vision models
