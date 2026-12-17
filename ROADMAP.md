@@ -79,8 +79,8 @@ step is a candidate for a separate future issue; split a step if necessary.
     later from voice and hardware adapters.
     Status: partly done. `/time`, `/new`, `/sessions`, `/resume` and `/memory` run
     locally (#31, #33, #41), but the code lives in `cli.py`, so other adapters cannot
-    reuse it yet. Extracting a shared dispatcher waits for a second adapter (see
-    #41). Natural-language time questions still go to the model and its tool.
+    reuse it yet. Voice now has a direct local time shortcut. Stage 4 will share
+    these operations across CLI shortcuts and spoken tools (#121).
 14. Stabilize interrupted requests, failed summary generation and restart recovery.
     Keep saved history if summarization fails; show clear errors without retry loops.
     Status: partly done. A failed summary is skipped with a warning and the chat
@@ -167,8 +167,35 @@ Hardware acceptance covers tile order, playback timing and link loss.
 - A full speech-to-speech realtime API is a separate architecture and cost decision;
   compare it with the turn-based pipeline before choosing it.
 
-**Done when:** one user can hold a spoken conversation without a keyboard after
-starting recording, with understandable feedback when audio processing fails.
+### Hands-free conversation and voice tools (planned)
+
+Today `--voice` waits for Enter. It handles «Котра година?» locally and accepts
+typed `/replay` and `/exit`. Keep this mode as a fallback. Develop the following
+on Mac with the existing profile before adding face recognition or servos.
+
+1. **Share command tools** [#121](https://github.com/iuriifaevskii/robot-agent/issues/121).
+   Start with help, time, replay, sleep and exit. Route clear local phrases
+   directly. Let the agent select the same typed tools for paraphrases. Every
+   new user command should include a spoken example and a confirmation rule.
+2. **Wake and keep listening** [#104](https://github.com/iuriifaevskii/robot-agent/issues/104).
+   In opt-in hands-free mode say «Robot» and wait for a cue, or say
+   «Robot, а скажи, котра година?» in one breath. Continue without Enter or
+   another wake word after each answer. «До побачення» returns to standby.
+   «Заверши програму» exits and releases the microphone.
+3. **Confirm a fact** [#105](https://github.com/iuriifaevskii/robot-agent/issues/105).
+   «Запам’ятай, що я люблю каву без цукру» → «Зберегти “Я люблю каву без цукру”?»
+   → «Так» → one saved fact. This flow can also ship in Enter mode after #121.
+4. Extend this pattern to [finding and editing facts (#122)](https://github.com/iuriifaevskii/robot-agent/issues/122),
+   [sessions, drafts and final summaries (#123)](https://github.com/iuriifaevskii/robot-agent/issues/123)
+   and [authorized profile choices (#124)](https://github.com/iuriifaevskii/robot-agent/issues/124).
+   Follow the [voice tool policy](ARCHITECTURE.md#voice-tool-policy).
+5. Evaluate a dedicated local «Стоп» during playback (#103) separately once
+   speaker feedback can be distinguished reliably. Keep manual cancellation.
+
+**Done when:** one user can wake the robot, ask a follow-up, confirm or reject
+a change, replay a reply, return to standby, wake again and quit without a
+keyboard. Check both wake patterns, false activations, self-triggering, offline
+controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
 ## 5. Screen expressions and personality
 
@@ -188,8 +215,8 @@ the agent is waiting, speaking or unavailable.
 - Connect Pi to Arduino and define a small command/acknowledgement protocol.
 - Start with one servo axis: left/right, center and stop. Add tilt only later.
 - Calibrate mechanical limits, bounded speed and safe startup/link-loss behavior.
-- Add local commands for turning, centering and stopping; do not execute arbitrary
-  model-produced motor values or silently repeat physical actions.
+- Add bounded voice tools for turning, centering and stopping (#108). Keep stop
+  local and immediate. Reject raw motor values and never retry movement silently.
 - Coordinate eye direction with head movement. Face following arrives in stage 7.
 
 **Done when:** the head performs allowed movements reliably and handles a lost
@@ -213,16 +240,16 @@ connection without uncontrolled or repeated motion.
 **Done when:** two enrolled users can have separate conversations using recognition,
 while unknown/uncertain faces and temporary tracking loss do not mix personal data.
 
-## 8. Natural interaction and local commands
+## 8. Integrate hands-free conversation with presence and identity
 
-- Add a wake phrase and local speech activity detection after basic voice works.
-- Start a session on deliberate activation using the resolved user identity.
+- Reuse stage 4 activation and tools with the identity resolved in stage 7.
+  A wake word alone grants no access to a known profile.
 - Keep brief pauses or temporary loss of a face within the same session.
-- End on goodbye, explicit command or configurable inactivity/absence timeout.
-- Save a final summary when appropriate, then return to idle/sleep.
+- Extend the standby timeout to sustained absence. Clear pending actions on
+  handover. Keep final summaries explicit unless a separate policy is enabled.
 - Handle a different person deliberately taking over without changing the old
   session's owner. Continue to support only one active speaker/conversation.
-- Extend local commands: stop, volume, quiet mode, sleep/wake, turn and center.
+- Add volume and quiet-mode tools. Verify local controls with the assembled head.
 - For commands advertised as offline, speech/keyword recognition must also be local.
   A local action after cloud transcription is not an entirely offline feature.
 
@@ -231,8 +258,8 @@ and essential local commands still work when OpenAI is unavailable.
 
 ## 9. Recognize a presented object
 
-- Start on explicit request: "What is this?" while one object is held in front
-  of the camera. Do not continuously ask the cloud to analyze video.
+- Expose an on-demand identification tool (#110) for “What is this?” while one
+  object is held in front of the camera. Keep continuous cloud analysis off.
 - Recognize a limited documented set of categories using a validated local model.
 - On low confidence, say it is unknown or ask the user to reposition the object.
 - Send only the needed label/confidence to the conversational agent when relevant.
