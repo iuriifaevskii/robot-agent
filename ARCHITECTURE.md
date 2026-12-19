@@ -149,7 +149,15 @@ joins in-flight provider tasks, kills and reaps unfinished synthesis or audio
 conversion, and aborts PortAudio output with a mouth stop. Each playback owns
 its own cues. A cancelled generation cannot append a partial answer. A chat
 turn completed before synthesis stays in history even if speech is cut short.
-Cancelling a client task cannot guarantee that a remote request was not billed.
+A completed provider run still counts toward enabled budgets if its result
+loses the race with new speech. Discard the stale answer or error before any
+turn or failed-input draft write. Ctrl+C during hands-free generation unwinds
+the device contexts. Provider cancellation does not guarantee a refund.
+
+Timestamp input at the first sample of each frame using the audio clock. A
+frame crossing the end of a question cannot approve it. If a clip fills the
+15-second buffer before a pause, discard it and drain input until silence.
+This prevents a truncated instruction or its tail becoming a separate action.
 
 The playback callback copies the actual outgoing samples into a short history.
 Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
@@ -401,7 +409,14 @@ and execute once. Announce success only after the operation succeeds. Cancel
 on refusal, uncertainty, timeout, interrupted playback, a different request,
 sleep, exit, restart or context change. A correction needs a new read-back.
 Keep pending state and confirmation replies out of chat, summaries, drafts
-and replay. A saved tool result may describe a proposal without authorizing it.
+and replay. A clear replacement question in hands-free mode gets its own turn.
+A list choice must be a single selection. Ignore numbers embedded in a denial
+or correction. For model-selected voice actions, persist a neutral request
+with paired call names, IDs and proposal status. Omit the original request
+and private arguments from both SQLite and the in-memory history used for
+future turns and summaries. The provider already received the original
+request for tool selection. Ordinary chat and clock results keep their content.
+This policy applies to new exchanges and does not rewrite existing history.
 Clear choices and replay on user or session change. Ordinary exit and standby
 never trigger a paid summary.
 

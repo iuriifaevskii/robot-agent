@@ -204,7 +204,9 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
-seconds including pre-roll. In standby local Whisper transcribes speech
+seconds including pre-roll and the closing pause. If the buffer fills before
+the pause, the robot discards the whole clip and waits for silence. Wake it
+again and use a shorter request. In standby local Whisper transcribes speech
 segments to test the wake word. This costs local CPU even for unrelated
 speech. The application drops non-addressed standby text without logging or
 submitting it. After wake-up, others within earshot can issue commands or
@@ -236,7 +238,11 @@ cause paid text requests. Wake-up and confirmation do not verify identity.
 On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
 ten trials each of speaker-only playback, background noise, short pauses and
 overlapping speech at several volumes. Include interruptions during generation,
-synthesis, replay and confirmation. Record false wakes, self-triggered turns,
+synthesis, replay and confirmation. Start a yes just before the prompt ends,
+then try an unrelated question in place of yes. Neither should save the fact.
+After an interrupted reply, restart and check that completed turns appear
+once and that rejected facts stay out of context. During generation press
+Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
 missed first words, latency from speech onset to silence, peak RAM and CPU.
 Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
 The reference filter estimates gain and delay from actual output samples.

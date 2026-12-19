@@ -43,12 +43,15 @@ class Capture:
             raise VoiceError("Voice capture failed. Check the input device and VAD.")
         return self.active.is_set()
 
-    def receive(self, data, _frames, _timing, status):
+    def receive(self, data, frames, timing, status):
         if status.input_overflow:
             self.failed.set()
             return
         try:
-            self.frames.put_nowait((time.monotonic(), bytes(data)))
+            # Map the first captured sample to the prompt's monotonic clock.
+            age = timing.currentTime - timing.inputBufferAdcTime
+            start = time.monotonic() - max(frames / SAMPLE_RATE, age)
+            self.frames.put_nowait((start, bytes(data)))
         except Full:
             self.failed.set()
 
@@ -114,7 +117,7 @@ class DuplexVoice:
 
     def listen(self, timeout=None) -> str:
         pcm = self.capture.next_clip(timeout)
-        if pcm is None:
+        if not pcm:
             return ""
         return self.engine.transcribe_pcm(pcm)
 

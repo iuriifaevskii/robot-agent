@@ -170,7 +170,8 @@ Hardware acceptance covers tile order, playback timing and link loss.
 ### Hands-free conversation and voice tools
 
 [Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
-covers the following software path. Keep Enter mode as the default. Test on Mac
+is implemented in [PR #127](https://github.com/iuriifaevskii/robot-agent/pull/127).
+Keep Enter mode as the default. Test on Mac
 before enabling hands-free listening on the 4 GB Pi. See the
 [setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
 
@@ -184,7 +185,12 @@ before enabling hands-free listening on the 4 GB Pi. See the
 4. Request an explicit fact save (#105), hear the exact text and confirm.
    Use the same interaction for corrections and deletion (#122), sessions,
    drafts and final summaries (#123) and trusted profile management (#124).
-5. Measure missed onsets, false wake-ups, echo leakage, interruption latency,
+5. Verify cancellation and persistence together. Interrupt before generation
+   completes, during playback and during confirmation. Restart and check for
+   missing completed turns, duplicates and rejected proposals in context.
+   Test a new question in place of approval and speech over the capture limit.
+6. Keep hardware checks open in #103 and #104. Measure missed onsets,
+   false wake-ups, echo leakage, interruption latency,
    CPU load and peak memory with real devices. Use these results to decide
    whether to add a dedicated wake detector or acoustic echo canceller.
 

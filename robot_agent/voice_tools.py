@@ -88,12 +88,16 @@ def normalize(text: str) -> str:
 
 def direct_request(text: str) -> bool:
     """Do not turn examples, quoted commands or denials into actions."""
+    phrase = normalize(text)
+    if re.match(r"^(?:запам'ятай|запамятай|збережи факт|remember)[, ]", phrase):
+        return True
     return not re.search(
-        r"""["«“/]|^(?:ні|не|no|don't|do not)\b|"""
+        r"""["«“/]|^(?:ні|не|no|don't|do not|як|how|what if|що буде)\b|"""
+        r"\b(?:поясни|уяви|explain|imagine|якщо|if)\b|"
         r"\b(?:не треба|не хочу|приклад|означає|процитуй|переклади|"
         r"цитата|сказав|сказала|translate|quote|example|means?|said|"
         r"не виходь|не видаляй|не зберігай|не запам'ятовуй)\b",
-        normalize(text),
+        phrase,
     )
 
 
@@ -139,7 +143,10 @@ _PATTERNS = {
         r"(?P<target>.+?) (?:на|to) (?P<text>.+)"
     ),
     "propose_memory_delete": r"(?:видали факт(?: про)?|delete fact) (?P<target>.+)",
-    "resume_session": r"(?:повернись до|відкрий розмову|resume) (?P<target>.+)",
+    "resume_session": (
+        r"(?:повернись до (?=попередньої\b|.+ розмови$)|відкрий розмову |resume )"
+        r"(?P<target>.+)"
+    ),
     "create_profile": r"(?:створи профіль|create profile) (?P<text>.+)",
     "switch_profile": (
         r"(?:перемкнись на профіль|перемкни профіль|switch profile) "

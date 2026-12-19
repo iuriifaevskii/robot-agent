@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from robot_agent import mouth, voice
-from robot_agent.detection import FRAME, Detection, Silero
+from robot_agent.detection import FRAME, MAX_FRAMES, Detection, Silero
 from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.interrupt import Interrupted, until_interrupted
 from tests.test_mouth import Clock, FakeAudio
@@ -185,3 +185,29 @@ def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
     cancelled = iter([False, True])
     with pytest.raises(Interrupted):
         mouth._send_on_playback_clock(stream, cues, Mock(), 1, lambda: next(cancelled))
+
+
+def test_long_speech_discards_prefix_and_tail_until_silence():
+    capture = _detector()
+    engine = Mock()
+    voice_input = DuplexVoice(engine, capture, None)
+    for _ in range(MAX_FRAMES + 9):
+        capture.process(1, _block(5000))
+    assert voice_input.listen(1) == ""
+    engine.transcribe_pcm.assert_not_called()
+    for _ in range(20):
+        capture.process(2, _block(0))
+    assert capture.clips.empty()
+    for value in [6000] * 4 + [0] * 20:
+        capture.process(3, _block(value))
+    pcm = capture.next_clip(1)
+    assert _block(6000) in pcm and _block(5000) not in pcm
+
+
+def test_frame_uses_microphone_time_before_end_of_prompt(monkeypatch):
+    capture = _detector()
+    monkeypatch.setattr("robot_agent.duplex.time.monotonic", lambda: 10.01)
+    timing = SimpleNamespace(currentTime=5.0, inputBufferAdcTime=4.95)
+    capture.receive(_block(5000), FRAME, timing, SimpleNamespace(input_overflow=False))
+    timestamp, _ = capture.frames.get_nowait()
+    assert timestamp == pytest.approx(9.96)

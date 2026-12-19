@@ -24,9 +24,26 @@ def wake_request(text: str, aliases: str) -> str | None:
     return None
 
 
+def _replacement(answer: str, aliases: str) -> bool:
+    """Let a distinct new request take over. Keep uncertain replies local."""
+    if wake_request(answer, aliases) is not None or shortcut(answer):
+        return True
+    phrase = normalize(answer)
+    if re.match(r"^(?:так|ні|yes|no|не знаю|можливо|може|maybe|confirm)\b", phrase):
+        return False
+    return answer.rstrip().endswith("?") or bool(
+        re.match(
+            r"^(?:що|хто|коли|як|скільки|чому|де|розкажи|скажи|поясни|"
+            r"what|who|when|how|why|where|tell|explain)\s",
+            phrase,
+        )
+    )
+
+
 class VoiceLoop:
     def __init__(self, voice, conversation: Conversation, show: Callable[[str], None]):
         self.voice = voice
+        self.aliases = DEFAULT_WAKE
         self.pending = None
         self.dialog = conversation
         self.dialog.ask = self.ask
@@ -42,18 +59,13 @@ class VoiceLoop:
         self.show("Listening for your choice.")
         if self.duplex:
             answer = self.voice.listen(CONFIRM_SECONDS)
+            if answer and _replacement(answer, self.aliases):
+                self.pending = answer
+                raise Interrupted
             if answer and self.voice.capture.received < after:
-                # Speech can begin just before the last output buffer drains.
-                # It is a replacement turn, never an answer to this prompt.
-                if normalize(answer) not in {"так", "yes", "confirm", "підтверджую"}:
-                    self.pending = answer
                 raise Interrupted
         else:
             answer = self.voice.listen()
-        new_request = shortcut(answer)
-        if self.duplex and new_request:
-            self.pending = answer
-            raise Interrupted
         return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
 
     def _speak(self, reply: str) -> None:
@@ -97,6 +109,7 @@ class VoiceLoop:
                 self.report("No speech recognized.")
 
     def hands_free(self, aliases: str, idle: int) -> None:
+        self.aliases = aliases
         self.dialog.sleeping = True
         while not self.dialog.done:
             waiting = self.dialog.sleeping
@@ -120,5 +133,6 @@ class VoiceLoop:
             except Interrupted:
                 self.show("Interrupted. Listening.")
             except VoiceError as exc:
-                self.dialog.limits.check_active()
+                # A simultaneous onset must still reach the next listen.
+                # Permanent input failures surface there and close the device.
                 self.report(f"{exc} Try an explicit replay or exit.")

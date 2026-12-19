@@ -119,9 +119,16 @@ class Segmenter:
         self.speech = []
         self.voiced = self.quiet = 0
         self.started = 0.0
+        self.draining = False
 
     def feed(self, audio: np.ndarray, timestamp: float) -> bytes | None:
         voiced = self.score(audio) >= self.config.threshold
+        if self.draining:
+            self.quiet = 0 if voiced else self.quiet + 1
+            if self.quiet * FRAME_MS >= self.config.silence_ms:
+                self.draining = False
+                self.quiet = 0
+            return None
         pcm = (audio.clip(-1, 0.99996) * 32768).astype("<i2").tobytes()
         if not self.speech:
             self.pre.append(pcm)
@@ -135,12 +142,16 @@ class Segmenter:
             return None
         self.speech.append(pcm)
         self.quiet = 0 if voiced else self.quiet + 1
-        if (
-            self.quiet * FRAME_MS < self.config.silence_ms
-            and len(self.speech) < MAX_FRAMES
-        ):
+        if self.quiet * FRAME_MS >= self.config.silence_ms:
+            clip = b"".join(self.speech)
+            self.quiet = 0
+        elif len(self.speech) >= MAX_FRAMES:
+            # Signal a rejected utterance. Neither a truncated instruction
+            # nor its trailing words may become a command or an approval.
+            self.draining = True
+            clip = b""
+        else:
             return None
-        clip = b"".join(self.speech)
         self.speech.clear()
-        self.voiced = self.quiet = 0
+        self.voiced = 0
         return clip

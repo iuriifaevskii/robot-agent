@@ -144,6 +144,8 @@ def _model_reply(
             chat,
         )
     except KeyboardInterrupt:
+        if limits.cancelled is not None:
+            raise
         chat.report(INTERRUPTED_MESSAGE)
         _save_draft(chat, text)
         return None
@@ -212,6 +214,7 @@ def _refresh_summary(
         text = _summarize(model_name, limits, chat, state, span)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         return _summary_skipped(chat, state, exc)
     except StorageError as exc:
         return _summary_skipped(chat, state, exc)
@@ -289,10 +292,13 @@ def _attempt_final_summary(
         _summarize(model_name, limits, chat, state, span)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         _final_summary_failed(chat, exc)
     except StorageError as exc:
         _final_summary_failed(chat, exc)
     except KeyboardInterrupt:
+        if limits.cancelled is not None:
+            raise
         chat.summary_failed = True
         chat.report("Final summary interrupted.")
     else:
@@ -364,6 +370,7 @@ def _reply(
         return request_reply(model_name, chat.user_id, prompt, history, limits)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         chat.report(f"Agent request failed: {exc}")
         _save_draft(chat, prompt.text)
         return None

@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from contextlib import suppress
 from typing import Any
 
 
@@ -19,11 +18,10 @@ async def until_interrupted(
             if cancelled():
                 raise Interrupted
             await asyncio.wait({task}, timeout=0.02)
-        if cancelled():
-            raise Interrupted
+        # The caller records reported usage before its final cancellation
+        # check. Retrieve completed tasks even if speech has just started.
         return task.result()
     finally:
         if not task.done():
             task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            await asyncio.gather(task, return_exceptions=True)

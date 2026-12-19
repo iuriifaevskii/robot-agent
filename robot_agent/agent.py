@@ -19,7 +19,12 @@ from pydantic_ai import (
     UserError,
     UserPromptPart,
 )
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+)
 
 from robot_agent.context import (
     RecalledPrompt,
@@ -135,11 +140,46 @@ def run_model(
     ):
         raise AgentRequestError("The model returned a non-text response.", reported)
     produced = _drop_reference(list(result.new_messages()), sent, request.text)
+    if isinstance(result.output, Command):
+        produced = _proposal_history(produced)
+        kept = recent_turns([*outgoing, *produced], limits.max_history_turns)
+        return ModelReply(result.output, kept, produced, reported)
     kept = recent_turns(
         _drop_reference(list(result.all_messages()), sent, request.text),
         limits.max_history_turns,
     )
     return ModelReply(result.output, kept, produced, reported)
+
+
+def _proposal_history(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """Keep paired calls without persisting private text or implying success."""
+    history: list[ModelMessage] = [
+        ModelRequest(parts=[UserPromptPart(content="[Voice action requested]")])
+    ]
+    for message in messages:
+        if isinstance(message, ModelResponse):
+            calls = [
+                ToolCallPart(part.tool_name, {}, part.tool_call_id)
+                for part in message.parts
+                if isinstance(part, ToolCallPart)
+            ]
+            if calls:
+                history.append(ModelResponse(parts=calls))
+        else:
+            results = [
+                part
+                if part.tool_name == "current_local_time"
+                else ToolReturnPart(
+                    tool_name=part.tool_name,
+                    content="Proposal only. Execution is unverified.",
+                    tool_call_id=part.tool_call_id,
+                )
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+            if results:
+                history.append(ModelRequest(parts=results))
+    return history
 
 
 def request_reply(

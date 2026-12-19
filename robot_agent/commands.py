@@ -1,5 +1,6 @@
 """Resolve local choices and run one voice action against the current chat."""
 
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -68,8 +69,18 @@ def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
 
 def _grounded(command: Command, request: str) -> bool:
     """Do not propose invented personal content or an implicit memory save."""
+    if command.name == "exit_agent":
+        return bool(
+            re.search(
+                r"\b(?:вийди|виходь|заверши|закрий|вимкнись|вимкнися|"
+                r"зупини|припини|exit|quit|close|shut down|terminate)\b",
+                normalize(request),
+            )
+        )
     writes = {"propose_memory_save", "propose_memory_update", "create_profile"}
-    if command.name in writes and normalize(command.text) not in normalize(request):
+    if command.name in writes and not re.search(
+        rf"(?<!\w){re.escape(normalize(command.text))}(?!\w)", normalize(request)
+    ):
         return False
     # A bare preference cannot be its own instruction to save it. Allow
     # paraphrases in any language without a trigger-word dictionary.
@@ -79,8 +90,12 @@ def _grounded(command: Command, request: str) -> bool:
 
 
 def _number(target: str) -> int | None:
+    # Only a whole choice can identify an item. Never pick the first
+    # number mentioned in a correction, denial or search query.
+    target = re.sub(r"^(?:номер|number|the) ", "", target)
+    target = re.sub(r" (?:розмови|розмову|факт|профіль|one)$", "", target)
     for index, names in enumerate(_NUMBERS, 1):
-        if target == str(index) or any(word in target.split() for word in names):
+        if target == str(index) or target in names:
             return index
     return None
 

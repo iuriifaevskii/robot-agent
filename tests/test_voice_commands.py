@@ -11,9 +11,12 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from robot_agent import agent, cli, tools
 from robot_agent.commands import Conversation
+from robot_agent.context import summary_transcript
 from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories, save_memory, update_memory
 from robot_agent.storage import StorageError
+from robot_agent.usage import SessionBudget, UsageCounts
+from robot_agent.voice import VoiceError
 from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop, wake_request
 from tests.test_cli import _configure, _isolate_env, _message_rows
 from tests.test_tools import _LocalFunctionModel, _use_model
@@ -304,3 +307,130 @@ def test_async_model_cancellation_keeps_history_and_accepts_next_turn(
         assert dialog.respond("new question") == "fresh"
         assert dialog.chat.store.turn_count(*dialog.owner) == 1
     assert events == ["request", "cancel", "request"]
+
+
+def test_rejected_model_proposal_is_private_after_restart(monkeypatch):
+    database = _isolate_env(monkeypatch)
+    _configure(monkeypatch)
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    call = ToolCallPart("propose_memory_save", {"text": "private fact"}, "step-1")
+    model = _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[call]))
+    _use_model(monkeypatch, model)
+    audio = FakeAudio(["Please note this private fact", "no"])
+    use_audio(monkeypatch, audio, ["", "/exit"])
+    cli.main(voice=True)
+    assert audio.events[-1] == ("speak", "Скасовано.")
+    [(session, _, body)] = _message_rows(database)
+    assert body.count("step-1") == 2
+    assert "Proposal only" in body and "private fact" not in body
+    chat = cli._open_chat(cli.resolve_user(), 6)
+    assert chat.session_id == session and chat.history
+    assert "private fact" not in summary_transcript(chat.history)
+    assert chat.store.load_draft(chat.user_id, session) is None
+    assert not list_memories(chat.store, chat.user_id)
+
+
+def test_ambiguous_choice_cannot_select_a_fact(dialog):
+    dialog.respond("Запам'ятай чай")
+    dialog.respond("Запам'ятай чорний чай")
+    dialog.ask.reset_mock()
+    dialog.ask.side_effect = ["не другий, перший", "так"]
+    assert dialog.respond("Видали факт про чай") == "Скасовано."
+    dialog.ask.assert_called_once()
+    assert len(facts(dialog)) == 2
+
+
+def test_explicit_save_can_include_a_negative_preference(dialog):
+    dialog.respond("Запам'ятай, що я не хочу цукру")
+    assert facts(dialog) == ["я не хочу цукру"]
+
+
+@pytest.mark.parametrize("phrase", ["Привіт", "Поясни, як вийти", "Повернись до теми"])
+def test_unrelated_request_cannot_trigger_model_exit(dialog, monkeypatch, phrase):
+    output = Mock(return_value=agent.Command("exit_agent"))
+    monkeypatch.setattr("robot_agent.commands.complete_turn", output)
+    assert dialog.respond(phrase) is None
+    output.assert_called_once()
+    assert not dialog.done
+
+
+def test_question_replaces_proposal_and_interrupted_playback_is_saved_once(
+    dialog, monkeypatch
+):
+    question = "Чому небо блакитне?"
+    room = Room(
+        ["Robot, запам'ятай чай", question, "повтори", "заверши програму"],
+        interrupt_on=(2,),
+    )
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
+    dialog.chat.missing_config = ()
+    _configure(monkeypatch)
+    model = _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("Sky")]))
+    _use_model(monkeypatch, model)
+    VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 30)
+    assert room.spoken == ["Зберегти факт «чай»?", "Sky", "Sky"]
+    assert not facts(dialog)
+    assert dialog.chat.store.turn_count(*dialog.owner) == 1
+    restored = dialog.chat.store.load_recent(*dialog.owner, 6)
+    assert summary_transcript(restored) == f"User: {question}\nAssistant: Sky"
+
+
+def test_playback_error_and_simultaneous_onset_do_not_end_loop(dialog):
+    room = Room(["Robot", "заверши програму"])
+    onset = False
+
+    def fail(_text):
+        nonlocal onset
+        onset = True
+        raise VoiceError("playback failed")
+
+    def listen(_timeout):
+        nonlocal onset
+        onset = False
+        return next(room.speech)
+
+    room.listen = listen
+    room.speak = fail
+    dialog.limits = replace(dialog.limits, cancelled=lambda: onset)
+    VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 10)
+    assert dialog.done
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_late_run_counts_usage_without_replacing_history_or_draft(
+    dialog, monkeypatch, failed
+):
+    chat = dialog.chat
+    chat.missing_config = ()
+    chat.session_budget = SessionBudget(max_requests=5)
+    chat.save_failed_input = True
+    chat.store.save_draft(*dialog.owner, "prior")
+    interrupted = False
+
+    def finish(*_args):
+        nonlocal interrupted
+        interrupted = True
+        usage = UsageCounts(1, 10, 2)
+        if failed:
+            raise agent.AgentRequestError("failed", usage)
+        return agent.ModelReply("late", [], [], usage)
+
+    dialog.limits = replace(dialog.limits, cancelled=lambda: interrupted)
+    monkeypatch.setattr("robot_agent.chat.request_reply", finish)
+    with pytest.raises(Interrupted):
+        dialog.respond("old")
+    assert chat.store.session_usage(*dialog.owner) == (1, 10, 2)
+    assert chat.store.load_draft(*dialog.owner) == "prior"
+    assert not chat.history and chat.store.turn_count(*dialog.owner) == 0
+
+
+def test_hands_free_ctrl_c_propagates_to_device_cleanup(dialog, monkeypatch):
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
+    dialog.chat.missing_config = ()
+    dialog.chat.save_failed_input = True
+    monkeypatch.setattr(
+        "robot_agent.chat.request_reply", Mock(side_effect=KeyboardInterrupt)
+    )
+    with pytest.raises(KeyboardInterrupt):
+        dialog.respond("old")
+    assert dialog.chat.store.load_draft(*dialog.owner) is None
