@@ -79,8 +79,8 @@ step is a candidate for a separate future issue; split a step if necessary.
     later from voice and hardware adapters.
     Status: partly done. `/time`, `/new`, `/sessions`, `/resume` and `/memory` run
     locally (#31, #33, #41), but the code lives in `cli.py`, so other adapters cannot
-    reuse it yet. Extracting a shared dispatcher waits for a second adapter (see
-    #41). Natural-language time questions still go to the model and its tool.
+    reuse it yet. Voice now has a direct local time shortcut. Stage 4 shares
+    these operations across CLI shortcuts and spoken tools (#121).
 14. Stabilize interrupted requests, failed summary generation and restart recovery.
     Keep saved history if summarization fails; show clear errors without retry loops.
     Status: partly done. A failed summary is skipped with a warning and the chat
@@ -167,8 +167,37 @@ Hardware acceptance covers tile order, playback timing and link loss.
 - A full speech-to-speech realtime API is a separate architecture and cost decision;
   compare it with the turn-based pipeline before choosing it.
 
-**Done when:** one user can hold a spoken conversation without a keyboard after
-starting recording, with understandable feedback when audio processing fails.
+### Hands-free conversation and voice tools
+
+[Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
+is implemented in [PR #127](https://github.com/iuriifaevskii/robot-agent/pull/127).
+Keep Enter mode as the default. Test on Mac
+before enabling hands-free listening on the 4 GB Pi. See the
+[setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
+
+1. Use the same local operations for spoken shortcuts and typed output tools
+   (#121). Each new user command needs an example and a confirmation rule in
+   the [voice tool policy](ARCHITECTURE.md#voice-tool-policy).
+2. In hands-free mode, say «Robot» and wait for a cue or say «Robot, котра
+   година?» in one breath (#104). Continue without Enter or another wake word.
+3. Interrupt a long reply with any new question (#103). Stop alone silences the
+   robot. Goodbye returns to standby. Quitting closes the microphone.
+4. Request an explicit fact save (#105), hear the exact text and confirm.
+   Use the same interaction for corrections and deletion (#122), sessions,
+   drafts and final summaries (#123) and trusted profile management (#124).
+5. Verify cancellation and persistence together. Interrupt before generation
+   completes, during playback and during confirmation. Restart and check for
+   missing completed turns, duplicates and rejected proposals in context.
+   Test a new question in place of approval and speech over the capture limit.
+6. Keep hardware checks open in #103 and #104. Measure missed onsets,
+   false wake-ups, echo leakage, interruption latency,
+   CPU load and peak memory with real devices. Use these results to decide
+   whether to add a dedicated wake detector or acoustic echo canceller.
+
+**Done when:** one user can wake the robot, ask a follow-up, confirm or reject
+a change, replay a reply, return to standby, wake again and quit without a
+keyboard. Check both wake patterns, false activations, self-triggering, offline
+controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
 ## 5. Screen expressions and personality
 
@@ -188,8 +217,8 @@ the agent is waiting, speaking or unavailable.
 - Connect Pi to Arduino and define a small command/acknowledgement protocol.
 - Start with one servo axis: left/right, center and stop. Add tilt only later.
 - Calibrate mechanical limits, bounded speed and safe startup/link-loss behavior.
-- Add local commands for turning, centering and stopping; do not execute arbitrary
-  model-produced motor values or silently repeat physical actions.
+- Add bounded voice tools for turning, centering and stopping (#108). Keep stop
+  local and immediate. Reject raw motor values and never retry movement silently.
 - Coordinate eye direction with head movement. Face following arrives in stage 7.
 
 **Done when:** the head performs allowed movements reliably and handles a lost
@@ -197,7 +226,8 @@ connection without uncontrolled or repeated motion.
 
 ## 7. Local face recognition and personal sessions
 
-- Detect a face and track its position separately from recognizing its identity.
+- Use #109 for local enrollment and recognition. Keep face detection and
+  position tracking independent of identity matching.
 - Enroll a known user explicitly and associate face data with an existing `user_id`,
   or create a profile deliberately. Keep face data local.
 - Match registered faces locally using a validated compatible model; use Hailo
@@ -213,16 +243,16 @@ connection without uncontrolled or repeated motion.
 **Done when:** two enrolled users can have separate conversations using recognition,
 while unknown/uncertain faces and temporary tracking loss do not mix personal data.
 
-## 8. Natural interaction and local commands
+## 8. Integrate hands-free conversation with presence and identity
 
-- Add a wake phrase and local speech activity detection after basic voice works.
-- Start a session on deliberate activation using the resolved user identity.
+- Reuse stage 4 activation and tools with the identity resolved in stage 7.
+  A wake word alone grants no access to a known profile.
 - Keep brief pauses or temporary loss of a face within the same session.
-- End on goodbye, explicit command or configurable inactivity/absence timeout.
-- Save a final summary when appropriate, then return to idle/sleep.
+- Extend the standby timeout to sustained absence. Clear pending actions on
+  handover. Keep final summaries explicit unless a separate policy is enabled.
 - Handle a different person deliberately taking over without changing the old
   session's owner. Continue to support only one active speaker/conversation.
-- Extend local commands: stop, volume, quiet mode, sleep/wake, turn and center.
+- Add volume and quiet-mode tools. Verify local controls with the assembled head.
 - For commands advertised as offline, speech/keyword recognition must also be local.
   A local action after cloud transcription is not an entirely offline feature.
 
@@ -231,11 +261,14 @@ and essential local commands still work when OpenAI is unavailable.
 
 ## 9. Recognize a presented object
 
-- Start on explicit request: "What is this?" while one object is held in front
-  of the camera. Do not continuously ask the cloud to analyze video.
+- Expose an on-demand identification tool (#110) for “What is this?” while one
+  object is held in front of the camera. Keep continuous cloud analysis off.
 - Recognize a limited documented set of categories using a validated local model.
 - On low confidence, say it is unknown or ask the user to reposition the object.
 - Send only the needed label/confidence to the conversational agent when relevant.
+- Keep tracking (#111) separate. Only an explicit follow request can engage
+  the calibrated movement path from #108. Stop locally on cancellation or
+  target loss. Object identification alone never moves the head.
 - Distinguish recognizing an object from proving which hand/person holds it;
   multi-object hand association is later work.
 
@@ -258,7 +291,6 @@ profile, one conversation at a time, without losing or mixing user data.
 
 - Wheels, drive motors, navigation and obstacle avoidance.
 - More servo axes and richer coordinated gestures.
-- Interrupting the robot naturally while it speaks.
 - Multiple simultaneous speakers and reliable active-speaker identification.
 - Arbitrary scene understanding, hand/object association and optional cloud vision.
 - Suggested long-term memories with user confirmation and autonomous conversation starts.

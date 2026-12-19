@@ -37,6 +37,7 @@ from robot_agent.usage import (
     refusal_message,
     session_refusal_message,
 )
+from robot_agent.voice_tools import Command
 
 SUMMARY_DISABLED = (
     "Summaries are disabled. Set AGENT_SUMMARY_AFTER_TURNS to a positive value "
@@ -93,7 +94,7 @@ def complete_turn(
     text: str,
     limits: ModelLimits,
     chat: ActiveChat,
-) -> str | None:
+) -> str | Command | None:
     """Return a saved reply for a conversation turn, or None on failure or refusal.
 
     The budgets are checked before the summarizer and again before the chat
@@ -114,6 +115,7 @@ def complete_turn(
     if reply is None:
         return None
     _record_usage(chat, reply.usage)
+    limits.check_active()
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     return reply.text
@@ -142,6 +144,8 @@ def _model_reply(
             chat,
         )
     except KeyboardInterrupt:
+        if limits.cancelled is not None:
+            raise
         chat.report(INTERRUPTED_MESSAGE)
         _save_draft(chat, text)
         return None
@@ -210,6 +214,7 @@ def _refresh_summary(
         text = _summarize(model_name, limits, chat, state, span)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         return _summary_skipped(chat, state, exc)
     except StorageError as exc:
         return _summary_skipped(chat, state, exc)
@@ -242,6 +247,7 @@ def _summarize(
         model_name, state.text, summary_transcript(older), limits
     )
     _record_usage(chat, usage)
+    limits.check_active()
     chat.store.save_summary(chat.user_id, chat.session_id, text, span[1])
     return text
 
@@ -286,10 +292,13 @@ def _attempt_final_summary(
         _summarize(model_name, limits, chat, state, span)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         _final_summary_failed(chat, exc)
     except StorageError as exc:
         _final_summary_failed(chat, exc)
     except KeyboardInterrupt:
+        if limits.cancelled is not None:
+            raise
         chat.summary_failed = True
         chat.report("Final summary interrupted.")
     else:
@@ -361,6 +370,7 @@ def _reply(
         return request_reply(model_name, chat.user_id, prompt, history, limits)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
+        limits.check_active()
         chat.report(f"Agent request failed: {exc}")
         _save_draft(chat, prompt.text)
         return None

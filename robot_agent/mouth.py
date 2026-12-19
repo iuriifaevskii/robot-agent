@@ -13,6 +13,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tempfile import TemporaryDirectory
 
+from robot_agent.interrupt import Interrupted
 from robot_agent.voice import VoiceError, play_wav
 
 WINDOW_SECONDS = 0.025
@@ -110,27 +111,50 @@ def _audio_callback(clip, cues, audio):
     return fill
 
 
-def _send_on_playback_clock(stream, cues, send, duration):
+def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
     deadline = time.monotonic() + duration + 5
     while (remaining := deadline - time.monotonic()) > 0:
         try:
-            due, level, estimate = cues.get(timeout=0.1)
+            if cancelled and cancelled():
+                raise Interrupted
+            due, level, estimate = cues.get(timeout=0.02 if cancelled else 0.1)
         except Empty:
-            if not stream.active:
-                raise VoiceError("Audio output stopped during speech.") from None
+            _check_stream(stream, cancelled)
             continue
         if estimate:
             due += stream.latency
         delay = due - stream.time
         if delay > remaining:
             break
-        if delay > 0:
-            time.sleep(delay)
+        _wait_for_output(delay, cancelled)
         if level is None:
             return
         if stream.time - due < WINDOW_SECONDS:
             send(f"{level}\n".encode("ascii"))
     raise VoiceError("Audio output timed out during speech.")
+
+
+def _check_stream(stream, cancelled):
+    # CallbackAbort can race an empty cue queue. This is an ordinary handover.
+    if cancelled and cancelled():
+        raise Interrupted
+    if not stream.active:
+        raise VoiceError("Audio output stopped during speech.") from None
+
+
+def _wait_for_output(delay, cancelled):
+    if not cancelled:
+        if delay > 0:
+            time.sleep(delay)
+        return
+    while delay > 0:
+        if cancelled():
+            raise Interrupted
+        interval = min(delay, 0.01)
+        time.sleep(interval)
+        delay -= interval
+    if cancelled():
+        raise Interrupted
 
 
 class _MouthPlayer:
@@ -222,15 +246,23 @@ def mouth_playback(
     device: str, report: Callable[[str], None]
 ) -> Iterator[Callable[[Path], None]]:
     """Own one optional port for the voice session, including explicit replays."""
+    with mouth_player(device, report) as player:
+        yield player.play if player else play_wav
+
+
+@contextmanager
+def mouth_player(
+    device: str, report: Callable[[str], None]
+) -> Iterator[_MouthPlayer | None]:
     if not device:
-        yield play_wav
+        yield None
         return
     try:
         import serial
         import sounddevice
     except ImportError as exc:
         report(f"LED mouth unavailable ({exc}). Continuing with ordinary voice.")
-        yield play_wav
+        yield None
         return
 
     def open_port():
@@ -244,8 +276,8 @@ def mouth_playback(
     player = _MouthPlayer(open_port, serial.SerialTimeoutException, sounddevice, report)
     try:
         if player.connect():
-            yield player.play
+            yield player
         else:
-            yield play_wav
+            yield None
     finally:
         player.close()

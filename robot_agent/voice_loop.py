@@ -1,0 +1,154 @@
+"""One conversation controller for push-to-talk and hands-free turns."""
+
+import re
+import time
+from collections.abc import Callable
+
+from robot_agent.commands import CONFIRM_SECONDS, Conversation, prompt_reply
+from robot_agent.interrupt import Interrupted
+from robot_agent.voice import VoiceError
+from robot_agent.voice_tools import normalize, shortcut
+
+DEFAULT_WAKE = "Robot,Робот"
+
+
+def wake_request(text: str, aliases: str) -> str | None:
+    """Return None for no address, an empty string for a wake-only call."""
+    for alias in aliases.split(","):
+        if alias.strip():
+            match = re.match(
+                rf"^{re.escape(alias.strip())}(?:[\s,.!?:…—-]+|$)", text, re.IGNORECASE
+            )
+            if match:
+                return text[match.end() :].strip()
+    return None
+
+
+def _replacement(answer: str, aliases: str) -> bool:
+    """Let a distinct new request take over. Keep uncertain replies local."""
+    request = wake_request(answer, aliases)
+    if request is not None:
+        return not prompt_reply(request)
+    if shortcut(answer):
+        return True
+    phrase = normalize(answer)
+    if re.match(r"^(?:так|ні|yes|no|не знаю|можливо|може|maybe|confirm)\b", phrase):
+        return False
+    return answer.rstrip().endswith("?") or bool(
+        re.match(
+            r"^(?:що|хто|коли|як|скільки|чому|де|розкажи|скажи|поясни|"
+            r"what|who|when|how|why|where|tell|explain)\s",
+            phrase,
+        )
+    )
+
+
+class VoiceLoop:
+    def __init__(self, voice, conversation: Conversation, show: Callable[[str], None]):
+        self.voice = voice
+        self.aliases = DEFAULT_WAKE
+        self.pending = None
+        self.reading_prompt = False
+        self.dialog = conversation
+        self.dialog.ask = self.ask
+        self.show = show
+        self.report = conversation.chat.report
+        self.duplex = conversation.limits.cancelled is not None
+
+    def ask(self, question: str) -> str:
+        """A real reply must start after the entire prompt has been heard."""
+        self.show(question)
+        # If playback aborts, the next clip may contain an early decision.
+        # Never send it to the model as a reply to an older chat question.
+        self.reading_prompt = self.duplex
+        self.voice.speak(question)
+        self.reading_prompt = False
+        after = time.monotonic()
+        self.show("Listening for your choice.")
+        if self.duplex:
+            answer = self.voice.listen(CONFIRM_SECONDS)
+            if answer and _replacement(answer, self.aliases):
+                self.pending = answer
+                raise Interrupted
+            if answer and self.voice.capture.received < after:
+                raise Interrupted
+        else:
+            answer = self.voice.listen()
+        return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
+
+    def _speak(self, reply: str) -> None:
+        self.show(reply)
+        self.voice.speak(reply)
+
+    def _turn(self, text: str) -> None:
+        self.show(f"You: {text}")
+        reply = self.dialog.respond(text)
+        if reply:
+            self.dialog.last_reply = reply
+            self._speak(reply)
+
+    def manual(self, read: Callable[[], str | None]) -> None:
+        while not self.dialog.done:
+            self.show("Enter to speak, /replay to hear the last reply, /exit to quit.")
+            line = read()
+            if line is None or line.strip() == "/exit":
+                return
+            try:
+                self._manual_input(line.strip())
+            except VoiceError as exc:
+                self.report(f"{exc} Type /replay to hear the last reply.")
+            except KeyboardInterrupt:
+                self.report("Recording or playback cancelled.")
+
+    def _manual_input(self, line: str):
+        if line == "/replay":
+            if self.dialog.last_reply:
+                self.voice.speak(self.dialog.last_reply)
+            else:
+                self.report("No voice reply to replay.")
+        elif line:
+            self.report("Press Enter to record, or type /replay or /exit.")
+        else:
+            self.show("Listening. Speak now, then pause.")
+            text = self.voice.listen()
+            if text:
+                self._turn(text)
+            else:
+                self.report("No speech recognized.")
+
+    def _handle_speech(self, text: str) -> None:
+        request = wake_request(text, self.aliases)
+        interrupted, self.reading_prompt = self.reading_prompt, False
+        if self.dialog.sleeping and request is None:
+            return
+        self.dialog.sleeping = False
+        if request == "":
+            self._speak("Слухаю.")
+            return
+        utterance = request or text
+        if interrupted and prompt_reply(utterance):
+            return
+        self._turn(utterance)
+
+    def hands_free(self, aliases: str, idle: int) -> None:
+        self.aliases = aliases
+        self.dialog.sleeping = True
+        while not self.dialog.done:
+            waiting = self.dialog.sleeping
+            self.show("Standby. Local microphone on." if waiting else "Listening.")
+            text, self.pending = self.pending, None
+            if text is None:
+                text = self.voice.listen(None if waiting else idle)
+            if not text:
+                self.reading_prompt = False
+                self.dialog.reset()
+                self.dialog.sleeping = True
+                continue
+            try:
+                self._handle_speech(text)
+            except Interrupted:
+                self.show("Interrupted. Listening.")
+            except VoiceError as exc:
+                # A simultaneous onset must still reach the next listen.
+                # Permanent input failures surface there and close the device.
+                self.report(f"{exc} Try an explicit replay or exit.")

@@ -5,12 +5,15 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import wave
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+from robot_agent.interrupt import Interrupted
 
 DEFAULT_WHISPER_MODEL = Path(".voice-models/ggml-base.bin")
 DEFAULT_PIPER_MODEL = Path(".voice-models/uk_UA-ukrainian_tts-medium.onnx")
@@ -132,20 +135,32 @@ class LocalVoice:
         text = " ".join(" ".join(lines).split())
         return text if any(char.isalnum() for char in text) else ""
 
-    def synthesize(self, text: str, output: Path) -> None:
-        _run(
-            "Piper synthesis (check the voice model and its JSON configuration)",
-            [
-                sys.executable,
-                "-m",
-                "piper_tts",
-                "-m",
-                str(self.piper_model),
-                "-f",
-                str(output),
-            ],
-            text=_synthesis_text(text, self.piper_model),
-        )
+    def transcribe_pcm(self, pcm: bytes) -> str:
+        with TemporaryDirectory(prefix="robot-agent-listen-") as tmp:
+            audio = Path(tmp) / "speech.wav"
+            with wave.open(str(audio), "wb") as wav:
+                wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+                wav.writeframes(pcm)
+            return self.transcribe(audio, Path(tmp) / "transcript")
+
+    def synthesize(
+        self, text: str, output: Path, cancelled: Callable[[], bool] | None = None
+    ) -> None:
+        stage = "Piper synthesis (check the voice model and its JSON configuration)"
+        args = [
+            sys.executable,
+            "-m",
+            "piper_tts",
+            "-m",
+            str(self.piper_model),
+            "-f",
+            str(output),
+        ]
+        prepared = _synthesis_text(text, self.piper_model)
+        if cancelled is None:
+            _run(stage, args, text=prepared)
+        else:
+            run_interruptible(stage, args, cancelled, text=prepared)
         try:
             with wave.open(str(output), "rb") as wav:
                 if wav.getnframes() == 0:
@@ -208,3 +223,41 @@ def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> 
         raise VoiceError(f"{stage} timed out.") from exc
     except (OSError, subprocess.CalledProcessError) as exc:
         raise VoiceError(f"{stage} failed.") from exc
+
+
+def run_interruptible(
+    stage: str, args: list[str], cancelled: Callable[[], bool], *, text: str = ""
+) -> None:
+    """Reap the child before its temporary directory can be reused or removed."""
+    if cancelled():
+        raise Interrupted
+    try:
+        with subprocess.Popen(
+            args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        ) as process:
+            try:
+                _communicate(process, text.encode(), cancelled)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            if process.returncode:
+                raise VoiceError(f"{stage} failed.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise VoiceError(f"{stage} failed or timed out.") from exc
+
+
+def _communicate(process, data, cancelled):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        if cancelled():
+            raise Interrupted
+        try:
+            process.communicate(input=data, timeout=0.025)
+            return
+        except subprocess.TimeoutExpired:
+            data = None
+    raise subprocess.TimeoutExpired(process.args, 120)

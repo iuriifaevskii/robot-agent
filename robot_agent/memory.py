@@ -59,18 +59,21 @@ def update_memory(
     user_id: str,
     memory_id: str,
     text: str,
+    expected: str | None = None,
 ) -> None:
     """Replace an owned fact. A missing or foreign id is unavailable."""
     try:
-        store.update_memory(user_id, memory_id, text)
+        store.update_memory(user_id, memory_id, text, expected)
     except StorageError as exc:
         _reraise_unavailable(exc)
 
 
-def delete_memory(store: ConversationStore, user_id: str, memory_id: str) -> None:
+def delete_memory(
+    store: ConversationStore, user_id: str, memory_id: str, expected: str | None = None
+) -> None:
     """Delete an owned fact. A missing or foreign id is unavailable."""
     try:
-        store.delete_memory(user_id, memory_id)
+        store.delete_memory(user_id, memory_id, expected)
     except StorageError as exc:
         _reraise_unavailable(exc)
 

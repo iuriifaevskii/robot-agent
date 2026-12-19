@@ -2,7 +2,7 @@
 
 Start on a MacBook with its built-in microphone and speakers. After setup, press
 Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
-the agent's reply. You hear the reply before recording can start again. The same
+the agent's reply. For wake-up and interruption see [hands-free mode](#6-hands-free-mode). The same
 command works on 64-bit Raspberry Pi OS. For the optional LED mouth, see
 [Uno wiring, Mac USB and Pi 5 UART](led-mouth.md) or [ESP32 wiring](esp32-mouth.md).
 
@@ -121,16 +121,16 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 4. Type `/replay` to speak the most recent answer again in this voice process.
    Replay can recover from a disconnected speaker or interrupted playback. It
    does not call the chat model or append another turn. Type `/exit` to quit.
-   Use `python -m robot_agent` for the regular terminal and profile commands.
+   You can also speak requests directly. See the [voice tool list](../ARCHITECTURE.md#voice-tool-policy).
 
-## 4. What happens during one turn
+## 4. What happens during one Enter-mode turn
 
 | Stage | Operation |
 | --- | --- |
 | Capture | Enter starts SoX on the default input. It stops after about 1.2 seconds of quiet following speech or after 15 seconds of input. Ctrl+C cancels capture. |
 | Transcribe | whisper.cpp reads a local mono PCM16 WAV at 16 kHz. Silence, an empty transcript, and standalone non-speech markers give the microphone back to the user. |
 | Answer | The explicit time question reads the local clock. Ordinary transcribed text goes through the same chat operation used by the terminal. The application supplies user and session identity. A spoken slash command does not execute. |
-| Save | A completed chat turn is stored once in SQLite, including its text and model-tool exchanges. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
+| Save | SQLite stores each completed chat turn once. A model-selected voice action retains the paired call and proposal status with private text removed. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
 | Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
 Speech recognition and synthesis have no per-minute API charge. General
@@ -164,3 +164,89 @@ to the room are independent of the push-to-talk prototype.
   `tiny` and `base`. The first practical milestone is two related spoken turns
   with context, understandable Ukrainian output, and no recording of the robot's
   own reply.
+
+## 6. Hands-free mode
+
+First check the ordinary Enter mode in section 3. The following mode keeps the
+microphone open, including during model generation, synthesis and playback.
+It requires simultaneous mono PCM16 input and output at 16 kHz. Start at a
+moderate volume on Mac. On Raspberry Pi OS install `libportaudio2` and use a
+full-duplex device or compatible default input and output.
+
+From the project root with the existing venv active, install the optional
+packages and the pinned [Silero VAD](https://github.com/snakers4/silero-vad)
+ONNX model once. The Python wrapper runs on CPU without Torch.
+
+```bash
+python -m pip install -r requirements-duplex.txt
+mkdir -p .voice-models
+curl -fL --retry 3 -o .voice-models/silero_vad.onnx \
+  https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+python -m eval.voice_smoke --duplex
+AGENT_HANDS_FREE=1 python -m robot_agent --voice
+```
+
+The serial mouth still needs `requirements-mouth.txt` and `AGENT_MOUTH_PORT`.
+For a private, offline trial, leave both provider variables empty and point
+`AGENT_DB_PATH` to a spare local database. Use Ctrl+C to release the microphone.
+Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `AGENT_HANDS_FREE` | `0` | Set to `1` for wake-up, follow-ups and natural interruption. |
+| `AGENT_WAKE_WORDS` | `Robot,Робот` | Comma-separated addresses matched only at the start of the transcript. |
+| `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
+| `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
+| `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `96` | Continuous speech to interrupt, from 32 to 1000 ms. |
+| `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
+| `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
+| `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
+
+Durations round up to whole 32 ms frames. Each clip is capped at about 15
+seconds including pre-roll and the closing pause. If the buffer fills before
+the pause, the robot discards the whole clip and waits for silence. Wake it
+again and use a shorter request. In standby local Whisper transcribes speech
+segments to test the wake word. This costs local CPU even for unrelated
+speech. The application drops non-addressed standby text without logging or
+submitting it. After wake-up, others within earshot can issue commands or
+cause paid text requests. Wake-up and confirmation do not verify identity.
+
+### Try it
+
+1. Say «Робот» and wait for «Слухаю», then «Котра година?». Try «Робот, котра
+   година?» without a pause. Follow up with «Повтори» without pressing Enter.
+2. Say «Що ти вмієш?» and interrupt the reply with «Котра година?». The first
+   reply and mouth should stop before transcription finishes. Say «Повтори»
+   and interrupt again with just «Стоп». Expect silence and continued listening.
+3. Say «Запам’ятай, що я люблю чай». Let the robot read it back, then say «Так».
+   Say «Покажи мої факти», then «Видали факт один». Try «Ні» first. For changes
+   wait until the whole prompt finishes. Approval expires after ten seconds.
+   Lists number up to five choices for one minute. A selection needs a separate
+   confirmation. See [all commands](../ARCHITECTURE.md#voice-tool-policy).
+4. Say «До побачення». Unaddressed speech should now be ignored. Wake again,
+   then say «Заверши програму». This closes the process. Plain exit and standby
+   do not request a summary.
+5. With a configured model, try a paraphrase such as «Можеш занотувати, що я
+   люблю чай?». Direct shortcuts work offline. Other phrasing uses the ordinary
+   budgeted agent request with extra tool definitions. Local control prompts
+   are Ukrainian. A completed model exchange stays saved if playback is cut
+   short. A cancelled generation may still be billed.
+
+### Device acceptance
+
+On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
+ten trials each of speaker-only playback, background noise, short pauses and
+overlapping speech at several volumes. Include interruptions during generation,
+synthesis, replay and confirmation. Start a yes just before the prompt ends,
+then try an unrelated question in place of yes. Neither should save the fact.
+After an interrupted reply, restart and check that completed turns appear
+once and that rejected facts stay out of context. During generation press
+Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
+missed first words, latency from speech onset to silence, peak RAM and CPU.
+Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
+The reference filter estimates gain and delay from actual output samples.
+Reverberation, clipping and high-latency Bluetooth devices may still cause
+self-triggering. If the robot answers itself, stop the session, try headphones
+or lower speaker volume and move the mic before retesting. Keep Enter mode for
+devices that fail this check. Automated simulations do not validate acoustics.

@@ -71,6 +71,12 @@ robot_agent/
   cli.py        terminal and voice interaction, configuration and local commands
   chat.py       shared chat turns, context, usage accounting and persistence
   voice.py      optional local recording, transcription, synthesis and playback
+  voice_loop.py shared voice interaction, wake and confirmation prompts
+  voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
+  commands.py   application-owned choices, confirmation and action handlers
+  detection.py  local Silero VAD, segmentation and speaker reference
+  duplex.py     concurrent capture and interruptible playback
+  interrupt.py  cancellation of in-flight model work
   agent.py      PydanticAI agent and model calls
   conversation.py  builds the main chat instructions from the bundled prompt,
                 the reply language and the optional operator style file
@@ -92,7 +98,6 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 
 | Module | Responsibility | Why it does not exist yet |
 | --- | --- | --- |
-| `commands.py` | Local command dispatcher | `/time`, session and memory commands live in `cli.py`; the first spoken time shortcut uses the existing clock directly |
 | `config.py` | Typed settings loaded from the environment | Configuration checks are still inline in `cli.py` |
 
 The text and voice modes in `cli` call the same conversation operation in
@@ -102,9 +107,10 @@ Split a module into a subpackage only when it no longer fits one clear responsib
 
 ## Voice on a computer and on Raspberry Pi
 
-Both clients use the same chat turn and application-selected session. The voice
-client records only on explicit activation. whisper.cpp supplies text, Piper
-receives the finished reply, and playback completes before the next recording.
+Both clients use the same chat turn and application-selected session.
+Enter mode records on request and automatically listens for a choice after a
+confirmation prompt. In hands-free mode the microphone stays open. Both modes
+use the same whisper.cpp transcription and Piper synthesis.
 Audio failures can be recovered independently of a completed, persisted chat
 turn. When `AGENT_MOUTH_PORT` is set, the optional playback adapter in
 `mouth.py` sends levels calculated from the outgoing WAV at its playback times.
@@ -112,6 +118,51 @@ An Uno or an ESP32-WROOM-32 renders the LED frames over SPI. Microphone capture,
 chat and storage have no dependency on the link.
 [LED mouth wiring and protocol](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [MacBook and Pi 5 voice setup](docs/robot-agent-voice-pi5.md)
+
+### Hands-free mode
+
+Enable with `AGENT_HANDS_FREE=1`. Silero runs locally on 32 ms frames of 16 kHz
+mono audio. It segments speech without recognizing words. A bounded pre-roll
+keeps the start of the request. Whisper transcribes each segment locally, even
+in standby. The application matches a leading alias from `AGENT_WAKE_WORDS`
+and discards unrelated standby transcripts. Temporary audio and STT files
+are cleaned up. Only an active chat request can send text to the provider.
+
+| Event | Response |
+| --- | --- |
+| Wake phrase alone | Give a local cue, then listen for a bounded time. |
+| Wake phrase followed by speech | Strip the leading address and dispatch the remainder once. Skip the cue. |
+| Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
+| Processing or speaking | New speech supersedes the current operation. Stop output immediately and finish capturing the replacement utterance. |
+| Goodbye or inactivity | Cancel pending work, clear replay and return to wake-only standby. In manual mode return to the prompt. |
+| Explicit program exit | Close capture and playback, stop the mouth and quit. Restart is required to hear a wake word again. |
+
+Wake is a local event before tool selection. It cannot authenticate a speaker,
+create a new chat session or authorize an operation. Silence or failed capture
+must never start a model retry loop. Release a failed device and offer manual
+recovery by restarting in Enter mode.
+
+The input worker owns only PCM, segmentation and cancellation events. Each
+speech onset signals the previous operation and starts a fresh event. The main
+loop owns the agent, SQLite, approvals, serial writes and replay. It cancels and
+joins in-flight provider tasks, kills and reaps unfinished synthesis or audio
+conversion, and aborts PortAudio output with a mouth stop. Each playback owns
+its own cues. A cancelled generation cannot append a partial answer. A chat
+turn completed before synthesis stays in history even if speech is cut short.
+A completed provider run still counts toward enabled budgets if its result
+loses the race with new speech. Discard the stale answer or error before any
+turn or failed-input draft write. Ctrl+C during hands-free generation unwinds
+the device contexts. Provider cancellation does not guarantee a refund.
+
+Timestamp input at the first sample of each frame using the audio clock. A
+frame crossing the end of a question cannot approve it. If a clip fills the
+15-second buffer before a pause, discard it and drain input until silence.
+This prevents a truncated instruction or its tail becoming a separate action.
+
+The playback callback copies the actual outgoing samples into a short history.
+Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
+subtracts matched sound and suppresses near-pure echo. This is a local reference
+filter. Room reflections, clipping and device delays still need bench tests.
 
 ## Current implementation notes
 
@@ -129,7 +180,8 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
   not by a token threshold. The rolling summary covers turns outside the history
-  window. A final summary happens only on the explicit `/exit --summarize` command:
+  window. Only explicit `/exit --summarize` or its confirmed voice equivalent
+  requests a final summary. Then
   it covers all uncovered saved turns, at most once, and only with enough new turns.
   Nothing detects the end of a session automatically.
 - The model request cap per turn bounds tool-call rounds indirectly; `tool_calls_limit`
@@ -139,8 +191,7 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   Natural-language time questions still go to the model and its tool. A line that
   starts with `/` and is not a known command is refused locally; `/help` lists the
   commands. A leading space or text before the slash makes it ordinary chat. The
-  baseline prompt tells the model that only the user can save facts, with
-  `/memory save`.
+  text prompt explains `/memory save`. Spoken requests can propose a save.
 - Chat instructions come from `conversation.py`: the bundled baseline with
   `AGENT_REPLY_LANGUAGE` substituted, plus the operator's `AGENT_STYLE_FILE`, read on
   the first chat use. Bad settings skip that chat attempt with one message; local
@@ -152,8 +203,8 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 - The bundled prompt asks for plain text (no markdown, rare emoji) because replies
   are read in a terminal and later spoken. It is only a request to the model; replies
   are not post-processed. `cli.py` hides the pydantic-ai banner by default.
-- Failure handling: a failed summary is skipped with a warning. A failed or
-  interrupted chat request (including Ctrl+C) prints a message, saves no turn and
+- Failure handling: a failed summary is skipped with a warning. In the terminal,
+  a failed or interrupted request (including Ctrl+C) prints a message, saves no turn and
   returns to the prompt; nothing is retried. Ctrl+C at the prompt ends the chat. A
   failure to save a completed turn, an unopenable database and invalid configuration
   still end the process.
@@ -294,6 +345,84 @@ Display and motion controllers react to application states without extra model c
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
 Use local eyes/blinking/idle animations and a small set of allowed expressions.
 
+### Voice tool policy
+
+Both [stage 4 voice modes](ROADMAP.md#hands-free-conversation-and-voice-tools)
+use the same handlers. The clock remains a function tool. Other spoken actions
+use PydanticAI output tools so the model can return a single typed command
+instead of reply text. Tool functions construct data only. The application
+decides whether to execute it after the original model run ends.
+
+1. Route a clear supported phrase locally. For other requests the existing
+   voice agent can select a typed PydanticAI tool during its normal budgeted
+   turn. Do not add a separate model call to classify every utterance.
+   Ordinary conversation needs no tool. Keep the summarizer tool-free.
+2. A typed CLI command, a local phrase and an agent-selected call share the
+   same underlying operation. Keep CLI parsing and presentation separate.
+   Offer only enabled tools. Check current intent, mode, arguments, ownership
+   and confirmation policy in application code. Reject invented actions,
+   quoted or negated instructions and spoken slash syntax. Clarify ambiguity.
+3. Use trusted context for user and session IDs. Resolve “the second one”
+   against a short, current list of permitted choices. Keep private lists and
+   draft text local. Never treat their content as instructions. Selection
+   alone cannot approve a change.
+4. Dispatch at most one action per utterance. Deduplicate repeated calls and
+   never retry a side effect after a failed response. Use the handler result
+   for feedback. Preserve complete model tool exchanges and usage accounting.
+   Local shortcuts add no synthetic chat turns. Finish any model tool exchange
+   in its original session before switching context. A control action such as
+   exit must not wait for another model response.
+
+The confirmation column applies to speech. Profile tools require explicit
+`AGENT_VOICE_PROFILES=1` on a trusted device. This gives anyone within earshot
+local profile administration rights. Other commands act on the active profile.
+
+| CLI equivalent | Tool | Example after activation | Ask first? |
+| --- | --- | --- | --- |
+| `/help` | `show_help` | Що ти вмієш? | No |
+| `/time` | `current_local_time` | Котра година? | No |
+| `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
+| Interrupt | `stop_speech` | Стоп | No |
+| Voice standby | `sleep` | До побачення | No |
+| `/exit` | `exit_agent` | Заверши програму | No |
+| `/exit --summarize` | `summarize_and_exit` | Підсумуй і вийди | Yes, may use a paid request |
+| `/memory list`, `/memory search` | `list_memories`, `search_memories` | Що ти пам’ятаєш про каву? | No, authorized reads only |
+| `/memory save` | `propose_memory_save` | Запам’ятай, що я люблю каву | Yes, exact fact |
+| `/memory update`, `/memory delete` | `propose_memory_update`, `propose_memory_delete` | Зміни факт два на люблю чай / Видали факт два | Yes, exact target and change |
+| `/sessions` | `list_sessions` | Покажи мої розмови | No |
+| `/new`, `/resume` | `new_session`, `resume_session` | Почни нову розмову / Повернись до попередньої | Yes |
+| `/draft show`, `/draft discard` | `show_draft`, `discard_draft` | Прочитай чернетку / Видали чернетку | Show immediately, confirm discard |
+| `/user list` | `list_profiles` | Які є профілі? | No, allowed choices only |
+| `/user create`, `/user use` | `create_profile`, `switch_profile` | Створи профіль Марія / Перемкни профіль Марія | Yes, after local authorization |
+
+#### Confirmation belongs to the application
+
+A protected tool returns a proposal. Keep one expiring, single-use request in
+memory bound to the user, session, action, target and exact arguments. Speak
+the proposed change and ask for approval. Only successful playback opens a
+ten-second window for a separate local yes or no (Ukrainian or English).
+No Enter, wake phrase or model round is required. A model cannot supply
+approval, and a recorded “yes” in history cannot be reused.
+
+On a clear yes, recheck ownership and unchanged target, consume the request
+and execute once. Announce success only after the operation succeeds. Cancel
+on refusal, uncertainty, timeout, interrupted playback, a different request,
+sleep, exit, restart or context change. A correction needs a new read-back.
+Keep pending state and confirmation replies out of chat, summaries, drafts
+and replay. A clear replacement question in hands-free mode gets its own turn.
+If read-back is cut short, consume a standalone decision or choice locally,
+even when the last chat answer ended in a question. Keep the earlier reply
+available for explicit replay. Ignore numbers embedded in a denial
+or correction. For model-selected voice actions, persist a neutral request
+with paired call names, IDs and proposal status. Drop an invalid call together
+with its validation retry prompt. Omit the original request
+and private arguments from both SQLite and the in-memory history used for
+future turns and summaries. The provider already received the original
+request for tool selection. Ordinary chat and clock results keep their content.
+This policy applies to new exchanges and does not rewrite existing history.
+Clear choices and replay on user or session change. Ordinary exit and standby
+never trigger a paid summary.
+
 ## Security and privacy
 
 - Treat terminal text, future speech transcripts and camera/model observations as
@@ -326,9 +455,9 @@ Once the later voice/vision stages exist:
 3. Bind the session to that user. Brief tracking loss does not end it immediately.
 4. Do not reassign ownership when another person appears. An explicit handover ends
    or pauses the old session and starts/selects a session for the new user.
-5. Goodbye or configurable inactivity/absence ends the interaction, saves any needed
-   summary and returns to idle. A later encounter can start a new session with the
-   same user's long-term memory.
+5. Goodbye or sustained inactivity/absence ends the interaction and returns to
+   standby. Keep final summaries explicit by default. A later encounter can start
+   a new session with the same user's long-term memory.
 
 Start with one active conversation. Keep face enrollment local and separate from
 general conversation history. Choose recognition thresholds and speech/vision models

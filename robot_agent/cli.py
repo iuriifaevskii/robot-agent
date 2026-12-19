@@ -1,5 +1,8 @@
+import asyncio
 import os
 import sys
+from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
 from typing import NamedTuple
 
@@ -12,12 +15,12 @@ from robot_agent.agent import (
     ModelLimits,
 )
 from robot_agent.chat import ActiveChat, complete_turn, final_summary
+from robot_agent.commands import Conversation, switch_profile
 from robot_agent.conversation import ConversationStyle
 from robot_agent.identity import (
     InvalidDisplayName,
     UserProfile,
     create_profile,
-    find_profile,
     list_profiles,
     resolve_user,
 )
@@ -29,7 +32,7 @@ from robot_agent.memory import (
     search_memories,
     update_memory,
 )
-from robot_agent.mouth import mouth_playback
+from robot_agent.mouth import mouth_playback, mouth_player
 from robot_agent.sessions import (
     create_session,
     list_sessions,
@@ -53,6 +56,7 @@ from robot_agent.voice import (
     LocalVoice,
     VoiceError,
 )
+from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop
 
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
@@ -553,25 +557,11 @@ def _use_user(payload: str, limits: ModelLimits, chat: ActiveChat) -> None:
         print(USER_USAGE, file=sys.stderr)
         return
     try:
-        target = find_profile(chat.store, payload)
-        if target is None:
-            print(USER_UNAVAILABLE, file=sys.stderr)
-            return
-        if target.user_id == chat.user_id:
-            print(target.user_id)
-            return
-        session_id = open_session(chat.store, target.user_id, target.display_name)
-        history = chat.store.load_recent(
-            target.user_id, session_id, limits.max_history_turns
-        )
+        switch_profile(chat, payload, limits.max_history_turns)
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         return
-    chat.user_id = target.user_id
-    chat.display_name = target.display_name
-    chat.session_id = session_id
-    chat.history = history
-    print(target.user_id)
+    print(chat.user_id)
 
 
 def _session_line(session_id: str, created_at: str, chat: ActiveChat) -> str:
@@ -702,89 +692,72 @@ _MEMORY_HANDLERS = {
 }
 
 
+def _show(message: str) -> None:
+    print(message, flush=True)
+
+
+def _flag(name: str) -> bool:
+    return bool(_parse_limit(_LimitSpec(name, 0, 0, 1, "0 or 1")))
+
+
 def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
-    with mouth_playback(device, _report) as playback:
-        voice = LocalVoice(
-            Path(
-                os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL
-            ).expanduser(),
-            Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
-            os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
-            playback,
-        )
-        try:
-            voice.check()
-        except VoiceError as exc:
-            _report(str(exc))
-            raise SystemExit(1) from exc
-        _voice_loop(voice, model_name, limits, chat)
-
-
-def _voice_loop(
-    voice: LocalVoice, model_name: str, limits: ModelLimits, chat: ActiveChat
-) -> None:
-    last_reply = None
-    while True:
-        print(
-            "Enter to speak, /replay to hear the last reply, /exit to quit.", flush=True
-        )
-        line = _read_line()
-        if line is None or line.strip() == EXIT_COMMAND:
-            return
-        if line.strip() == "/replay":
-            if last_reply is None:
-                _report("No voice reply to replay.")
-            else:
-                _speak(voice, last_reply)
-        elif not line.strip():
-            reply = _voice_turn(voice, model_name, limits, chat)
-            if reply is not None:
-                last_reply = reply
-                print(reply, flush=True)
-                _speak(voice, reply)
-        else:
-            _report("Press Enter to record, or type /replay or /exit.")
-
-
-def _voice_turn(
-    voice: LocalVoice, model_name: str, limits: ModelLimits, chat: ActiveChat
-) -> str | None:
-    print("Listening. Speak now, then pause.", flush=True)
+    limits = replace(limits, voice_profiles=_flag("AGENT_VOICE_PROFILES"))
+    models = (
+        Path(os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL).expanduser(),
+        Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
+        os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
+    )
     try:
-        text = voice.listen()
+        if _flag("AGENT_HANDS_FREE"):
+            voice = LocalVoice(*models)
+            voice.check()
+            _hands_free(voice, device, Conversation(chat, limits, model_name))
+        else:
+            with mouth_playback(device, _report) as playback:
+                voice = LocalVoice(*models, playback)
+                voice.check()
+                dialog = Conversation(chat, limits, model_name)
+                VoiceLoop(voice, dialog, _show).manual(_read_line)
     except VoiceError as exc:
         _report(str(exc))
-        return None
+        raise SystemExit(1) from exc
     except KeyboardInterrupt:
-        _report("Recording or transcription cancelled.")
-        return None
-    if not text:
-        _report("No speech recognized.")
-        return None
-    print(f"You: {text}", flush=True)
-    return _spoken_reply(text, model_name, limits, chat)
+        _report("Voice stopped.")
 
 
-def _spoken_reply(
-    text: str, model_name: str, limits: ModelLimits, chat: ActiveChat
-) -> str | None:
-    if text.startswith("/"):
-        _report("Spoken slash commands are ignored.")
-        return None
-    if text.casefold().rstrip(".?!") == "котра година":
-        try:
-            return tools.spoken_ukrainian_time()
-        except tools.ClockReadError as exc:
-            _report(str(exc))
-            return None
-    return complete_turn(model_name, text, limits, chat)
-
-
-def _speak(voice: LocalVoice, text: str) -> None:
+def _hands_free(engine, device, dialog):
     try:
-        voice.speak(text)
-    except VoiceError as exc:
-        _report(f"{exc} Type /replay to hear this reply again.")
-    except KeyboardInterrupt:
-        _report("Speech interrupted. Type /replay to hear this reply again.")
+        import_module("onnxruntime")
+        import_module("sounddevice")
+
+        from robot_agent.detection import DEFAULT_VAD, Detection
+        from robot_agent.duplex import DuplexVoice, microphone
+    except (ImportError, OSError) as exc:
+        raise VoiceError(
+            "Install requirements-duplex.txt and PortAudio or set AGENT_HANDS_FREE=0."
+        ) from exc
+    aliases = os.getenv("AGENT_WAKE_WORDS", DEFAULT_WAKE)
+    if not aliases.strip(" ,"):
+        raise VoiceError("Set at least one name in AGENT_WAKE_WORDS.")
+    model = Path(os.getenv("AGENT_VAD_MODEL") or DEFAULT_VAD).expanduser()
+    idle = _parse_limit(_LimitSpec("AGENT_IDLE_SECONDS", 30, 3, 600, "3 to 600"))
+    try:
+        config = Detection(
+            float(os.getenv("AGENT_VAD_THRESHOLD", "0.5")),
+            int(os.getenv("AGENT_VAD_SILENCE_MS", "600")),
+            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", "96")),
+            int(os.getenv("AGENT_VAD_PRE_ROLL_MS", "256")),
+        )
+    except ValueError as exc:
+        raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
+    with (
+        asyncio.Runner() as runner,
+        mouth_player(device, _report) as player,
+        microphone(config, model) as capture,
+    ):
+        dialog.limits = replace(
+            dialog.limits, runner=runner, cancelled=capture.cancelled
+        )
+        voice = DuplexVoice(engine, capture, player)
+        VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)

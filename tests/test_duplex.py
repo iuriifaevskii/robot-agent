@@ -1,0 +1,213 @@
+"""Synthetic PCM, provider and playback boundaries. No microphone or model files."""
+
+import asyncio
+import subprocess
+import sys
+from queue import Empty
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+
+from robot_agent import mouth, voice
+from robot_agent.detection import FRAME, MAX_FRAMES, Detection, Silero
+from robot_agent.duplex import Capture, DuplexVoice
+from robot_agent.interrupt import Interrupted, until_interrupted
+from tests.test_mouth import Clock, FakeAudio
+from tests.test_voice import write_wav
+
+
+def _block(value):
+    return np.full(FRAME, value, dtype="<i2").tobytes()
+
+
+def _detector():
+    return Capture(
+        Detection(pre_roll_ms=64, minimum_ms=96),
+        lambda a: float(np.max(np.abs(a)) > 0.05),
+    )
+
+
+def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
+    capture = _detector()
+    for _ in range(2):
+        for value in [1, 1, 1, 2, 3, 5000, 6000]:
+            capture.process(0, _block(value))
+        assert not capture.cancelled()
+        capture.process(1, _block(7000))
+        assert capture.cancelled()
+        for value in [0] * 12 + [8000] * 3 + [0] * 18:
+            capture.process(2, _block(value))
+        assert capture.clips.empty()
+        capture.process(3, _block(0))
+        pcm = capture.next_clip(1)
+        assert pcm.startswith(b"".join(map(_block, [2, 3, 5000, 6000, 7000])))
+        assert _block(8000) in pcm
+        assert not capture.cancelled()
+        assert capture.clips.empty()
+
+
+def test_noise_and_delayed_echo_are_ignored_but_overlap_interrupts():
+    rng = np.random.default_rng(18)
+    capture = _detector()
+    sound = rng.integers(-8000, 8000, FRAME * 24, dtype=np.int16)
+    for value in [30, 50, 9000, 10, 0]:
+        capture.process(0, _block(value))
+    for n in range(20):
+        start = n * FRAME
+        capture.reference.submit(sound[start : start + FRAME].tobytes())
+        if n:
+            echo = (
+                sound[start - 127 : start - 127 + FRAME] // 2
+                + sound[start - 160 : start - 160 + FRAME] // 4
+                + sound[start - 237 : start - 237 + FRAME] // 6
+            )
+            capture.process(n, echo.tobytes())
+    assert not capture.cancelled()
+    for n in range(3):
+        near = rng.integers(-5000, 5000, FRAME, dtype=np.int16)
+        capture.process(21 + n, (echo + near).tobytes())
+    assert capture.cancelled()
+
+
+def test_silero_uses_local_state_and_one_frame_of_pcm(monkeypatch, tmp_path):
+    model = tmp_path / "vad.onnx"
+    options = SimpleNamespace()
+    run = Mock(return_value=(np.array([[0.8]]), np.ones((2, 1, 128))))
+    ort = SimpleNamespace(
+        SessionOptions=lambda: options,
+        InferenceSession=Mock(return_value=SimpleNamespace(run=run)),
+    )
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort)
+    with pytest.raises(voice.VoiceError, match="missing Silero"):
+        Silero(model)
+    model.touch()
+    vad = Silero(model)
+    assert vad(np.ones(FRAME)) == 0.8
+    vad(np.zeros(FRAME))
+    feeds = run.call_args.args[1]
+    assert feeds["input"].shape == (1, 576)
+    assert feeds["input"][0, :64].all() and feeds["state"].all()
+    assert options.intra_op_num_threads == 1
+
+
+def test_pcm_follows_the_existing_transcriber_once(monkeypatch):
+    transcribe = Mock(return_value="Інше питання")
+    monkeypatch.setattr(voice.LocalVoice, "transcribe", transcribe)
+    capture = _detector()
+    for value in [5000] * 5 + [0] * 20:
+        capture.process(1, _block(value))
+    duplex = DuplexVoice(voice.LocalVoice(), capture, None)
+    assert duplex.listen(1) == "Інше питання"
+    transcribe.assert_called_once()
+    assert not transcribe.call_args.args[0].exists()
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_playback_and_abort_stop_the_mouth(monkeypatch, tmp_path, interrupt):
+    capture = _detector()
+    path = tmp_path / "out.wav"
+    write_wav(path, 57)
+    clock = Clock()
+    audio = FakeAudio(clock)
+    monkeypatch.setattr(mouth, "time", clock)
+    packets = []
+
+    def send(packet):
+        packets.append(packet)
+        if interrupt:
+            capture.active.set()
+
+    duplex = DuplexVoice(None, capture, SimpleNamespace(send=send))
+    clip = mouth._read_clip(path)
+    if interrupt:
+        with pytest.raises(Interrupted):
+            duplex.play(clip, audio)
+        with pytest.raises(Interrupted):
+            duplex.play(clip, audio)
+    else:
+        duplex.play(clip, audio)
+    assert len(audio.streams) == 1
+    assert audio.streams[0].closed and not audio.streams[0].active
+    assert packets[-1] == mouth.STOP
+    assert capture.reference.blocks
+
+
+def test_synthesis_is_killed_and_reaped_before_playback(monkeypatch, tmp_path):
+    process = Mock()
+    process.communicate.side_effect = subprocess.TimeoutExpired("piper", 0.025)
+    process.poll.return_value = None
+    popen = Mock()
+    popen.return_value.__enter__ = Mock(return_value=process)
+    popen.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    model = tmp_path / "test.onnx"
+    (tmp_path / "test.onnx.json").write_text("{}")
+    cancelled = iter([False, False, True])
+    with pytest.raises(Interrupted):
+        voice.LocalVoice(piper_model=model).synthesize(
+            "old", tmp_path / "out.wav", lambda: next(cancelled)
+        )
+    process.kill.assert_called_once()
+    process.wait.assert_called_once()
+
+
+def test_cancel_and_join_provider_even_if_it_returns_a_late_answer():
+    events = []
+
+    async def provider():
+        events.append("start")
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            events.append("cancel")
+            return "late"
+
+    with pytest.raises(Interrupted):
+        asyncio.run(until_interrupted(provider(), lambda: bool(events)))
+    assert events == ["start", "cancel"]
+
+
+def test_input_failure_aborts_work_instead_of_retrying():
+    capture = _detector()
+    capture.receive(b"", 0, None, SimpleNamespace(input_overflow=True))
+    with pytest.raises(voice.VoiceError):
+        capture.next_clip(1)
+    with pytest.raises(voice.VoiceError, match="VAD"):
+        Detection(threshold=1.1)
+
+
+def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
+    stream = SimpleNamespace(active=False)
+    cues = Mock()
+    cues.get.side_effect = Empty
+    cancelled = iter([False, True])
+    with pytest.raises(Interrupted):
+        mouth._send_on_playback_clock(stream, cues, Mock(), 1, lambda: next(cancelled))
+
+
+def test_long_speech_discards_prefix_and_tail_until_silence():
+    capture = _detector()
+    engine = Mock()
+    voice_input = DuplexVoice(engine, capture, None)
+    for _ in range(MAX_FRAMES + 9):
+        capture.process(1, _block(5000))
+    assert voice_input.listen(1) == ""
+    engine.transcribe_pcm.assert_not_called()
+    for _ in range(20):
+        capture.process(2, _block(0))
+    assert capture.clips.empty()
+    for value in [6000] * 4 + [0] * 20:
+        capture.process(3, _block(value))
+    pcm = capture.next_clip(1)
+    assert _block(6000) in pcm and _block(5000) not in pcm
+
+
+def test_frame_uses_microphone_time_before_end_of_prompt(monkeypatch):
+    capture = _detector()
+    monkeypatch.setattr("robot_agent.duplex.time.monotonic", lambda: 10.01)
+    timing = SimpleNamespace(currentTime=5.0, inputBufferAdcTime=4.95)
+    capture.receive(_block(5000), FRAME, timing, SimpleNamespace(input_overflow=False))
+    timestamp, _ = capture.frames.get_nowait()
+    assert timestamp == pytest.approx(9.96)
