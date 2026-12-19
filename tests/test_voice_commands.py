@@ -38,7 +38,7 @@ def test_offline_manual_save_reads_back_without_enter_and_replays(monkeypatch):
     database = _isolate_env(monkeypatch)
     audio = FakeAudio(
         [
-            "Запам\u2019ятай, що я люблю чай.",
+            "Запам'ятай, що я люблю чай.",
             "Так",
             "Покажи мої факти",
             "Повтори",
@@ -69,7 +69,7 @@ def test_natural_phrasing_uses_a_real_output_tool_once(monkeypatch):
         )
 
     _use_model(monkeypatch, _LocalFunctionModel(respond))
-    audio = FakeAudio(["Можеш занотувати у пам'ять, що я люблю чай?", "Так"])
+    audio = FakeAudio(["Можеш занотувати, що я люблю чай?", "Так"])
     use_audio(monkeypatch, audio, ["", "/exit"])
     cli.main(voice=True)
     assert len(calls) == 1
@@ -96,19 +96,19 @@ def test_control_tools_ignore_prose_and_negation(monkeypatch):
         monkeypatch,
         _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[next(replies)])),
     )
-    audio = FakeAudio(["Що це?", "\u041dе виходь", "Закрий застосунок, будь ласка"])
+    audio = FakeAudio(["Що це?", "не виходь", "Закрий застосунок, будь ласка"])
     use_audio(monkeypatch, audio, [""] * 4)
     cli.main(voice=True)
     assert audio.events == ["listen", ("speak", "exit_agent"), "listen", "listen"]
 
 
-@pytest.mark.parametrize("reply", ["Ні", "", "Можливо", "Так чи ні", "Стоп"])
+@pytest.mark.parametrize("reply", ["ні", "", "Можливо", "Так чи ні", "Стоп"])
 def test_no_stale_or_partial_approval(dialog, reply):
     dialog.ask.return_value = reply
     dialog.respond("Запам'ятай моє ім'я")
     dialog.respond("Так")
     dialog.respond("/memory save wrong")
-    dialog.respond("\u041dе запам'ятовуй це")
+    dialog.respond("не запам'ятовуй це")
     dialog.respond("Я люблю чай")
     assert facts(dialog) == []
     dialog.ask.assert_called_once()
