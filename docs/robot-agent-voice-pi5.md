@@ -182,6 +182,7 @@ python -m pip install -r requirements-duplex.txt
 mkdir -p .voice-models
 curl -fL --retry 3 -o .voice-models/silero_vad.onnx \
   https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+python -m eval.voice_smoke --duplex
 AGENT_HANDS_FREE=1 python -m robot_agent --voice
 ```
 

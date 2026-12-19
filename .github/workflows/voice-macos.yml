@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - robot_agent/voice.py
+      - robot_agent/detection.py
+      - robot_agent/duplex.py
+      - robot_agent/voice_loop.py
       - robot_agent/mouth.py
       - robot_agent/__main__.py
       - robot_agent/cli.py
@@ -12,6 +15,7 @@ on:
       - eval/voice_smoke.py
       - requirements-voice.txt
       - requirements-mouth.txt
+      - requirements-duplex.txt
       - .github/workflows/voice-macos.yml
 
 permissions:
@@ -27,14 +31,15 @@ jobs:
         with:
           python-version: "3.12"
       - run: brew install sox whisper.cpp
-      - run: python -m pip install -r requirements.txt -r requirements-voice.txt -r requirements-mouth.txt
+      - run: python -m pip install -r requirements.txt -r requirements-duplex.txt -r requirements-mouth.txt
       - name: Download the local speech models
         run: |
           mkdir -p .voice-models
           cd .voice-models
           curl --fail --location --retry 3 --output ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
           python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
-      - run: python -m eval.voice_smoke
+          curl --fail --location --retry 3 --output silero_vad.onnx https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+      - run: python -m eval.voice_smoke --duplex
       - name: Start the voice CLI with ordinary playback
         env:
           AGENT_DB_PATH: ${{ runner.temp }}/voice-smoke.sqlite3
