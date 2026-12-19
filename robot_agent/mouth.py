@@ -127,10 +127,7 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
         delay = due - stream.time
         if delay > remaining:
             break
-        if delay > 0:
-            _wait_for_output(delay, cancelled)
-        if cancelled and cancelled():
-            raise Interrupted
+        _wait_for_output(delay, cancelled)
         if level is None:
             return
         if stream.time - due < WINDOW_SECONDS:
@@ -140,7 +137,8 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
 
 def _wait_for_output(delay, cancelled):
     if not cancelled:
-        time.sleep(delay)
+        if delay > 0:
+            time.sleep(delay)
         return
     while delay > 0:
         if cancelled():
@@ -148,6 +146,8 @@ def _wait_for_output(delay, cancelled):
         interval = min(delay, 0.01)
         time.sleep(interval)
         delay -= interval
+    if cancelled():
+        raise Interrupted
 
 
 class _MouthPlayer:

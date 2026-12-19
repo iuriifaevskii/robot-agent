@@ -47,10 +47,10 @@ _NUMBERS = (
 )
 _HELP = (
     "Запитай котра година, скажи повтори, стоп, запам'ятай, покажи мої факти, "
-    "зміни або видали факт. Можеш почати нову розмову, переглянути розмови, "
+    "зміни чи видали факт. Можеш почати нову розмову, переглянути розмови, "
     "повернутись до попередньої, прочитати чи видалити чернетку. "
     "Щоб заснути, скажи до побачення. Для виходу скажи заверши програму "
-    "або підсумуй і вийди."
+    "чи підсумуй \u0456 вийди."
 )
 
 
@@ -159,7 +159,7 @@ class Conversation:
             return "Скасовано."
         except (StorageError, InvalidDisplayName, tools.ClockReadError) as exc:
             self.chat.report(str(exc))
-            return "Не вдалося виконати команду."
+            return "Помилка виконання команди."
 
     def _help(self) -> str:
         if self.limits.voice_profiles:
@@ -175,7 +175,7 @@ class Conversation:
         self.reset()
 
     def _summarize(self) -> None:
-        self._confirm("Підсумувати розмову і вийти? Це може бути платний запит.")
+        self._confirm("Підсумувати розмову та вийти? Це може бути платний запит.")
         final_summary(self.model, self.limits, self.chat)
         self._exit()
 

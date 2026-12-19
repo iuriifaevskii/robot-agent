@@ -82,7 +82,7 @@ def voice_outputs(profiles: bool) -> list:
 
 
 def normalize(text: str) -> str:
-    folded = text.casefold().replace("’", "'").replace("ʼ", "'")
+    folded = text.casefold().replace("\u2019", "'").replace("\u02bc", "'")
     return " ".join(folded.split()).strip(" .!?,…")
 
 
@@ -110,7 +110,7 @@ _SHORTCUTS = {
     ),
     "sleep": ("до побачення", "відпочивай", "засинай", "goodbye", "sleep"),
     "exit_agent": ("заверши програму", "вийди з програми", "exit", "quit"),
-    "summarize_and_exit": ("підсумуй і вийди", "summarize and exit"),
+    "summarize_and_exit": ("підсумуй \u0456 вийди", "summarize and exit"),
     "list_memories": ("покажи мої факти", "що ти пам'ятаєш про мене", "list memories"),
     "list_sessions": ("покажи мої розмови", "список розмов", "list sessions"),
     "new_session": ("почни нову розмову", "нова розмова", "new session"),
@@ -146,7 +146,7 @@ def shortcut(text: str) -> Command | None:
     for name, variants in _SHORTCUTS.items():
         if phrase in variants:
             return Command(name)
-    source = text.strip().rstrip("?!.,…").replace("’", "'").replace("ʼ", "'")
+    source = text.strip().rstrip("?!.,…").replace("\u2019", "'").replace("\u02bc", "'")
     for name, pattern in _PATTERNS.items():
         if match := re.fullmatch(pattern, source, re.IGNORECASE):
             return Command(name, **match.groupdict())
