@@ -79,7 +79,7 @@ step is a candidate for a separate future issue; split a step if necessary.
     later from voice and hardware adapters.
     Status: partly done. `/time`, `/new`, `/sessions`, `/resume` and `/memory` run
     locally (#31, #33, #41), but the code lives in `cli.py`, so other adapters cannot
-    reuse it yet. Voice now has a direct local time shortcut. Stage 4 will share
+    reuse it yet. Voice now has a direct local time shortcut. Stage 4 shares
     these operations across CLI shortcuts and spoken tools (#121).
 14. Stabilize interrupted requests, failed summary generation and restart recovery.
     Keep saved history if summarization fails; show clear errors without retry loops.
@@ -167,30 +167,26 @@ Hardware acceptance covers tile order, playback timing and link loss.
 - A full speech-to-speech realtime API is a separate architecture and cost decision;
   compare it with the turn-based pipeline before choosing it.
 
-### Hands-free conversation and voice tools (planned)
+### Hands-free conversation and voice tools
 
-Today `--voice` waits for Enter. It handles «Котра година?» locally and accepts
-typed `/replay` and `/exit`. Keep this mode as a fallback. Develop the following
-on Mac with the existing profile before adding face recognition or servos.
+[Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
+covers the following software path. Keep Enter mode as the default. Test on Mac
+before enabling hands-free listening on the 4 GB Pi. See the
+[setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
 
-1. **Share command tools** [#121](https://github.com/iuriifaevskii/robot-agent/issues/121).
-   Start with help, time, replay, sleep and exit. Route clear local phrases
-   directly. Let the agent select the same typed tools for paraphrases. Every
-   new user command should include a spoken example and a confirmation rule.
-2. **Wake and keep listening** [#104](https://github.com/iuriifaevskii/robot-agent/issues/104).
-   In opt-in hands-free mode say «Robot» and wait for a cue, or say
-   «Robot, а скажи, котра година?» in one breath. Continue without Enter or
-   another wake word after each answer. «До побачення» returns to standby.
-   «Заверши програму» exits and releases the microphone.
-3. **Confirm a fact** [#105](https://github.com/iuriifaevskii/robot-agent/issues/105).
-   «Запам’ятай, що я люблю каву без цукру» → «Зберегти “Я люблю каву без цукру”?»
-   → «Так» → one saved fact. This flow can also ship in Enter mode after #121.
-4. Extend this pattern to [finding and editing facts (#122)](https://github.com/iuriifaevskii/robot-agent/issues/122),
-   [sessions, drafts and final summaries (#123)](https://github.com/iuriifaevskii/robot-agent/issues/123)
-   and [authorized profile choices (#124)](https://github.com/iuriifaevskii/robot-agent/issues/124).
-   Follow the [voice tool policy](ARCHITECTURE.md#voice-tool-policy).
-5. Evaluate a dedicated local «Стоп» during playback (#103) separately once
-   speaker feedback can be distinguished reliably. Keep manual cancellation.
+1. Use the same local operations for spoken shortcuts and typed output tools
+   (#121). Each new user command needs an example and a confirmation rule in
+   the [voice tool policy](ARCHITECTURE.md#voice-tool-policy).
+2. In hands-free mode, say «Robot» and wait for a cue or say «Robot, котра
+   година?» in one breath (#104). Continue without Enter or another wake word.
+3. Interrupt a long reply with any new question (#103). Stop alone silences the
+   robot. Goodbye returns to standby. Quitting closes the microphone.
+4. Request an explicit fact save (#105), hear the exact text and confirm.
+   Use the same interaction for corrections and deletion (#122), sessions,
+   drafts and final summaries (#123) and trusted profile management (#124).
+5. Measure missed onsets, false wake-ups, echo leakage, interruption latency,
+   CPU load and peak memory with real devices. Use these results to decide
+   whether to add a dedicated wake detector or acoustic echo canceller.
 
 **Done when:** one user can wake the robot, ask a follow-up, confirm or reject
 a change, replay a reply, return to standby, wake again and quit without a
@@ -285,7 +281,6 @@ profile, one conversation at a time, without losing or mixing user data.
 
 - Wheels, drive motors, navigation and obstacle avoidance.
 - More servo axes and richer coordinated gestures.
-- Interrupting the robot naturally while it speaks.
 - Multiple simultaneous speakers and reliable active-speaker identification.
 - Arbitrary scene understanding, hand/object association and optional cloud vision.
 - Suggested long-term memories with user confirmation and autonomous conversation starts.

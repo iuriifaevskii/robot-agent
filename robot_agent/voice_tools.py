@@ -89,7 +89,7 @@ def normalize(text: str) -> str:
 def direct_request(text: str) -> bool:
     """Do not turn examples, quoted commands or denials into actions."""
     return not re.search(
-        r'''["«“/]|^(?:ні|не|no|don't|do not)\b|'''
+        r"""["«“/]|^(?:ні|не|no|don't|do not)\b|"""
         r"\b(?:не треба|не хочу|приклад|означає|процитуй|переклади|"
         r"цитата|сказав|сказала|translate|quote|example|means?|said|"
         r"не виходь|не видаляй|не зберігай|не запам'ятовуй)\b",
