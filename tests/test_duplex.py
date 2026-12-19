@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+from queue import Empty
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -57,7 +58,11 @@ def test_noise_and_delayed_echo_are_ignored_but_overlap_interrupts():
         start = n * FRAME
         capture.reference.submit(sound[start : start + FRAME].tobytes())
         if n:
-            echo = sound[start - 127 : start - 127 + FRAME] // 2
+            echo = (
+                sound[start - 127 : start - 127 + FRAME] // 2
+                + sound[start - 160 : start - 160 + FRAME] // 4
+                + sound[start - 237 : start - 237 + FRAME] // 6
+            )
             capture.process(n, echo.tobytes())
     assert not capture.cancelled()
     for n in range(3):
@@ -171,3 +176,12 @@ def test_input_failure_aborts_work_instead_of_retrying():
         capture.next_clip(1)
     with pytest.raises(voice.VoiceError, match="VAD"):
         Detection(threshold=1.1)
+
+
+def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
+    stream = SimpleNamespace(active=False)
+    cues = Mock()
+    cues.get.side_effect = Empty
+    cancelled = iter([False, True])
+    with pytest.raises(Interrupted):
+        mouth._send_on_playback_clock(stream, cues, Mock(), 1, lambda: next(cancelled))

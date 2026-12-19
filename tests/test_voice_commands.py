@@ -1,5 +1,6 @@
 """Spoken command policy with real SQLite and fake model/audio boundaries."""
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,7 +9,7 @@ import pytest
 from pydantic_ai import models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
-from robot_agent import cli, tools
+from robot_agent import agent, cli, tools
 from robot_agent.commands import Conversation
 from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories, save_memory, update_memory
@@ -242,3 +243,64 @@ def test_wake_sleep_replay_and_barge_in_without_duplicate_turns(dialog, monkeypa
     assert dialog.done
     assert wake_request("Robot, тест", "Оріон") is None
     assert wake_request("Оріон, тест", "Оріон") == "тест"
+
+
+def test_approval_must_start_after_readback_and_stop_stays_local(dialog, monkeypatch):
+    room = Room(
+        [
+            "Robot, запам'ятай чай",
+            "так",
+            "запам'ятай каву",
+            "стоп",
+            "скажи, котра година?",
+            "заверши програму",
+        ]
+    )
+    room.capture.received = 0
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
+    monkeypatch.setattr(tools, "spoken_ukrainian_time", lambda: "час")
+    VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 30)
+    assert facts(dialog) == []
+    assert room.spoken == ["Зберегти факт «чай»?", "Зберегти факт «каву»?", "час"]
+
+
+def test_new_request_during_confirmation_is_processed_once(dialog, monkeypatch):
+    room = Room(["Robot, запам'ятай чай", "котра година?", "заверши програму"])
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
+    monkeypatch.setattr(tools, "spoken_ukrainian_time", lambda: "час")
+    VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 30)
+    assert room.spoken == ["Зберегти факт «чай»?", "час"]
+    assert not facts(dialog)
+
+
+def test_async_model_cancellation_keeps_history_and_accepts_next_turn(
+    dialog, monkeypatch
+):
+    monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    dialog.chat.missing_config = ()
+    events = []
+
+    async def respond(_messages, _info):
+        events.append("request")
+        if len(events) == 1:
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                events.append("cancel")
+                raise
+        return ModelResponse(parts=[TextPart("fresh")])
+
+    model = _LocalFunctionModel(respond)
+    real = agent.Agent
+    monkeypatch.setattr(agent, "Agent", lambda _name, **kw: real(model, **kw))
+    with asyncio.Runner() as runner:
+        dialog.limits = replace(
+            dialog.limits, runner=runner, cancelled=lambda: events == ["request"]
+        )
+        with pytest.raises(Interrupted):
+            dialog.respond("old question")
+        assert not dialog.chat.history
+        assert dialog.chat.store.turn_count(*dialog.owner) == 0
+        assert dialog.respond("new question") == "fresh"
+        assert dialog.chat.store.turn_count(*dialog.owner) == 1
+    assert events == ["request", "cancel", "request"]

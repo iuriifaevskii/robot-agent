@@ -45,9 +45,13 @@ class Silero:
         options = ort.SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(
-            str(model), sess_options=options, providers=["CPUExecutionProvider"]
-        )
+        try:
+            self.session = ort.InferenceSession(
+                str(model), sess_options=options, providers=["CPUExecutionProvider"]
+            )
+        except Exception as exc:
+            # ONNX exposes several native load errors with no common base class.
+            raise VoiceError(f"Cannot load Silero model {model}: {exc}") from exc
         self.state = np.zeros((2, 1, 128), dtype=np.float32)
         self.context = np.zeros((1, 64), dtype=np.float32)
         self.rate = np.array(SAMPLE_RATE, dtype=np.int64)
@@ -61,7 +65,7 @@ class Silero:
         return float(score.item())
 
 
-def _samples(pcm: bytes) -> np.ndarray:
+def pcm_samples(pcm: bytes) -> np.ndarray:
     return np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
 
 
@@ -79,22 +83,27 @@ class SpeakerReference:
         recent = tuple(self.blocks)
         if not recent or time.monotonic() - recent[-1][0] > 0.35:
             return mic
-        ref = _samples(b"".join(block for _, block in recent))
+        ref = pcm_samples(b"".join(block for _, block in recent))
         if ref.size < FRAME:
             return mic
         # Match across block boundaries. Subtract the correlated component
         # instead of muting the microphone for the duration of the reply.
-        cross = np.correlate(ref, mic, mode="valid")
         energy = np.cumsum(np.r_[0.0, ref * ref], dtype=np.float64)
         power = energy[FRAME:] - energy[:-FRAME] + 1e-8
-        fit = cross * cross / power
-        offset = int(fit.argmax())
-        if fit[offset] < 0.08 * (mic @ mic):
-            return mic
-        gain = float(cross[offset] / power[offset])
-        residual = mic - gain * ref[offset : offset + FRAME]
-        if residual @ residual < 0.12 * (mic @ mic):
-            return np.zeros_like(mic)
+        original = mic @ mic
+        residual = mic
+        # Remove the direct path and up to two strong room reflections.
+        # Stop fitting when the remaining audio is mostly unrelated speech.
+        for _ in range(3):
+            cross = np.correlate(ref, residual, mode="valid")
+            fit = cross * cross / power
+            offset = int(fit.argmax())
+            if fit[offset] <= 0.08 * (residual @ residual):
+                break
+            gain = float(cross[offset] / power[offset])
+            residual = residual - gain * ref[offset : offset + FRAME]
+            if residual @ residual < 0.04 * original:
+                return np.zeros_like(mic)
         return residual
 
 

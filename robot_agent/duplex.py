@@ -7,7 +7,14 @@ from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
-from robot_agent.detection import FRAME, Detection, Segmenter, Silero, SpeakerReference
+from robot_agent.detection import (
+    FRAME,
+    Detection,
+    Segmenter,
+    Silero,
+    SpeakerReference,
+    pcm_samples,
+)
 from robot_agent.interrupt import Interrupted
 from robot_agent.mouth import STOP, _audio_callback, _read_clip, _send_on_playback_clock
 from robot_agent.voice import SAMPLE_RATE, LocalVoice, VoiceError, run_interruptible
@@ -51,23 +58,20 @@ class Capture:
                 timestamp, data = self.frames.get(timeout=2)
                 self.process(timestamp, data)
         except (Empty, Full):
-            if not self.closed.is_set():
-                self.failed.set()
+            return
         finally:
             if not self.closed.is_set():
                 self.failed.set()
 
     def process(self, timestamp: float, data: bytes):
-        from robot_agent.detection import _samples
-
-        cleaned = self.reference.clean(_samples(data))
+        cleaned = self.reference.clean(pcm_samples(data))
         clip = self.segmenter.feed(cleaned, timestamp)
         if clip is not None:
             self.clips.put_nowait((self.started, clip, self.latest))
 
     def next_clip(self, timeout: float | None):
         deadline = time.monotonic() + timeout if timeout is not None else None
-        while deadline is None or time.monotonic() < deadline:
+        while deadline is None or time.monotonic() < deadline or self.active.is_set():
             self.cancelled()
             try:
                 self.received, pcm, self.active = self.clips.get(timeout=0.05)

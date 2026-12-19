@@ -7,6 +7,7 @@ from collections.abc import Callable
 from robot_agent.commands import CONFIRM_SECONDS, Conversation
 from robot_agent.interrupt import Interrupted
 from robot_agent.voice import VoiceError
+from robot_agent.voice_tools import normalize, shortcut
 
 DEFAULT_WAKE = "Robot,Робот"
 
@@ -26,6 +27,7 @@ def wake_request(text: str, aliases: str) -> str | None:
 class VoiceLoop:
     def __init__(self, voice, conversation: Conversation, show: Callable[[str], None]):
         self.voice = voice
+        self.pending = None
         self.dialog = conversation
         self.dialog.ask = self.ask
         self.show = show
@@ -40,10 +42,18 @@ class VoiceLoop:
         self.show("Listening for your choice.")
         if self.duplex:
             answer = self.voice.listen(CONFIRM_SECONDS)
-            if self.voice.capture.received < after:
+            if answer and self.voice.capture.received < after:
+                # Speech can begin just before the last output buffer drains.
+                # It is a replacement turn, never an answer to this prompt.
+                if normalize(answer) not in {"так", "yes", "confirm", "підтверджую"}:
+                    self.pending = answer
                 raise Interrupted
         else:
             answer = self.voice.listen()
+        new_request = shortcut(answer)
+        if self.duplex and new_request:
+            self.pending = answer
+            raise Interrupted
         return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
 
     def _speak(self, reply: str) -> None:
@@ -91,7 +101,9 @@ class VoiceLoop:
         while not self.dialog.done:
             waiting = self.dialog.sleeping
             self.show("Standby. Local microphone on." if waiting else "Listening.")
-            text = self.voice.listen(None if waiting else idle)
+            text, self.pending = self.pending, None
+            if text is None:
+                text = self.voice.listen(None if waiting else idle)
             if not text:
                 self.dialog.reset()
                 self.dialog.sleeping = True
@@ -107,3 +119,6 @@ class VoiceLoop:
                     self._turn(request if request is not None else text)
             except Interrupted:
                 self.show("Interrupted. Listening.")
+            except VoiceError as exc:
+                self.dialog.limits.check_active()
+                self.report(f"{exc} Try an explicit replay or exit.")

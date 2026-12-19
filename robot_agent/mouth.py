@@ -119,8 +119,7 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
                 raise Interrupted
             due, level, estimate = cues.get(timeout=0.02 if cancelled else 0.1)
         except Empty:
-            if not stream.active:
-                raise VoiceError("Audio output stopped during speech.") from None
+            _check_stream(stream, cancelled)
             continue
         if estimate:
             due += stream.latency
@@ -133,6 +132,14 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
         if stream.time - due < WINDOW_SECONDS:
             send(f"{level}\n".encode("ascii"))
     raise VoiceError("Audio output timed out during speech.")
+
+
+def _check_stream(stream, cancelled):
+    # CallbackAbort can race an empty cue queue. This is an ordinary handover.
+    if cancelled and cancelled():
+        raise Interrupted
+    if not stream.active:
+        raise VoiceError("Audio output stopped during speech.") from None
 
 
 def _wait_for_output(delay, cancelled):

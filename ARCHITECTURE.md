@@ -152,7 +152,7 @@ turn completed before synthesis stays in history even if speech is cut short.
 Cancelling a client task cannot guarantee that a remote request was not billed.
 
 The playback callback copies the actual outgoing samples into a short history.
-Before VAD, the input worker estimates delay and gain by normalized correlation,
+Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
 subtracts matched sound and suppresses near-pure echo. This is a local reference
 filter. Room reflections, clipping and device delays still need bench tests.
 

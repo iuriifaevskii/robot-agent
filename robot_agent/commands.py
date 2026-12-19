@@ -66,6 +66,18 @@ def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
         chat.session_id, chat.history = session, history
 
 
+def _grounded(command: Command, request: str) -> bool:
+    """Do not propose invented personal content or an implicit memory save."""
+    writes = {"propose_memory_save", "propose_memory_update", "create_profile"}
+    if command.name in writes and normalize(command.text) not in normalize(request):
+        return False
+    # A bare preference cannot be its own instruction to save it. Allow
+    # paraphrases in any language without a trigger-word dictionary.
+    if command.name == "propose_memory_save":
+        return normalize(request) != normalize(command.text)
+    return True
+
+
 def _number(target: str) -> int | None:
     for index, names in enumerate(_NUMBERS, 1):
         if target == str(index) or any(word in target.split() for word in names):
@@ -92,7 +104,7 @@ class Conversation:
     chat: ActiveChat
     limits: ModelLimits
     model: str
-    ask: Callable[[str], str] = field(init=False)
+    ask: Callable[[str], str] = field(init=False, repr=False)
     last_reply: str = ""
     sleeping: bool = False
     done: bool = False
@@ -114,15 +126,17 @@ class Conversation:
         if text.lstrip().startswith("/"):
             self.chat.report("Spoken slash commands are ignored.")
             return None
-        if normalize(text) in {"так", "ні", "yes", "no", "скасуй", "cancel"}:
+        self.limits.check_active()
+        short_answer = normalize(text) in {"так", "ні", "yes", "no"}
+        if short_answer and not self.last_reply.rstrip().endswith("?"):
             return None
-        direct = direct_request(text)
+        direct = not short_answer and direct_request(text)
         result = shortcut(text) if direct else None
         if result is None:
             result = complete_turn(self.model, text, self.limits, self.chat)
         self.limits.check_active()
         if isinstance(result, Command):
-            if not direct:
+            if not direct or not _grounded(result, text):
                 return None
             return self._dispatch(result)
         return result

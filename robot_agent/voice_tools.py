@@ -109,7 +109,14 @@ _SHORTCUTS = {
         "replay",
     ),
     "sleep": ("до побачення", "відпочивай", "засинай", "goodbye", "sleep"),
-    "exit_agent": ("заверши програму", "вийди з програми", "exit", "quit"),
+    "exit_agent": (
+        "заверши програму",
+        "вийди з програми",
+        "закрий програму",
+        "заверши роботу",
+        "exit",
+        "quit",
+    ),
     "summarize_and_exit": ("підсумуй \u0456 вийди", "summarize and exit"),
     "list_memories": ("покажи мої факти", "що ти пам'ятаєш про мене", "list memories"),
     "list_sessions": ("покажи мої розмови", "список розмов", "list sessions"),
@@ -143,6 +150,8 @@ _PATTERNS = {
 
 def shortcut(text: str) -> Command | None:
     phrase = normalize(text)
+    phrase = re.sub(r"^(?:будь ласка|please|(?:\u0430 )?скажи)[, ]+", "", phrase)
+    phrase = re.sub(r"[, ]+(?:будь ласка|please)$", "", phrase)
     for name, variants in _SHORTCUTS.items():
         if phrase in variants:
             return Command(name)
