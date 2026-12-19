@@ -3,7 +3,8 @@
 Terminal input and output stay in cli.py. Saved history stays in storage.py.
 """
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -28,8 +29,10 @@ from robot_agent.context import (
     summary_input,
 )
 from robot_agent.conversation import ConversationStyle
+from robot_agent.interrupt import Interrupted, until_interrupted
 from robot_agent.tools import ClockReadError, current_local_time
 from robot_agent.usage import UsageCounts
+from robot_agent.voice_tools import Command, voice_outputs
 
 REQUEST_LIMIT_SETTING = "AGENT_MAX_MODEL_REQUESTS_PER_TURN"
 DEFAULT_MAX_MODEL_REQUESTS = 4
@@ -59,7 +62,7 @@ class AgentRequestError(Exception):
 class ModelReply(NamedTuple):
     """A chat run: reply text, bounded history, new messages, reported usage."""
 
-    text: str
+    text: str | Command
     history: list[ModelMessage]
     produced: list[ModelMessage]
     usage: UsageCounts
@@ -76,6 +79,22 @@ class ModelLimits:
     summary_after_turns: int = 0
     max_model_requests: int = DEFAULT_MAX_MODEL_REQUESTS
     style: ConversationStyle = field(default_factory=ConversationStyle)
+    voice_profiles: bool = False
+    runner: asyncio.Runner | None = None
+    cancelled: Callable[[], bool] | None = None
+
+    def check_active(self) -> None:
+        if self.cancelled and self.cancelled():
+            raise Interrupted
+
+
+def _run(model_agent: Agent, limits: ModelLimits, prompt: str, **kwargs):
+    limits.check_active()
+    if limits.runner is None or limits.cancelled is None:
+        return model_agent.run_sync(prompt, **kwargs)
+    return limits.runner.run(
+        until_interrupted(model_agent.run(prompt, **kwargs), limits.cancelled)
+    )
 
 
 def run_model(
@@ -106,11 +125,14 @@ def run_model(
     model_agent = Agent(
         f"openai:{model_name}",
         tools=[current_local_time],
+        output_type=voice_outputs(limits.voice_profiles) if limits.style.voice else str,
         instructions=limits.style.instructions,
     )
     result, sent = _run_chat(model_agent, request, outgoing, limits)
     reported = _reported(result)
-    if not isinstance(result.output, str):
+    if not isinstance(result.output, str) and not (
+        limits.style.voice and isinstance(result.output, Command)
+    ):
         raise AgentRequestError("The model returned a non-text response.", reported)
     produced = _drop_reference(list(result.new_messages()), sent, request.text)
     kept = recent_turns(
@@ -164,7 +186,9 @@ def _run_summary(
     model_name: str, prompt: str, limits: ModelLimits
 ) -> tuple[str, UsageCounts]:
     summarizer = Agent(f"openai:{model_name}", instructions=SUMMARY_INSTRUCTION)
-    result = summarizer.run_sync(
+    result = _run(
+        summarizer,
+        limits,
         prompt,
         model_settings={"max_tokens": limits.max_output_tokens},
         usage_limits=UsageLimits(
@@ -219,7 +243,9 @@ def _run_chat(
             count_tokens_before_request=True,
         )
         try:
-            result = model_agent.run_sync(
+            result = _run(
+                model_agent,
+                limits,
                 sent,
                 message_history=list(outgoing),
                 model_settings=settings,

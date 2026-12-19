@@ -37,6 +37,7 @@ from robot_agent.usage import (
     refusal_message,
     session_refusal_message,
 )
+from robot_agent.voice_tools import Command
 
 SUMMARY_DISABLED = (
     "Summaries are disabled. Set AGENT_SUMMARY_AFTER_TURNS to a positive value "
@@ -93,7 +94,7 @@ def complete_turn(
     text: str,
     limits: ModelLimits,
     chat: ActiveChat,
-) -> str | None:
+) -> str | Command | None:
     """Return a saved reply for a conversation turn, or None on failure or refusal.
 
     The budgets are checked before the summarizer and again before the chat
@@ -114,6 +115,7 @@ def complete_turn(
     if reply is None:
         return None
     _record_usage(chat, reply.usage)
+    limits.check_active()
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     return reply.text
@@ -242,6 +244,7 @@ def _summarize(
         model_name, state.text, summary_transcript(older), limits
     )
     _record_usage(chat, usage)
+    limits.check_active()
     chat.store.save_summary(chat.user_id, chat.session_id, text, span[1])
     return text
 

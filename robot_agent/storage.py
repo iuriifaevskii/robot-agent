@@ -555,7 +555,9 @@ class ConversationStore:
             for row in rows
         ]
 
-    def update_memory(self, user_id: str, memory_id: str, text: str) -> None:
+    def update_memory(
+        self, user_id: str, memory_id: str, text: str, expected: str | None = None
+    ) -> None:
         """Replace the text of a fact owned by user_id.
 
         The id and created_at stay the same. updated_at changes.
@@ -563,16 +565,18 @@ class ConversationStore:
         try:
             with self._connection:
                 self._require_memory_owner(user_id, memory_id)
-                self._update_memory_text(user_id, memory_id, text)
+                self._update_memory_text(user_id, memory_id, text, expected)
         except sqlite3.Error as exc:
             raise StorageError(UPDATE_MEMORY_FAILED) from exc
 
-    def delete_memory(self, user_id: str, memory_id: str) -> None:
+    def delete_memory(
+        self, user_id: str, memory_id: str, expected: str | None = None
+    ) -> None:
         """Delete one fact owned by user_id. Other rows stay in place."""
         try:
             with self._connection:
                 self._require_memory_owner(user_id, memory_id)
-                self._delete_memory_row(user_id, memory_id)
+                self._delete_memory_row(user_id, memory_id, expected)
         except sqlite3.Error as exc:
             raise StorageError(DELETE_MEMORY_FAILED) from exc
 
@@ -608,7 +612,9 @@ class ConversationStore:
         except sqlite3.Error as exc:
             raise StorageError(DRAFT_SAVE_FAILED) from exc
 
-    def delete_draft(self, user_id: str, session_id: str) -> bool:
+    def delete_draft(
+        self, user_id: str, session_id: str, expected: str | None = None
+    ) -> bool:
         """Delete the failed-input draft for an owned session.
 
         Return whether a draft existed.
@@ -617,8 +623,9 @@ class ConversationStore:
             with self._connection:
                 self._require_owner(user_id, session_id)
                 cursor = self._connection.execute(
-                    "DELETE FROM drafts WHERE session_id = ?",
-                    (session_id,),
+                    "DELETE FROM drafts WHERE session_id = ? "
+                    "AND (? IS NULL OR text = ?)",
+                    (session_id, expected, expected),
                 )
         except sqlite3.Error as exc:
             raise StorageError(DRAFT_DELETE_FAILED) from exc
@@ -703,24 +710,32 @@ class ConversationStore:
             ),
         )
 
-    def _update_memory_text(self, user_id: str, memory_id: str, text: str) -> None:
-        self._connection.execute(
+    def _update_memory_text(
+        self, user_id: str, memory_id: str, text: str, expected: str | None
+    ) -> None:
+        cursor = self._connection.execute(
             """
             UPDATE memories
             SET text = ?, updated_at = ?
-            WHERE memory_id = ? AND user_id = ?
+            WHERE memory_id = ? AND user_id = ? AND (? IS NULL OR text = ?)
             """,
-            (text, _timestamp(), memory_id, user_id),
+            (text, _timestamp(), memory_id, user_id, expected, expected),
         )
+        if not cursor.rowcount:
+            raise StorageError(MEMORY_NOT_OWNER)
 
-    def _delete_memory_row(self, user_id: str, memory_id: str) -> None:
-        self._connection.execute(
+    def _delete_memory_row(
+        self, user_id: str, memory_id: str, expected: str | None
+    ) -> None:
+        cursor = self._connection.execute(
             """
             DELETE FROM memories
-            WHERE memory_id = ? AND user_id = ?
+            WHERE memory_id = ? AND user_id = ? AND (? IS NULL OR text = ?)
             """,
-            (memory_id, user_id),
+            (memory_id, user_id, expected, expected),
         )
+        if not cursor.rowcount:
+            raise StorageError(MEMORY_NOT_OWNER)
 
     def _require_memory_owner(self, user_id: str, memory_id: str) -> None:
         if self._owns_memory(user_id, memory_id):

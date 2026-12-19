@@ -1,0 +1,4 @@
+-r requirements-voice.txt
+numpy>=1.26
+onnxruntime>=1.17
+sounddevice==0.5.3
