@@ -36,6 +36,7 @@ from robot_agent.voice_tools import (
     shortcut,
 )
 
+APPROVALS = frozenset({"так", "підтверджую", "yes", "confirm"})
 CHOICE_SECONDS = 60
 CONFIRM_SECONDS = 10
 PAGE_SIZE = 5
@@ -72,8 +73,10 @@ def _grounded(command: Command, request: str) -> bool:
     if command.name == "exit_agent":
         return bool(
             re.search(
-                r"\b(?:вийди|виходь|заверши|закрий|вимкнись|вимкнися|"
-                r"зупини|припини|exit|quit|close|shut down|terminate)\b",
+                r"\b(?:вийди|виходь|вимкнись|вимкнися|exit|quit|shut down|"
+                r"(?:закрий|заверши|зупини|припини|close|terminate)\s+"
+                r"(?:(?:цю|цей|the|this)\s+)?"
+                r"(?:програму|застосунок|додаток|роботу|app|application|program))\b",
                 normalize(request),
             )
         )
@@ -98,6 +101,16 @@ def _number(target: str) -> int | None:
         if target == str(index) or target in names:
             return index
     return None
+
+
+def prompt_reply(text: str) -> bool:
+    """Recognize standalone decisions and choices after interrupted read-back."""
+    phrase = normalize(text)
+    return (
+        phrase in APPROVALS
+        or phrase in {"ні", "no", "скасуй", "cancel"}
+        or _number(phrase) is not None
+    )
 
 
 @dataclass(frozen=True)
@@ -212,13 +225,13 @@ class Conversation:
         owner = self.owner
         answer = self.ask(question)
         self.limits.check_active()
-        if owner != self.owner:
+        if owner != self.owner or answer.rstrip().endswith("?"):
             raise Cancelled
         return normalize(answer)
 
     def _confirm(self, question: str) -> None:
         # The proposal lives only on this stack, never in replay or SQLite.
-        if self._answer(question) not in {"так", "підтверджую", "yes", "confirm"}:
+        if self._answer(question) not in APPROVALS:
             raise Cancelled
 
     def _show(self, kind: str, items: list[Choice]) -> str:

@@ -130,7 +130,7 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 | Capture | Enter starts SoX on the default input. It stops after about 1.2 seconds of quiet following speech or after 15 seconds of input. Ctrl+C cancels capture. |
 | Transcribe | whisper.cpp reads a local mono PCM16 WAV at 16 kHz. Silence, an empty transcript, and standalone non-speech markers give the microphone back to the user. |
 | Answer | The explicit time question reads the local clock. Ordinary transcribed text goes through the same chat operation used by the terminal. The application supplies user and session identity. A spoken slash command does not execute. |
-| Save | A completed chat turn is stored once in SQLite, including its text and model-tool exchanges. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
+| Save | SQLite stores each completed chat turn once. A model-selected voice action retains the paired call and proposal status with private text removed. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
 | Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
 Speech recognition and synthesis have no per-minute API charge. General

@@ -106,7 +106,7 @@ def test_control_tools_ignore_prose_and_negation(monkeypatch):
     assert audio.events == ["listen", ("speak", "exit_agent"), "listen", "listen"]
 
 
-@pytest.mark.parametrize("reply", ["ні", "", "Можливо", "Так чи ні", "Стоп"])
+@pytest.mark.parametrize("reply", ["ні", "", "Можливо", "Так чи ні", "Так?", "Стоп"])
 def test_no_stale_or_partial_approval(dialog, reply):
     dialog.ask.return_value = reply
     dialog.respond("Запам'ятай моє ім'я")
@@ -314,14 +314,17 @@ def test_rejected_model_proposal_is_private_after_restart(monkeypatch):
     _configure(monkeypatch)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     call = ToolCallPart("propose_memory_save", {"text": "private fact"}, "step-1")
-    model = _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[call]))
+    # Force a validation retry before the real proposal.
+    invalid = ToolCallPart("propose_memory_save", {}, "rejected")
+    calls = iter([invalid, call])
+    model = _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[next(calls)]))
     _use_model(monkeypatch, model)
     audio = FakeAudio(["Please note this private fact", "no"])
     use_audio(monkeypatch, audio, ["", "/exit"])
     cli.main(voice=True)
     assert audio.events[-1] == ("speak", "Скасовано.")
     [(session, _, body)] = _message_rows(database)
-    assert body.count("step-1") == 2
+    assert body.count("step-1") == 2 and "rejected" not in body
     assert "Proposal only" in body and "private fact" not in body
     chat = cli._open_chat(cli.resolve_user(), 6)
     assert chat.session_id == session and chat.history
@@ -345,7 +348,9 @@ def test_explicit_save_can_include_a_negative_preference(dialog):
     assert facts(dialog) == ["я не хочу цукру"]
 
 
-@pytest.mark.parametrize("phrase", ["Привіт", "Поясни, як вийти", "Повернись до теми"])
+@pytest.mark.parametrize(
+    "phrase", ["Привіт", "Поясни, як вийти", "Повернись до теми", "Зупини озвучення"]
+)
 def test_unrelated_request_cannot_trigger_model_exit(dialog, monkeypatch, phrase):
     output = Mock(return_value=agent.Command("exit_agent"))
     monkeypatch.setattr("robot_agent.commands.complete_turn", output)
@@ -434,3 +439,19 @@ def test_hands_free_ctrl_c_propagates_to_device_cleanup(dialog, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         dialog.respond("old")
     assert dialog.chat.store.load_draft(*dialog.owner) is None
+
+
+@pytest.mark.parametrize("early", ["так", "підтверджую", "другий", "Robot, yes"])
+def test_barging_into_readback_keeps_decisions_out_of_chat(dialog, monkeypatch, early):
+    room = Room(
+        ["Robot, запам'ятай чай", early, "повтори", "заверши програму"],
+        interrupt_on=(1,),
+    )
+    dialog.last_reply = "Продовжити?"
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
+    complete = Mock()
+    monkeypatch.setattr("robot_agent.commands.complete_turn", complete)
+    VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 10)
+    complete.assert_not_called()
+    assert room.spoken == ["Зберегти факт «чай»?", "Продовжити?"]
+    assert not facts(dialog)

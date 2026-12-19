@@ -49,8 +49,10 @@ class Capture:
             return
         try:
             # Map the first captured sample to the prompt's monotonic clock.
-            age = timing.currentTime - timing.inputBufferAdcTime
-            start = time.monotonic() - max(frames / SAMPLE_RATE, age)
+            age = frames / SAMPLE_RATE
+            if timing.inputBufferAdcTime:
+                age = max(age, timing.currentTime - timing.inputBufferAdcTime)
+            start = time.monotonic() - age
             self.frames.put_nowait((start, bytes(data)))
         except Full:
             self.failed.set()

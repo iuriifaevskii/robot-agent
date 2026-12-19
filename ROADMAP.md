@@ -226,7 +226,8 @@ connection without uncontrolled or repeated motion.
 
 ## 7. Local face recognition and personal sessions
 
-- Detect a face and track its position separately from recognizing its identity.
+- Use #109 for local enrollment and recognition. Keep face detection and
+  position tracking independent of identity matching.
 - Enroll a known user explicitly and associate face data with an existing `user_id`,
   or create a profile deliberately. Keep face data local.
 - Match registered faces locally using a validated compatible model; use Hailo
@@ -265,6 +266,9 @@ and essential local commands still work when OpenAI is unavailable.
 - Recognize a limited documented set of categories using a validated local model.
 - On low confidence, say it is unknown or ask the user to reposition the object.
 - Send only the needed label/confidence to the conversational agent when relevant.
+- Keep tracking (#111) separate. Only an explicit follow request can engage
+  the calibrated movement path from #108. Stop locally on cancellation or
+  target loss. Object identification alone never moves the head.
 - Distinguish recognizing an object from proving which hand/person holds it;
   multi-object hand association is later work.
 

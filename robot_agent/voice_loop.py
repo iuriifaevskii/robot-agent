@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable
 
-from robot_agent.commands import CONFIRM_SECONDS, Conversation
+from robot_agent.commands import CONFIRM_SECONDS, Conversation, prompt_reply
 from robot_agent.interrupt import Interrupted
 from robot_agent.voice import VoiceError
 from robot_agent.voice_tools import normalize, shortcut
@@ -26,7 +26,10 @@ def wake_request(text: str, aliases: str) -> str | None:
 
 def _replacement(answer: str, aliases: str) -> bool:
     """Let a distinct new request take over. Keep uncertain replies local."""
-    if wake_request(answer, aliases) is not None or shortcut(answer):
+    request = wake_request(answer, aliases)
+    if request is not None:
+        return not prompt_reply(request)
+    if shortcut(answer):
         return True
     phrase = normalize(answer)
     if re.match(r"^(?:так|ні|yes|no|не знаю|можливо|може|maybe|confirm)\b", phrase):
@@ -45,6 +48,7 @@ class VoiceLoop:
         self.voice = voice
         self.aliases = DEFAULT_WAKE
         self.pending = None
+        self.reading_prompt = False
         self.dialog = conversation
         self.dialog.ask = self.ask
         self.show = show
@@ -54,7 +58,11 @@ class VoiceLoop:
     def ask(self, question: str) -> str:
         """A real reply must start after the entire prompt has been heard."""
         self.show(question)
+        # If playback aborts, the next clip may contain an early decision.
+        # Never send it to the model as a reply to an older chat question.
+        self.reading_prompt = self.duplex
         self.voice.speak(question)
+        self.reading_prompt = False
         after = time.monotonic()
         self.show("Listening for your choice.")
         if self.duplex:
@@ -108,6 +116,20 @@ class VoiceLoop:
             else:
                 self.report("No speech recognized.")
 
+    def _handle_speech(self, text: str) -> None:
+        request = wake_request(text, self.aliases)
+        interrupted, self.reading_prompt = self.reading_prompt, False
+        if self.dialog.sleeping and request is None:
+            return
+        self.dialog.sleeping = False
+        if request == "":
+            self._speak("Слухаю.")
+            return
+        utterance = request or text
+        if interrupted and prompt_reply(utterance):
+            return
+        self._turn(utterance)
+
     def hands_free(self, aliases: str, idle: int) -> None:
         self.aliases = aliases
         self.dialog.sleeping = True
@@ -118,18 +140,12 @@ class VoiceLoop:
             if text is None:
                 text = self.voice.listen(None if waiting else idle)
             if not text:
+                self.reading_prompt = False
                 self.dialog.reset()
                 self.dialog.sleeping = True
                 continue
-            request = wake_request(text, aliases)
-            if waiting and request is None:
-                continue
-            self.dialog.sleeping = False
             try:
-                if request == "":
-                    self._speak("Слухаю.")
-                else:
-                    self._turn(request if request is not None else text)
+                self._handle_speech(text)
             except Interrupted:
                 self.show("Interrupted. Listening.")
             except VoiceError as exc:

@@ -153,6 +153,14 @@ def run_model(
 
 def _proposal_history(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Keep paired calls without persisting private text or implying success."""
+    # A schema retry can leave a rejected call with only a retry prompt.
+    # Dropping that prompt also requires dropping its unmatched call.
+    returned = {
+        part.tool_call_id
+        for message in messages
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    }
     history: list[ModelMessage] = [
         ModelRequest(parts=[UserPromptPart(content="[Voice action requested]")])
     ]
@@ -161,7 +169,7 @@ def _proposal_history(messages: list[ModelMessage]) -> list[ModelMessage]:
             calls = [
                 ToolCallPart(part.tool_name, {}, part.tool_call_id)
                 for part in message.parts
-                if isinstance(part, ToolCallPart)
+                if isinstance(part, ToolCallPart) and part.tool_call_id in returned
             ]
             if calls:
                 history.append(ModelResponse(parts=calls))

@@ -203,8 +203,8 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 - The bundled prompt asks for plain text (no markdown, rare emoji) because replies
   are read in a terminal and later spoken. It is only a request to the model; replies
   are not post-processed. `cli.py` hides the pydantic-ai banner by default.
-- Failure handling: a failed summary is skipped with a warning. A failed or
-  interrupted chat request (including Ctrl+C) prints a message, saves no turn and
+- Failure handling: a failed summary is skipped with a warning. In the terminal,
+  a failed or interrupted request (including Ctrl+C) prints a message, saves no turn and
   returns to the prompt; nothing is retried. Ctrl+C at the prompt ends the chat. A
   failure to save a completed turn, an unopenable database and invalid configuration
   still end the process.
@@ -410,9 +410,12 @@ on refusal, uncertainty, timeout, interrupted playback, a different request,
 sleep, exit, restart or context change. A correction needs a new read-back.
 Keep pending state and confirmation replies out of chat, summaries, drafts
 and replay. A clear replacement question in hands-free mode gets its own turn.
-A list choice must be a single selection. Ignore numbers embedded in a denial
+If read-back is cut short, consume a standalone decision or choice locally,
+even when the last chat answer ended in a question. Keep the earlier reply
+available for explicit replay. Ignore numbers embedded in a denial
 or correction. For model-selected voice actions, persist a neutral request
-with paired call names, IDs and proposal status. Omit the original request
+with paired call names, IDs and proposal status. Drop an invalid call together
+with its validation retry prompt. Omit the original request
 and private arguments from both SQLite and the in-memory history used for
 future turns and summaries. The provider already received the original
 request for tool selection. Ordinary chat and clock results keep their content.
