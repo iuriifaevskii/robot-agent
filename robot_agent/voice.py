@@ -105,7 +105,7 @@ class LocalVoice:
                 raise VoiceError("Recording produced an unreadable WAV.") from exc
             return self.transcribe(audio, Path(tmp) / "transcript")
 
-    def transcribe(self, audio: Path, output: Path) -> str:
+    def transcribe(self, audio: Path, output: Path, prompt: str = "") -> str:
         _run(
             "Whisper transcription (check the model and language)",
             [
@@ -120,6 +120,7 @@ class LocalVoice:
                 "-otxt",
                 "-of",
                 str(output),
+                *(["--prompt", prompt] if prompt else []),
             ],
         )
         try:
@@ -135,13 +136,13 @@ class LocalVoice:
         text = " ".join(" ".join(lines).split())
         return text if any(char.isalnum() for char in text) else ""
 
-    def transcribe_pcm(self, pcm: bytes) -> str:
+    def transcribe_pcm(self, pcm: bytes, prompt: str = "") -> str:
         with TemporaryDirectory(prefix="robot-agent-listen-") as tmp:
             audio = Path(tmp) / "speech.wav"
             with wave.open(str(audio), "wb") as wav:
                 wav.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
                 wav.writeframes(pcm)
-            return self.transcribe(audio, Path(tmp) / "transcript")
+            return self.transcribe(audio, Path(tmp) / "transcript", prompt)
 
     def synthesize(
         self, text: str, output: Path, cancelled: Callable[[], bool] | None = None

@@ -209,7 +209,7 @@ class Room:
         self.spoken = []
         self.interrupt_on = interrupt_on
 
-    def listen(self, _timeout):
+    def listen(self, _timeout, _prompt=""):
         return next(self.speech)
 
     def speak(self, text):
@@ -389,7 +389,7 @@ def test_playback_error_and_simultaneous_onset_do_not_end_loop(dialog):
         onset = True
         raise VoiceError("playback failed")
 
-    def listen(_timeout):
+    def listen(_timeout, _prompt=""):
         nonlocal onset
         onset = False
         return next(room.speech)

@@ -133,7 +133,8 @@ are cleaned up. Only an active chat request can send text to the provider.
 | Wake phrase alone | Give a local cue, then listen for a bounded time. |
 | Wake phrase followed by speech | Strip the leading address and dispatch the remainder once. Skip the cue. |
 | Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
-| Processing or speaking | New speech supersedes the current operation. Stop output immediately and finish capturing the replacement utterance. |
+| Processing | New speech supersedes the current operation. Finish capturing the replacement utterance. |
+| Speaking | Possible speech pauses the reply. Cancel it once a person is confirmed. Otherwise resume from the same sample. |
 | Goodbye or inactivity | Cancel pending work, clear replay and return to wake-only standby. In manual mode return to the prompt. |
 | Explicit program exit | Close capture and playback, stop the mouth and quit. Restart is required to hear a wake word again. |
 
@@ -143,8 +144,8 @@ must never start a model retry loop. Release a failed device and offer manual
 recovery by restarting in Enter mode.
 
 The input worker owns only PCM, segmentation and cancellation events. Each
-speech onset signals the previous operation and starts a fresh event. The main
-loop owns the agent, SQLite, approvals, serial writes and replay. It cancels and
+confirmed speech onset signals the previous operation and starts a fresh event.
+The main loop owns the agent, SQLite, approvals, serial writes and replay. It cancels and
 joins in-flight provider tasks, kills and reaps unfinished synthesis or audio
 conversion, and aborts PortAudio output with a mouth stop. Each playback owns
 its own cues. A cancelled generation cannot append a partial answer. A chat
@@ -162,7 +163,13 @@ This prevents a truncated instruction or its tail becoming a separate action.
 The playback callback copies the actual outgoing samples into a short history.
 Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
 subtracts matched sound and suppresses near-pure echo. This is a local reference
-filter. Room reflections, clipping and device delays still need bench tests.
+filter. It cannot remove dense room reverberation, so an onset within 350 ms of
+speaker output is only a candidate. It pauses playback without moving the clip
+cursor. Echo then dies out, while 160 ms of continuous speech after that window
+confirms a person and cancels the reply. A shorter clip is transcribed locally.
+A stop word or leading address cancels, unless the reply contains those words.
+Anything else is dropped before the chat and playback resumes. After three false
+candidates the rest of that reply plays without voice interruption.
 
 ## Current implementation notes
 

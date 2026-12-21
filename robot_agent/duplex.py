@@ -1,6 +1,7 @@
 """Hands-free audio. The input worker only handles PCM and cancellation."""
 
 import time
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from pathlib import Path
 from queue import Empty, Full, Queue
@@ -19,10 +20,49 @@ from robot_agent.interrupt import Interrupted
 from robot_agent.mouth import STOP, _audio_callback, _read_clip, _send_on_playback_clock
 from robot_agent.voice import SAMPLE_RATE, LocalVoice, VoiceError, run_interruptible
 
+# Device latency plus the room tail. Sound this soon after output may be echo.
+ECHO_SECONDS = 0.35
+# Continuous speech in a silent room, 160 ms, that proves a person is talking.
+PERSON_FRAMES = 5
+MAX_FALSE_STARTS = 3
+ECHO_MESSAGE = "Too much speaker echo. Lower the volume or move the microphone."
+
+
+class Gate:
+    """Pause a reply on possible speech. Only the main thread resumes it."""
+
+    def __init__(self):
+        self.playing = False
+        self.paused = False
+        self.audible_until = float("-inf")
+        self.false_starts = 0
+        self.held = 0.0
+
+    def begin(self) -> None:
+        self.playing, self.paused = True, False
+        self.false_starts = 0
+        self.held = 0.0
+
+    def end(self) -> None:
+        self.playing = self.paused = False
+
+    @property
+    def muted(self) -> bool:
+        """Echo keeps pausing this reply, so let it finish."""
+        return self.playing and self.false_starts >= MAX_FALSE_STARTS
+
+    def pause(self) -> None:
+        if self.playing and not self.muted:
+            self.paused = True
+
+    def may_be_echo(self, timestamp: float) -> bool:
+        return timestamp < self.audible_until + ECHO_SECONDS
+
 
 class Capture:
     def __init__(self, config: Detection, score):
         self.reference = SpeakerReference()
+        self.gate = Gate()
         self.frames = Queue(maxsize=12)
         self.clips = Queue(maxsize=3)
         self.failed = Event()
@@ -32,11 +72,33 @@ class Capture:
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
+        self.doubtful = False
+        self.evidence = 0
 
     def _onset(self, timestamp: float) -> None:
+        self.started = timestamp
+        self.evidence = 0
+        self.doubtful = self.gate.may_be_echo(timestamp)
+        if self.doubtful:
+            self.gate.pause()
+        else:
+            self._supersede()
+
+    def _supersede(self) -> None:
+        """A person is talking. Cancel the operation before this clip."""
+        self.doubtful = False
         self.latest.set()
         self.latest = Event()
-        self.started = timestamp
+
+    def _weigh(self, timestamp: float) -> None:
+        """Echo dies with the output. A person keeps talking."""
+        speaking = self.segmenter.speech and not self.segmenter.quiet
+        if speaking and not self.gate.may_be_echo(timestamp):
+            self.evidence += 1
+        else:
+            self.evidence = 0
+        if self.evidence >= PERSON_FRAMES:
+            self._supersede()
 
     def cancelled(self) -> bool:
         if self.failed.is_set():
@@ -71,18 +133,28 @@ class Capture:
     def process(self, timestamp: float, data: bytes):
         cleaned = self.reference.clean(pcm_samples(data))
         clip = self.segmenter.feed(cleaned, timestamp)
-        if clip is not None:
-            self.clips.put_nowait((self.started, clip, self.latest))
+        if self.doubtful:
+            self._weigh(timestamp)
+        if clip is None:
+            return
+        doubtful, self.doubtful = self.doubtful, False
+        if not (doubtful and self.gate.muted):
+            self.clips.put_nowait((self.started, clip, self.latest, doubtful))
 
-    def next_clip(self, timeout: float | None):
+    def take(self) -> tuple[bytes, bool] | None:
+        """Return a finished clip and whether it may be speaker echo."""
+        try:
+            self.received, pcm, self.active, doubtful = self.clips.get(timeout=0.05)
+        except Empty:
+            return None
+        return pcm, doubtful
+
+    def next_clip(self, timeout: float | None) -> tuple[bytes, bool] | None:
         deadline = time.monotonic() + timeout if timeout is not None else None
         while deadline is None or time.monotonic() < deadline or self.active.is_set():
             self.cancelled()
-            try:
-                self.received, pcm, self.active = self.clips.get(timeout=0.05)
-            except Empty:
-                continue
-            return pcm
+            if (item := self.take()) is not None:
+                return item
         return None
 
 
@@ -112,20 +184,72 @@ def microphone(config: Detection, model: Path):
 
 
 class DuplexVoice:
-    def __init__(self, engine: LocalVoice, capture: Capture, player):
+    def __init__(
+        self,
+        engine: LocalVoice,
+        capture: Capture,
+        player,
+        short_command: Callable[[str, str], str] = lambda _text, _spoken: "",
+        report: Callable[[str], None] = lambda _message: None,
+    ):
+        """short_command(text, spoken) finds a command in a clip that may be echo."""
         self.engine = engine
         self.capture = capture
         self.player = player
+        self.short_command = short_command
+        self.report = report
+        self.spoken = ""
+        self.heard = ""
 
-    def listen(self, timeout=None) -> str:
-        pcm = self.capture.next_clip(timeout)
-        if not pcm:
-            return ""
-        return self.engine.transcribe_pcm(pcm)
+    def listen(self, timeout=None, prompt: str = "") -> str:
+        if self.heard:
+            text, self.heard = self.heard, ""
+            return text
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            left = None if deadline is None else deadline - time.monotonic()
+            item = self.capture.next_clip(left)
+            if item is None:
+                return ""
+            pcm, doubtful = item
+            text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+            if doubtful:
+                text = self.short_command(text, self.spoken)
+            if text or not doubtful:
+                return text
+
+    def _cancelled(self, send) -> bool:
+        """Hold a paused reply until its sound proves to be a person or echo."""
+        gate = self.capture.gate
+        if gate.paused and not self.capture.cancelled():
+            send(STOP)
+            began = time.monotonic()
+            while gate.paused and not self.capture.cancelled():
+                self._judge()
+            gate.held += time.monotonic() - began
+        return self.capture.cancelled()
+
+    def _judge(self) -> None:
+        # A person's clip cannot be taken here. It ends at least 100 ms after
+        # it cancels the reply, and the caller checks that every 50 ms.
+        item = self.capture.take()
+        if item is None:
+            return
+        pcm, _ = item
+        text = self.engine.transcribe_pcm(pcm) if pcm else ""
+        self.heard = self.short_command(text, self.spoken)
+        if self.heard:
+            raise Interrupted
+        gate = self.capture.gate
+        gate.false_starts += 1
+        if gate.muted:
+            self.report(ECHO_MESSAGE)
+        gate.paused = False
 
     def speak(self, text: str) -> None:
         import sounddevice as audio
 
+        self.spoken = text
         cancelled = self.capture.cancelled
         with TemporaryDirectory(prefix="robot-agent-speak-") as tmp:
             source, output = Path(tmp) / "voice.wav", Path(tmp) / "speaker.wav"
@@ -143,7 +267,7 @@ class DuplexVoice:
 
     def play(self, clip, audio):
         cues = Queue()
-        cancelled = self.capture.cancelled
+        gate = self.capture.gate
         send = self.player.send if self.player else _ignore
         fill = _audio_callback(clip, cues, audio)
 
@@ -152,12 +276,21 @@ class DuplexVoice:
                 out[:] = bytes(len(out))
                 raise audio.CallbackAbort
             try:
+                if gate.paused:
+                    # Keep the clip cursor, so playback resumes on this sample.
+                    out[:] = bytes(len(out))
+                    return
+                gate.audible_until = time.monotonic() + _output_age(frames, timing)
                 fill(out, frames, timing, status)
+            except audio.CallbackStop:
+                gate.playing = False
+                raise
             finally:
                 self.capture.reference.submit(bytes(out))
 
-        if cancelled():
+        if self.capture.cancelled():
             raise Interrupted
+        gate.begin()
         with closing(
             audio.RawOutputStream(
                 samplerate=SAMPLE_RATE,
@@ -171,14 +304,27 @@ class DuplexVoice:
             try:
                 stream.start()
                 _send_on_playback_clock(
-                    stream, cues, send, clip.frames / SAMPLE_RATE, cancelled
+                    stream,
+                    cues,
+                    send,
+                    lambda: clip.frames / SAMPLE_RATE + gate.held,
+                    lambda: self._cancelled(send),
                 )
                 stream.stop()
             finally:
+                gate.end()
                 try:
                     stream.abort()
                 finally:
                     send(STOP)
+
+
+def _output_age(frames, timing) -> float:
+    """Seconds until the last of these samples leaves the speaker."""
+    delay = frames / SAMPLE_RATE
+    if timing.outputBufferDacTime:
+        delay += max(0.0, timing.outputBufferDacTime - timing.currentTime)
+    return delay
 
 
 def _ignore(_packet):

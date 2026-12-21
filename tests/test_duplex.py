@@ -41,7 +41,7 @@ def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
             capture.process(2, _block(value))
         assert capture.clips.empty()
         capture.process(3, _block(0))
-        pcm = capture.next_clip(1)
+        pcm, _ = capture.next_clip(1)
         assert pcm.startswith(b"".join(map(_block, [2, 3, 5000, 6000, 7000])))
         assert _block(8000) in pcm
         assert not capture.cancelled()
@@ -184,7 +184,9 @@ def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
     cues.get.side_effect = Empty
     cancelled = iter([False, True])
     with pytest.raises(Interrupted):
-        mouth._send_on_playback_clock(stream, cues, Mock(), 1, lambda: next(cancelled))
+        mouth._send_on_playback_clock(
+            stream, cues, Mock(), lambda: 1, lambda: next(cancelled)
+        )
 
 
 def test_long_speech_discards_prefix_and_tail_until_silence():
@@ -200,7 +202,7 @@ def test_long_speech_discards_prefix_and_tail_until_silence():
     assert capture.clips.empty()
     for value in [6000] * 4 + [0] * 20:
         capture.process(3, _block(value))
-    pcm = capture.next_clip(1)
+    pcm, _ = capture.next_clip(1)
     assert _block(6000) in pcm and _block(5000) not in pcm
 
 

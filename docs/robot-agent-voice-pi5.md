@@ -198,7 +198,7 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
-| `AGENT_VAD_MIN_SPEECH_MS` | `96` | Continuous speech to interrupt, from 32 to 1000 ms. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `96` | Continuous speech to pause a reply, from 32 to 1000 ms. Keep it low: a false start only pauses, while a high value misses people. |
 | `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
@@ -209,8 +209,8 @@ the pause, the robot discards the whole clip and waits for silence. Wake it
 again and use a shorter request. In standby local Whisper transcribes speech
 segments to test the wake word. This costs local CPU even for unrelated
 speech. The application drops non-addressed standby text without logging or
-submitting it. After wake-up, others within earshot can issue commands or
-cause paid text requests. Wake-up and confirmation do not verify identity.
+submitting it. It shows a hint without the transcript. After wake-up, others
+within earshot can issue commands or cause paid text requests. Wake-up and confirmation do not verify identity.
 
 ### Try it
 
@@ -218,7 +218,9 @@ cause paid text requests. Wake-up and confirmation do not verify identity.
    година?» without a pause. Follow up with «Повтори» without pressing Enter.
 2. Say «Що ти вмієш?» and interrupt the reply with «Котра година?». The first
    reply and mouth should stop before transcription finishes. Say «Повтори»
-   and interrupt again with just «Стоп». Expect silence and continued listening.
+   and interrupt again with «Стоп, стоп, стоп» or «Робот, стоп». Expect silence and
+   continued listening. The base Whisper model often misses a single short «Стоп».
+   The reply then pauses for about a second and resumes.
 3. Say «Запам’ятай, що я люблю чай». Let the robot read it back, then say «Так».
    Say «Покажи мої факти», then «Видали факт один». Try «Ні» first. For changes
    wait until the whole prompt finishes. Approval expires after ten seconds.
@@ -247,6 +249,7 @@ missed first words, latency from speech onset to silence, peak RAM and CPU.
 Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
 The reference filter estimates gain and delay from actual output samples.
 Reverberation, clipping and high-latency Bluetooth devices may still cause
-self-triggering. If the robot answers itself, stop the session, try headphones
-or lower speaker volume and move the mic before retesting. Keep Enter mode for
+short pauses in a reply. After three in one reply the robot reports too much
+echo and finishes that reply without voice interruption. Lower the speaker
+volume or move the mic before retesting. Keep Enter mode for
 devices that fail this check. Automated simulations do not validate acoustics.
