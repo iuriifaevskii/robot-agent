@@ -112,8 +112,9 @@ def _audio_callback(clip, cues, audio):
 
 
 def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
-    deadline = time.monotonic() + duration + 5
-    while (remaining := deadline - time.monotonic()) > 0:
+    # duration() grows while a reply is paused, so a pause cannot time out.
+    deadline = time.monotonic() + 5
+    while (remaining := deadline + duration() - time.monotonic()) > 0:
         try:
             if cancelled and cancelled():
                 raise Interrupted
@@ -230,7 +231,7 @@ class _MouthPlayer:
             try:
                 stream.start()
                 duration = clip.frames / clip.rate
-                _send_on_playback_clock(stream, cues, self.send, duration)
+                _send_on_playback_clock(stream, cues, self.send, lambda: duration)
                 stream.stop()
             except self.audio.PortAudioError as exc:
                 raise VoiceError(f"Audio playback failed: {exc}") from exc

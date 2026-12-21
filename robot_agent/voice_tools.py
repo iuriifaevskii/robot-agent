@@ -104,7 +104,15 @@ def direct_request(text: str) -> bool:
 _SHORTCUTS = {
     "show_help": ("допомога", "що ти вмієш", "help"),
     "current_local_time": ("котра година", "яка зараз година", "what time is it"),
-    "stop_speech": ("стоп", "зупинись", "зупинися", "замовкни", "досить", "stop"),
+    "stop_speech": (
+        "стоп",
+        "стій",
+        "зупинись",
+        "зупинися",
+        "замовкни",
+        "досить",
+        "stop",
+    ),
     "replay_last_reply": (
         "повтори",
         "повтори відповідь",
@@ -159,6 +167,7 @@ def shortcut(text: str) -> Command | None:
     phrase = normalize(text)
     phrase = re.sub(r"^(?:будь ласка|please|(?:\u0430 )?скажи)[, ]+", "", phrase)
     phrase = re.sub(r"[, ]+(?:будь ласка|please)$", "", phrase)
+    phrase = re.sub(r"\b(\w+)(?:[, ]+\1\b)+", r"\1", phrase)
     for name, variants in _SHORTCUTS.items():
         if phrase in variants:
             return Command(name)

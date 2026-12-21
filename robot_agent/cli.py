@@ -56,7 +56,7 @@ from robot_agent.voice import (
     LocalVoice,
     VoiceError,
 )
-from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop
+from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop, short_command
 
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
@@ -759,5 +759,11 @@ def _hands_free(engine, device, dialog):
         dialog.limits = replace(
             dialog.limits, runner=runner, cancelled=capture.cancelled
         )
-        voice = DuplexVoice(engine, capture, player)
+        voice = DuplexVoice(
+            engine,
+            capture,
+            player,
+            lambda text, spoken: short_command(text, spoken, aliases),
+            _report,
+        )
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)

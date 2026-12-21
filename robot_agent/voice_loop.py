@@ -10,6 +10,7 @@ from robot_agent.voice import VoiceError
 from robot_agent.voice_tools import normalize, shortcut
 
 DEFAULT_WAKE = "Robot,Робот"
+MAX_STOP_WORDS = 3
 
 
 def wake_request(text: str, aliases: str) -> str | None:
@@ -22,6 +23,40 @@ def wake_request(text: str, aliases: str) -> str | None:
             if match:
                 return text[match.end() :].strip()
     return None
+
+
+def wake_name(aliases: str) -> str:
+    """Prefer a Cyrillic alias for the on-screen hint and the Whisper prompt."""
+    names = [alias.strip() for alias in aliases.split(",") if alias.strip()]
+    return next(
+        (name for name in names if re.search(r"[\u0400-\u04ff]", name)), names[0]
+    )
+
+
+def wake_prompt(aliases: str) -> str:
+    """Bias Whisper toward the name. A real question here is echoed on noise."""
+    name = wake_name(aliases)
+    return f"{name}, listen to me." if name.isascii() else f"{name}, слухай мене."
+
+
+def short_command(text: str, spoken: str, aliases: str) -> str:
+    """Return a stop or address too short to outlast echo, or an empty string.
+
+    Echo mixed into the start may add a word, so only the last one must be a stop.
+    Words from the reply being spoken are the robot's own voice.
+    """
+    words = normalize(text).split()
+    if not words:
+        return ""
+    command = shortcut(words[-1])
+    if len(words) <= MAX_STOP_WORDS and command and command.name == "stop_speech":
+        phrase = result = normalize(words[-1])
+    elif wake_request(text, aliases) is not None:
+        phrase, result = normalize(text), text
+    else:
+        return ""
+    said = re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalize(spoken))
+    return "" if said else result
 
 
 def _replacement(answer: str, aliases: str) -> bool:
@@ -120,6 +155,8 @@ class VoiceLoop:
         request = wake_request(text, self.aliases)
         interrupted, self.reading_prompt = self.reading_prompt, False
         if self.dialog.sleeping and request is None:
+            name = wake_name(self.aliases)
+            self.show(f"Speech heard, but not the wake word. Say «{name}».")
             return
         self.dialog.sleeping = False
         if request == "":
@@ -130,15 +167,26 @@ class VoiceLoop:
             return
         self._turn(utterance)
 
+    def _listen(self, idle: int) -> str:
+        if self.dialog.sleeping:
+            # Bias only the wake check. A prompt could distort ordinary requests.
+            return self.voice.listen(None, wake_prompt(self.aliases))
+        return self.voice.listen(idle)
+
     def hands_free(self, aliases: str, idle: int) -> None:
         self.aliases = aliases
         self.dialog.sleeping = True
+        announced = False
         while not self.dialog.done:
             waiting = self.dialog.sleeping
-            self.show("Standby. Local microphone on." if waiting else "Listening.")
+            if not waiting:
+                self.show("Listening.")
+            elif not announced:
+                self.show("Standby. Local microphone on.")
+            announced = waiting
             text, self.pending = self.pending, None
             if text is None:
-                text = self.voice.listen(None if waiting else idle)
+                text = self._listen(idle)
             if not text:
                 self.reading_prompt = False
                 self.dialog.reset()
