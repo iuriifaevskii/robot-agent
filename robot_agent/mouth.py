@@ -248,7 +248,7 @@ def mouth_playback(
 ) -> Iterator[Callable[[Path], None]]:
     """Own one optional port for the voice session, including explicit replays."""
     with mouth_player(device, report) as player:
-        yield player.play if player else play_wav
+        yield player.play if player and player.connected else play_wav
 
 
 @contextmanager
@@ -269,16 +269,21 @@ def mouth_player(
     def open_port():
         port = serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.1)
         # USB open can reset an Uno or ESP32. Wait before sending or recording.
-        usb_prefixes = ("/dev/cu.", "/dev/tty.usb", "/dev/ttyACM", "/dev/ttyUSB")
+        usb_prefixes = (
+            "/dev/cu.",
+            "/dev/tty.usb",
+            "/dev/ttyACM",
+            "/dev/ttyUSB",
+            "/dev/serial/",
+        )
         if device.startswith(usb_prefixes):
             time.sleep(2)
         return port
 
     player = _MouthPlayer(open_port, serial.SerialTimeoutException, sounddevice, report)
     try:
-        if player.connect():
-            yield player
-        else:
-            yield None
+        # Keep the configured port available for a late USB connection.
+        player.connect()
+        yield player
     finally:
         player.close()

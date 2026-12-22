@@ -129,7 +129,9 @@ memories. Recognition can later select a profile without changing the storage mo
 
 ## 3. Raspberry Pi runtime and hardware feasibility
 
-- Run the same agent and SQLite storage on Raspberry Pi 5.
+- [Boot the hands-free agent on Pi 5](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
+  (#134). Validate cold boot without login, audio recovery, SQLite persistence
+  and the optional USB mouth on the physical 4 GB board.
 - Add startup/restart handling, useful logs and basic health/error reporting.
 - Check camera, microphone, speaker and screen individually.
 - Verify the Hailo-8L runtime and run a compatible vision model on the Pi.

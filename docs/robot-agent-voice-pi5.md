@@ -1,5 +1,73 @@
 # Talk to robot-agent on a MacBook or Raspberry Pi 5
 
+## Pi 5 automatic start
+
+Use 64-bit Raspberry Pi OS on the Pi 5 (4 GB), a regular account with sudo
+access and an internet connection for installation. Connect a USB headset
+or a USB microphone and headphones on a USB audio output.
+[Audio connections](pi-audio-connections.md)
+
+```bash
+sudo apt-get install -y git
+git clone https://github.com/iuriifaevskii/robot-agent.git
+cd robot-agent
+cp -n .env.example .env
+nano .env
+./scripts/pi.sh setup
+sudo reboot
+```
+
+For an existing checkout start at the `cp -n` line from its root. Set
+`OPENAI_API_KEY` and `OPENAI_MODEL` for ordinary conversations. Leave both
+empty for an offline trial. The launcher sets `AGENT_HANDS_FREE=1` for its
+own process. Other settings, including wake words, use the usual dotenv
+loader. Use Linux paths on the Pi. The default SQLite database and downloaded
+models live in this checkout. Keep it available at boot.
+
+**Optional Arduino Uno.** Upload the [mouth sketch](led-mouth.md#2-flash-the-uno-and-test-tile-order-on-the-mac)
+once, connect the Uno to the Pi with a USB data cable and run
+`ls -l /dev/serial/by-id/`. Put the full path of the board in
+`AGENT_MOUTH_PORT`. Leave it empty for audio only. A late board can join on
+the next reply. Opening USB can reset the Uno, so allow two seconds.
+For GPIO UART, follow the [separate wiring and port instructions](led-mouth.md).
+
+Setup installs the Python 3.12 venv, speech tools, default Ukrainian voice,
+multilingual Whisper base, Silero, PipeWire ALSA support and serial packages.
+It runs the local voice smoke test, grants this account audio and dialout
+access and enables [user lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
+The service starts immediately and at each boot. Reboot once so new group
+memberships apply. Rerun setup after dependency changes or a failed download.
+It preserves existing settings and sessions. If a cached model is corrupt,
+move that file aside first.
+
+**Cold boot test.** Leave SSH and the desktop logged out. Once the Pi has
+started, say “Робот, котра година?” and listen for the local time. Say
+“Повтори”. Watch the mouth animate during speech and settle after interruption.
+Try booting with the mic unplugged, reconnect it and repeat the test. The
+service retries missing audio and process failures every 15 seconds. The
+microphone stays open in standby. Ordinary conversation can use paid API
+calls. A confirmed voice exit stops listening until the next start or boot.
+
+From the checkout, use these commands as the same account:
+
+```bash
+./scripts/pi.sh check                          # service, devices and default local models
+systemctl --user restart robot-agent.service  # apply .env changes
+systemctl --user stop robot-agent.service     # stop until next boot
+systemctl --user disable --now robot-agent.service  # turn off autostart
+systemctl --user enable --now robot-agent.service   # restore it
+```
+
+If audio goes to HDMI, use `wpctl status` and then `wpctl set-default ID`
+for the desired sink and source. Restart the service. For local debugging,
+stop it first, run `./scripts/pi.sh run`, then press Ctrl+C and start the
+service again. Foreground mode shows transcripts. The service keeps CLI
+output out of the journal. Check service events with
+`journalctl --user -u robot-agent.service -b`. The smoke test uses generated
+audio. Verify physical input and output with the spoken test above.
+
+## Manual setup
+
 Start on a MacBook with its built-in microphone and speakers. After setup, press
 Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
 the agent's reply. For wake-up and interruption see [hands-free mode](#6-hands-free-mode). The same
