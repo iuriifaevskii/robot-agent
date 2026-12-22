@@ -16,8 +16,8 @@ from tests.test_cli import (
     _replace_model,
     _usage,
 )
-from tests.test_sessions import _ready, _seed_turns
-from tests.test_summary import _install, _run, _setup, _summary_rows, _turns
+from tests.test_sessions import _ready
+from tests.test_summary import _run
 from tests.test_usage import TODAY, _clock, _limit, _rows
 
 
@@ -79,26 +79,6 @@ def test_enabled_draft_survives_restart_show_and_discard(
     assert after.err == ""
     assert calls_after == []
     assert _draft_rows(database) == []
-
-
-def test_interrupted_rolling_summary_saves_original_line_as_draft(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    database = _setup(monkeypatch)
-    monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "1")
-    _seed_turns(database, _turns(4))
-    _install(monkeypatch, [KeyboardInterrupt()])
-
-    _run(monkeypatch, ["unsent question", "/exit"])
-    first = capsys.readouterr()
-    assert DRAFT_SAVED_MESSAGE in first.err
-    assert _summary_rows(database) == []
-
-    calls = _replace_model(monkeypatch, _ModelScript())
-    _run(monkeypatch, ["/draft show"])
-    assert capsys.readouterr().out == "unsent question\n"
-    assert calls == []
 
 
 def test_drafts_are_isolated_across_two_sessions_and_two_profiles(

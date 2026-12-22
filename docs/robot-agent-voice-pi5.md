@@ -205,8 +205,8 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before
-the pause, the robot discards the whole clip and waits for silence. Wake it
-again and use a shorter request. In standby local Whisper transcribes speech
+the pause, the robot discards the whole clip, waits for silence and asks for a
+shorter request. In standby local Whisper transcribes speech
 segments to test the wake word. This costs local CPU even for unrelated
 speech. The application drops non-addressed standby text without logging or
 submitting it. It shows a hint without the transcript. After wake-up, others
@@ -222,11 +222,13 @@ within earshot can issue commands or cause paid text requests. Wake-up and confi
    continued listening. The base Whisper model often misses a single short «Стоп».
    The reply then pauses for about a second and resumes.
 3. Say «Запам’ятай, що я люблю чай». Let the robot read it back, then say «Так».
-   Say «Покажи мої факти», then «Видали факт один». Try «Ні» first. For changes
+   «Так, збережи» also works, and «Ні, чорний чай» corrects the fact. Say «Що ти
+   пам'ятаєш?», then «Забудь про чай». Try «Ні» first. For changes
    wait until the whole prompt finishes. Approval expires after ten seconds.
    Lists number up to five choices for one minute. A selection needs a separate
    confirmation. See [all commands](../ARCHITECTURE.md#voice-tool-policy).
-4. Say «До побачення». Unaddressed speech should now be ignored. Wake again,
+4. Say «До побачення». The robot says once that you need to call it again.
+   Unaddressed speech should now be ignored. Wake again,
    then say «Заверши програму». This closes the process. Plain exit and standby
    do not request a summary.
 5. With a configured model, try a paraphrase such as «Можеш занотувати, що я
@@ -234,6 +236,12 @@ within earshot can issue commands or cause paid text requests. Wake-up and confi
    budgeted agent request with extra tool definitions. Local control prompts
    are Ukrainian. A completed model exchange stays saved if playback is cut
    short. A cancelled generation may still be billed.
+
+6. Disconnect the network with `AGENT_SAVE_FAILED_INPUT=1` and ask a question.
+   The robot should say that it kept your words. Try «Прочитай чернетку», then
+   reconnect and say «Спробуй ще раз».
+7. Ask for something slow. After 4 seconds expect one «Дай мені секунду».
+   Speak over it to replace the request.
 
 ### Device acceptance
 

@@ -208,22 +208,24 @@ def test_exhausted_session_refuses_the_whole_turn_without_a_summary_request(
     assert storage.connect(database).turn_count(_user_id(), session_id) == 4
 
 
-def test_summarizer_reaching_the_limit_keeps_its_summary_and_refuses_chat(
+def test_summarizer_reaching_the_limit_keeps_its_summary_and_refuses_the_next(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     database = _setup(monkeypatch)
     _session_limit(monkeypatch, tokens="1000")
-    session_id = _seed_turns(database, _turns(4))
+    session_id = _seed_turns(database, _turns(3))
     _seed_session_usage(database, session_id, 1, 400)
-    backend = _install(monkeypatch, ["A short summary."], [_usage(1, 500, 100)])
+    backend = _install(
+        monkeypatch, ["A short summary."], [_usage(1, 50, 0), _usage(1, 450, 100)]
+    )
 
-    _run(monkeypatch, ["q5", "/exit"])
+    _run(monkeypatch, ["q4", "q5", "/exit"])
 
     assert len(backend.summarizer) == 1
-    assert backend.main == []
+    assert len(backend.main) == 1
     assert _summary_rows(database) == [(session_id, "A short summary.", 2)]
-    assert _session_rows(database) == [(session_id, 2, 900, 100)]
+    assert _session_rows(database) == [(session_id, 3, 900, 100)]
     assert capsys.readouterr().err.endswith(_TOKEN_REFUSAL)
     assert storage.connect(database).turn_count(_user_id(), session_id) == 4
 
@@ -258,9 +260,7 @@ def test_unusable_summary_is_rejected_but_its_usage_is_counted(
 
     assert len(backend.main) == 1
     assert _summary_rows(database) == []
-    assert "Warning: summary skipped. The model returned an unusable summary." in (
-        capsys.readouterr().err
-    )
+    assert capsys.readouterr().err == ""
     assert _session_rows(database) == [(session_id, 2, 57, 8)]
 
 

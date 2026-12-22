@@ -195,7 +195,8 @@ def test_long_speech_discards_prefix_and_tail_until_silence():
     voice_input = DuplexVoice(engine, capture, None)
     for _ in range(MAX_FRAMES + 9):
         capture.process(1, _block(5000))
-    assert voice_input.listen(1) == ""
+    with pytest.raises(voice.SpeechTooLong):
+        voice_input.listen(1)
     engine.transcribe_pcm.assert_not_called()
     for _ in range(20):
         capture.process(2, _block(0))

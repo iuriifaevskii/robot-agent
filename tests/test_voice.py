@@ -1,8 +1,10 @@
 """Voice mode uses the existing chat and never submits audio or retries a turn."""
+# ruff: noqa: RUF001
 
 import json
 import subprocess
 import wave
+from concurrent.futures import Future
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -11,7 +13,7 @@ import pytest
 from pydantic_ai import AgentRunError, models
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
 
-from robot_agent import cli, tools, voice
+from robot_agent import background, cli, tools, voice
 from robot_agent.agent import SUMMARY_INSTRUCTION
 from robot_agent.voice import LocalVoice, VoiceError
 from tests.test_cli import (
@@ -24,6 +26,12 @@ from tests.test_cli import (
     _scripted_input,
 )
 from tests.test_tools import _LocalFunctionModel, _use_model
+
+
+def finish_at_once(work):
+    future = Future()
+    future.set_result(work())
+    return future
 
 
 class FakeAudio:
@@ -104,13 +112,14 @@ def test_spoken_instructions_apply_only_to_voice_chat(monkeypatch, tmp_path):
         return ModelResponse(parts=[TextPart(content="A short reply.")])
 
     _use_model(monkeypatch, _LocalFunctionModel(respond))
+    monkeypatch.setattr(background, "start", finish_at_once)
     _scripted_input(monkeypatch, ["first", "/exit"])
     cli.main()
     audio = FakeAudio(["second", "third"])
     use_audio(monkeypatch, audio, ["", "/replay", "", "/exit"])
     cli.main(voice=True)
 
-    typed, spoken, summary, follow_up = instructions
+    typed, spoken, summary, follow_up, _ = instructions
     assert "Today you communicate through text." in typed
     assert "transcript of the person's speech" not in typed
     assert "transcript of the person's speech" in spoken
@@ -148,7 +157,12 @@ def test_offline_time_silence_cancel_and_spoken_commands(monkeypatch, capsys):
     assert calls == []
     assert _message_rows(database) == []
     assert [e for e in audio.events if e != "listen"] == [
-        ("speak", "Зараз тринадцять годин та двадцять дві хвилини.")
+        ("speak", "Зараз тринадцять годин та двадцять дві хвилини."),
+        (
+            "speak",
+            "Розмову з моделлю ще не налаштовано. "
+            "Пам'ять, чернетки й час працюють і без цього.",
+        ),
     ]
     err = capsys.readouterr().err
     assert "No speech" in err and "cancelled" in err and "Missing configuration" in err
@@ -161,7 +175,9 @@ def test_failed_chat_does_not_play_old_reply(monkeypatch, capsys):
     audio = FakeAudio(["Котра година?", "question", VoiceError("Recording failed.")])
     use_audio(monkeypatch, audio, ["", "", "", "/exit"])
     cli.main(voice=True)
-    assert len([e for e in audio.events if e != "listen"]) == 1
+    assert [e for e in audio.events if e != "listen"][1:] == [
+        ("speak", "Не вдалося отримати відповідь. Спробуй сказати ще раз.")
+    ]
     assert _message_rows(database) == []
     assert "Recording failed." in capsys.readouterr().err
 

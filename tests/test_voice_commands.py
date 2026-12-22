@@ -1,4 +1,5 @@
 """Spoken command policy with real SQLite and fake model/audio boundaries."""
+# ruff: noqa: RUF001
 
 import asyncio
 from dataclasses import replace
@@ -9,7 +10,7 @@ import pytest
 from pydantic_ai import models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
-from robot_agent import agent, cli, tools
+from robot_agent import agent, cli, spoken, tools
 from robot_agent.commands import Conversation
 from robot_agent.context import summary_transcript
 from robot_agent.interrupt import Interrupted
@@ -79,7 +80,7 @@ def test_natural_phrasing_uses_a_real_output_tool_once(monkeypatch):
     assert len(calls) == 1
     assert {"propose_memory_save", "exit_agent", "show_draft"} <= set(calls[0])
     assert "switch_profile" not in calls[0]
-    assert audio.events[-1] == ("speak", "Збережено.")
+    assert audio.events[-1] == ("speak", "Зберіг: «я люблю чай».")
     rows = _message_rows(database)
     assert len(rows) == 1
     assert "tool-call" in rows[0][-1] and "tool-return" in rows[0][-1]
@@ -103,7 +104,13 @@ def test_control_tools_ignore_prose_and_negation(monkeypatch):
     audio = FakeAudio(["Що це?", "не виходь", "Закрий застосунок, будь ласка"])
     use_audio(monkeypatch, audio, [""] * 4)
     cli.main(voice=True)
-    assert audio.events == ["listen", ("speak", "exit_agent"), "listen", "listen"]
+    assert audio.events == [
+        "listen",
+        ("speak", "exit_agent"),
+        "listen",
+        ("speak", spoken.UNCLEAR_REQUEST),
+        "listen",
+    ]
 
 
 @pytest.mark.parametrize("reply", ["ні", "", "Можливо", "Так чи ні", "Так?", "Стоп"])
@@ -143,13 +150,17 @@ def test_write_error_or_changed_target_never_reports_success(dialog, monkeypatch
         return "так"
 
     dialog.ask.side_effect = change
-    assert dialog.respond("Видали факт про чай") == "Помилка виконання команди."
+    assert dialog.respond("Видали факт про чай") == spoken.FACT_CHANGED
     assert facts(dialog) == ["нова версія"]
     fail = Mock(side_effect=StorageError("disk"))
     monkeypatch.setattr(store, "save_memory", fail)
-    dialog.ask.side_effect = None
-    assert dialog.respond("Запам'ятай чай") == "Помилка виконання команди."
+    dialog.ask.side_effect = ["так", "ні"]
+    assert dialog.respond("Запам'ятай чай") == "Добре, нічого не змінюю."
+    assert dialog.ask.call_args.args == ("Не вдалося зберегти. Спробувати ще раз?",)
     fail.assert_called_once()
+    dialog.ask.side_effect = None
+    assert dialog.respond("Запам'ятай чай") == "Не вдалося зберегти. Спробуй пізніше."
+    assert fail.call_count == 4
 
 
 def test_memory_search_selection_and_confirmation_are_separate(dialog):
@@ -169,7 +180,7 @@ def test_sessions_drafts_and_summary_exit(dialog, monkeypatch):
     chat = dialog.chat
     old = chat.session_id
     chat.store.save_draft(*dialog.owner, "вийди з програми")
-    assert dialog.respond("Прочитай чернетку") == "вийди з програми"
+    assert "Чернетка: «вийди з програми»." in dialog.respond("Прочитай чернетку")
     assert not dialog.done
     dialog.last_reply = "private"
     dialog.respond("Почни нову розмову")
@@ -234,14 +245,22 @@ def test_wake_sleep_replay_and_barge_in_without_duplicate_turns(dialog, monkeypa
             "зайве",
             "Robot, заверши програму",
         ],
-        interrupt_on=(3, 4),
+        interrupt_on=(3, 5),
     )
     monkeypatch.setattr(tools, "spoken_ukrainian_time", lambda: "час")
     complete = Mock(side_effect=["перша", "друга"])
     monkeypatch.setattr("robot_agent.commands.complete_turn", complete)
     dialog.limits = replace(dialog.limits, cancelled=lambda: False)
     VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 10)
-    assert room.spoken == ["Слухаю.", "час", "час", "перша", "друга"]
+    assert room.spoken == [
+        "Слухаю.",
+        "час",
+        "час",
+        spoken.STANDBY,
+        "перша",
+        "друга",
+        spoken.STANDBY,
+    ]
     assert [c.args[1] for c in complete.call_args_list] == ["нове питання", "ще одне"]
     assert dialog.done
     assert wake_request("Robot, тест", "Оріон") is None
@@ -322,7 +341,7 @@ def test_rejected_model_proposal_is_private_after_restart(monkeypatch):
     audio = FakeAudio(["Please note this private fact", "no"])
     use_audio(monkeypatch, audio, ["", "/exit"])
     cli.main(voice=True)
-    assert audio.events[-1] == ("speak", "Скасовано.")
+    assert audio.events[-1] == ("speak", "Добре, нічого не змінюю.")
     [(session, _, body)] = _message_rows(database)
     assert body.count("step-1") == 2 and "rejected" not in body
     assert "Proposal only" in body and "private fact" not in body
@@ -338,7 +357,7 @@ def test_ambiguous_choice_cannot_select_a_fact(dialog):
     dialog.respond("Запам'ятай чорний чай")
     dialog.ask.reset_mock()
     dialog.ask.side_effect = ["не другий, перший", "так"]
-    assert dialog.respond("Видали факт про чай") == "Скасовано."
+    assert dialog.respond("Видали факт про чай") == "Добре, нічого не змінюю."
     dialog.ask.assert_called_once()
     assert len(facts(dialog)) == 2
 
@@ -354,7 +373,7 @@ def test_explicit_save_can_include_a_negative_preference(dialog):
 def test_unrelated_request_cannot_trigger_model_exit(dialog, monkeypatch, phrase):
     output = Mock(return_value=agent.Command("exit_agent"))
     monkeypatch.setattr("robot_agent.commands.complete_turn", output)
-    assert dialog.respond(phrase) is None
+    assert dialog.respond(phrase) == spoken.UNCLEAR_REQUEST
     output.assert_called_once()
     assert not dialog.done
 

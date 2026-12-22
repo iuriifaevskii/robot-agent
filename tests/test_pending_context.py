@@ -1,10 +1,12 @@
 """Pending exchanges bridge the gap before the next rolling summary."""
 
+from concurrent.futures import Future
+
 import pytest
 from pydantic_ai import models
 from pydantic_ai.messages import ModelResponse, TextPart
 
-from robot_agent import cli, storage
+from robot_agent import background, cli, storage
 from robot_agent.context import PENDING_LABEL
 from tests.test_cli import _exchange, _tool_turn
 from tests.test_context import _prompts
@@ -31,6 +33,7 @@ def test_first_turn_reaches_the_provider_once(monkeypatch, completed):
     turns = [_exchange(_NAME, "ok"), *_turns(completed - 1, start=2)]
     session = _seed_turns(database, turns)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
+    monkeypatch.setattr(background, "start", lambda _work: Future())
     seen = []
 
     def respond(messages, _info):
@@ -51,27 +54,29 @@ def test_first_turn_reaches_the_provider_once(monkeypatch, completed):
 
 def test_summary_replaces_pending_turns_and_the_next_batch_starts(monkeypatch):
     database = _setup(monkeypatch, window="12", after="3")
-    session = _seed_turns(database, [_exchange(_NAME, "ok"), *_turns(14, start=2)])
+    session = _seed_turns(database, [_exchange(_NAME, "ok"), *_turns(13, start=2)])
     backend = _install(monkeypatch, [_NAME])
 
-    _run(monkeypatch, [_QUESTION, "next"])
+    _run(monkeypatch, [_QUESTION, "next", "later"])
 
     (summary,) = backend.summarizer
     assert summary.prompt.count(_NAME) == 1
     assert "User: q3" in summary.prompt
     assert "User: q4" not in summary.prompt
     assert _summary_rows(database) == [(session, _NAME, 3)]
-    first, second = backend.main
-    assert first.prompt.count(_NAME) == 1
-    assert PENDING_LABEL not in first.prompt
-    assert _prompts(first.history) == [f"q{i}" for i in range(4, 16)]
-    assert second.prompt.index(_NAME) < second.prompt.index(PENDING_LABEL)
-    assert second.prompt.count("User: q4") == 1
-    assert _prompts(second.history) == [f"q{i}" for i in range(5, 16)] + [_QUESTION]
+    first, second, third = backend.main
+    assert first.prompt.index(PENDING_LABEL) < first.prompt.index(_NAME)
+    assert second.prompt.count(_NAME) == 1
+    assert PENDING_LABEL not in second.prompt
+    recent = [f"q{i}" for i in range(4, 15)]
+    assert _prompts(second.history) == [*recent, _QUESTION]
+    assert third.prompt.index(_NAME) < third.prompt.index(PENDING_LABEL)
+    assert third.prompt.count("User: q4") == 1
+    assert _prompts(third.history) == [*recent[1:], _QUESTION, "next"]
 
 
 def test_pending_context_survives_voice_restart_but_stays_in_session(monkeypatch):
-    database = _setup(monkeypatch, window="12", after="3")
+    database = _setup(monkeypatch, window="12", after="5")
     session = _seed_turns(database, [_exchange(_NAME, "ok"), *_turns(12, start=2)])
     _insert_user(database, "other", "Other")
     backend = _install(monkeypatch)
@@ -94,7 +99,7 @@ def test_pending_context_survives_voice_restart_but_stays_in_session(monkeypatch
 
 
 def test_pending_tool_turn_excludes_tool_data_and_never_enters_summary(monkeypatch):
-    database = _setup(monkeypatch)
+    database = _setup(monkeypatch, after="3")
     turns = [_tool_turn("weather", "warm"), *_turns(2, start=2)]
     session = _seed_turns(database, turns)
     backend = _install(monkeypatch, ["short"])
@@ -164,16 +169,17 @@ def test_restart_recomputes_gap_from_new_settings_and_coverage(monkeypatch):
     monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "6")
     _run(monkeypatch, ["narrow"])
     monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "2")
-    _run(monkeypatch, ["due"])
+    _run(monkeypatch, ["due", "next"])
 
-    wide, narrow, due = backend.main
+    wide, narrow, due, following = backend.main
     assert PENDING_LABEL not in wide.prompt
     assert _prompts(wide.history) == ["q5", "q6", "q7", "q8"]
     assert narrow.prompt.count("User: ") == 3
     assert "User: q5" in narrow.prompt and "User: q7" in narrow.prompt
     assert _prompts(narrow.history) == ["q8", "wide"]
-    assert PENDING_LABEL not in due.prompt and "updated" in due.prompt
-    assert _summary_rows(database) == [(session, "updated", 8)]
+    assert due.prompt.count("User: ") == 4
+    assert PENDING_LABEL not in following.prompt and "updated" in following.prompt
+    assert _summary_rows(database) == [(session, "updated", 9)]
 
 
 def test_large_batch_stops_at_oversized_row_and_checks_ownership(monkeypatch):
@@ -211,7 +217,7 @@ def test_zero_window_and_immediate_summary_keep_existing_behavior(
     monkeypatch, window, after
 ):
     database = _setup(monkeypatch, window=window, after=after)
-    _seed_turns(database, _turns(1 if window == "0" else 3))
+    _seed_turns(database, _turns(1 if window == "0" else 2))
     backend = _install(monkeypatch, ["short"])
 
     _run(monkeypatch, ["probe"])
@@ -221,7 +227,7 @@ def test_zero_window_and_immediate_summary_keep_existing_behavior(
 
 
 def test_pending_read_failure_keeps_recent_context(monkeypatch, capsys):
-    database = _setup(monkeypatch)
+    database = _setup(monkeypatch, after="3")
     _seed_turns(database, _turns(3))
     backend = _install(monkeypatch)
 

@@ -18,7 +18,13 @@ from robot_agent.detection import (
 )
 from robot_agent.interrupt import Interrupted
 from robot_agent.mouth import STOP, _audio_callback, _read_clip, _send_on_playback_clock
-from robot_agent.voice import SAMPLE_RATE, LocalVoice, VoiceError, run_interruptible
+from robot_agent.voice import (
+    SAMPLE_RATE,
+    LocalVoice,
+    SpeechTooLong,
+    VoiceError,
+    run_interruptible,
+)
 
 # Device latency plus the room tail. Sound this soon after output may be echo.
 ECHO_SECONDS = 0.35
@@ -193,6 +199,9 @@ class DuplexVoice:
         report: Callable[[str], None] = lambda _message: None,
     ):
         """short_command(text, spoken) finds a command in a clip that may be echo."""
+        # Fixed phrases are synthesized once and then start without a delay.
+        self.fixed: tuple[str, ...] = ()
+        self.clips = {}
         self.engine = engine
         self.capture = capture
         self.player = player
@@ -202,6 +211,10 @@ class DuplexVoice:
         self.heard = ""
 
     def listen(self, timeout=None, prompt: str = "") -> str:
+        """Return recognized words, or an empty string only after the timeout.
+
+        A cough or another sound without words does not end the wait.
+        """
         if self.heard:
             text, self.heard = self.heard, ""
             return text
@@ -212,10 +225,12 @@ class DuplexVoice:
             if item is None:
                 return ""
             pcm, doubtful = item
+            if not pcm and not doubtful:
+                raise SpeechTooLong("Speech exceeded the capture limit.")
             text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
             if doubtful:
                 text = self.short_command(text, self.spoken)
-            if text or not doubtful:
+            if text:
                 return text
 
     def _cancelled(self, send) -> bool:
@@ -246,10 +261,10 @@ class DuplexVoice:
             self.report(ECHO_MESSAGE)
         gate.paused = False
 
-    def speak(self, text: str) -> None:
-        import sounddevice as audio
-
-        self.spoken = text
+    def prepare(self, text: str):
+        """Return the reply's sound, reusing a fixed phrase made earlier."""
+        if text in self.clips:
+            return self.clips[text]
         cancelled = self.capture.cancelled
         with TemporaryDirectory(prefix="robot-agent-speak-") as tmp:
             source, output = Path(tmp) / "voice.wav", Path(tmp) / "speaker.wav"
@@ -261,9 +276,22 @@ class DuplexVoice:
                 cancelled,
             )
             try:
-                self.play(_read_clip(output), audio)
-            except (OSError, ValueError, audio.PortAudioError) as exc:
+                clip = _read_clip(output)
+            except (OSError, ValueError) as exc:
                 raise VoiceError(f"Hands-free playback failed: {exc}") from exc
+        if text in self.fixed:
+            self.clips[text] = clip
+        return clip
+
+    def speak(self, text: str) -> None:
+        import sounddevice as audio
+
+        clip = self.prepare(text)
+        self.spoken = text
+        try:
+            self.play(clip, audio)
+        except (OSError, ValueError, audio.PortAudioError) as exc:
+            raise VoiceError(f"Hands-free playback failed: {exc}") from exc
 
     def play(self, clip, audio):
         cues = Queue()
