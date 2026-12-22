@@ -1,0 +1,20 @@
+[Unit]
+Description=Robot Agent hands-free voice
+Wants=pipewire.service wireplumber.service
+After=pipewire.service wireplumber.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/robot-agent/current
+ExecStart=/usr/bin/bash scripts/pi.sh service
+StandardInput=null
+Restart=on-failure
+RestartSec=15s
+KillSignal=SIGINT
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

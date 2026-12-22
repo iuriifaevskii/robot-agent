@@ -109,6 +109,13 @@ Split a module into a subpackage only when it no longer fits one clear responsib
 
 ## Voice on a computer and on Raspberry Pi
 
+On Pi 5, the [one-time installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
+enables a lingering systemd user service. It waits for default PipeWire input
+and output, runs the same voice CLI in hands-free mode from the checkout and
+retries failures after 15 seconds. A confirmed exit ends that process until
+the next boot or manual start. Model installation happens only during setup.
+The hands-free player retries an unavailable serial mouth before a later reply.
+
 Both clients use the same chat turn and application-selected session.
 Enter mode records on request and automatically listens for a choice after a
 confirmation prompt. In hands-free mode the microphone stays open. Both modes

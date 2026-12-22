@@ -156,7 +156,7 @@ def build(monkeypatch, sim, score=loud, engine=None):
     return DuplexVoice(
         engine or Mock(),
         sim.capture,
-        SimpleNamespace(send=sim.packets.append),
+        SimpleNamespace(connected=True, send=sim.packets.append),
         lambda text, spoken: short_command(text, spoken, DEFAULT_WAKE),
         Mock(),
     )

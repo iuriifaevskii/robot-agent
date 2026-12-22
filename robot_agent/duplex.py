@@ -288,6 +288,9 @@ class DuplexVoice:
 
         clip = self.prepare(text)
         self.spoken = text
+        if self.player and not self.player.connected:
+            # Reopen between replies, never from the audio callback.
+            self.player.connect()
         try:
             self.play(clip, audio)
         except (OSError, ValueError, audio.PortAudioError) as exc:

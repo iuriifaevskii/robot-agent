@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from robot_agent import mouth
+from robot_agent.duplex import DuplexVoice
 from robot_agent.voice import VoiceError
 
 
@@ -124,6 +125,22 @@ class MouthTests(unittest.TestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(directory) / "reply.wav"
         self.pcm = speech_wav(self.path)
+
+    def test_hands_free_reopens_late_usb_by_id_before_playback(self):
+        self.serial.Serial.side_effect = [OSError("not ready"), self.port]
+        with mouth.mouth_player("/dev/serial/by-id/uno", self.report) as player:
+            duplex = DuplexVoice(None, Mock(), player)
+            duplex.prepare = Mock(return_value=mouth._read_clip(self.path))
+            duplex.play = Mock()
+            duplex.speak("hello")
+            self.assertEqual(self.packets, [(12, b"\nS\n")])
+            duplex.play.assert_called_once()
+            self.port.write.side_effect = OSError("unplugged")
+            player.send(mouth.STOP)
+            self.serial.Serial.side_effect = OSError("offline")
+            duplex.speak("still speaking")
+            self.assertEqual(duplex.play.call_count, 2)
+            self.assertEqual(self.serial.Serial.call_count, 3)
 
     def test_both_transports_sync_levels_to_output_and_keep_the_port_for_replay(self):
         for port in ("/dev/cu.usbmodem101", "/dev/ttyAMA0"):
