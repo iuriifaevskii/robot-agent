@@ -75,6 +75,8 @@ robot_agent/
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
   commands.py   application-owned choices, confirmation and action handlers
   detection.py  local Silero VAD, segmentation and speaker reference
+  spoken.py     fixed spoken phrases and parsing of short spoken answers
+  background.py one blocking provider call off the main thread (summaries)
   duplex.py     concurrent capture and interruptible playback
   interrupt.py  cancellation of in-flight model work
   agent.py      PydanticAI agent and model calls
@@ -135,7 +137,9 @@ are cleaned up. Only an active chat request can send text to the provider.
 | Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
 | Processing | New speech supersedes the current operation. Finish capturing the replacement utterance. |
 | Speaking | Possible speech pauses the reply. Cancel it once a person is confirmed. Otherwise resume from the same sample. |
-| Goodbye or inactivity | Cancel pending work, clear replay and return to wake-only standby. In manual mode return to the prompt. |
+| Waiting | After 4 seconds without a reply say one local cue per request. Speech cancels the cue and the request. |
+| Sound without words | Keep listening. It neither starts a turn nor ends the conversation. |
+| Goodbye or inactivity | Cancel pending work, clear replay, say once that the robot must be called again and return to wake-only standby. In manual mode return to the prompt. |
 | Explicit program exit | Close capture and playback, stop the mouth and quit. Restart is required to hear a wake word again. |
 
 Wake is a local event before tool selection. It cannot authenticate a speaker,
@@ -159,6 +163,8 @@ Timestamp input at the first sample of each frame using the audio clock. A
 frame crossing the end of a question cannot approve it. If a clip fills the
 15-second buffer before a pause, discard it and drain input until silence.
 This prevents a truncated instruction or its tail becoming a separate action.
+An awake robot asks for a shorter request. Three failed transcriptions in a row
+end the program.
 
 The playback callback copies the actual outgoing samples into a short history.
 Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
@@ -204,16 +210,19 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   the first chat use. Bad settings skip that chat attempt with one message; local
   commands still work. The summarizer keeps its own fixed instruction.
 - Recall of saved facts is lexical with a stem rule (a shared prefix covering all but
-  the last two letters). A single exact word of four or five letters also qualifies
+  the last two letters, or a short noun such as «чай» and «чаю»). A single exact word of three to five letters also qualifies
   if it appears in just one of the current user's saved facts. Common English and
   Ukrainian question words are ignored.
 - The bundled prompt asks for plain text (no markdown, rare emoji) because replies
   are read in a terminal and later spoken. It is only a request to the model; replies
   are not post-processed. `cli.py` hides the pydantic-ai banner by default.
-- Failure handling: a failed summary is skipped with a warning. In the terminal,
+- Failure handling: a failed background summary is logged and tried again after
+  1, 3, 7, then at most 15 further turns. The third failure in a row is reported
+  once. Voice speaks a failed request, whether a draft was saved and the next
+  step. In the terminal,
   a failed or interrupted request (including Ctrl+C) prints a message, saves no turn and
   returns to the prompt; nothing is retried. Ctrl+C at the prompt ends the chat. A
-  failure to save a completed turn, an unopenable database and invalid configuration
+  failure to save a completed turn (in the terminal), an unopenable database and invalid configuration
   still end the process.
 
 ## Identity and ownership
@@ -285,10 +294,27 @@ inclusive. An empty range adds nothing. Recompute from the active session on
 each turn, including after a restart with different settings.
 
 For example, with a history window of 6, a batch of 10 and 15 saved turns,
-turns 1–9 can accompany recent turns 10–15. After one more saved turn the next
-request first summarizes turns 1–10. Recent history then contains turns 11–16
-and the pending range is empty. A failed summary suppresses the excerpt while
-summary attempts are disabled. A failed excerpt read skips only the excerpt.
+turns 1–9 can accompany recent turns 10–15. Once turn 16 is saved, turns 1–10
+are summarized in the background. Until that summary is stored they stay
+pending, so a slow or failed summary loses no context. A failed excerpt read
+skips only the excerpt.
+
+### Background summaries
+
+At most one summary runs at a time, on a worker thread with its own event loop
+and provider client. The worker receives text and returns text. The main thread
+owns SQLite and stores the result at the next turn or on exit, in the session it
+was made for. A result is dropped if that session's coverage has moved. Its usage
+counts when it is collected, so a budget can be exceeded by one summary, and a
+summary abandoned at exit is not counted. Exit never waits for it, except
+`/exit --summarize`, which waits up to 30 seconds.
+
+One request covers the oldest uncovered turns that fit, at most 24,000
+characters and less under a small input limit. One oversized turn is shortened
+in the middle. A larger backlog takes several turns. After a failure the next
+batch is smaller. A summary is limited to a quarter of the input limit, assuming
+two characters per token, and to 4,000 characters. A longer one is cut at a
+sentence.
 
 Read complete turns newest first from the active user's session. Stop before
 deserializing more than 512 KiB of stored JSON in total, including tool data
@@ -395,9 +421,10 @@ local profile administration rights. Other commands act on the active profile.
 | `/exit --summarize` | `summarize_and_exit` | Підсумуй і вийди | Yes, may use a paid request |
 | `/memory list`, `/memory search` | `list_memories`, `search_memories` | Що ти пам’ятаєш про каву? | No, authorized reads only |
 | `/memory save` | `propose_memory_save` | Запам’ятай, що я люблю каву | Yes, exact fact |
-| `/memory update`, `/memory delete` | `propose_memory_update`, `propose_memory_delete` | Зміни факт два на люблю чай / Видали факт два | Yes, exact target and change |
+| `/memory update`, `/memory delete` | `propose_memory_update`, `propose_memory_delete` | Зміни факт два на люблю чай / Забудь про каву | Yes, exact target and change |
 | `/sessions` | `list_sessions` | Покажи мої розмови | No |
 | `/new`, `/resume` | `new_session`, `resume_session` | Почни нову розмову / Повернись до попередньої | Yes |
+| Resend a draft | `retry_draft` (local phrase only) | Спробуй ще раз | No, the draft is the person's own request. Removed after success |
 | `/draft show`, `/draft discard` | `show_draft`, `discard_draft` | Прочитай чернетку / Видали чернетку | Show immediately, confirm discard |
 | `/user list` | `list_profiles` | Які є профілі? | No, allowed choices only |
 | `/user create`, `/user use` | `create_profile`, `switch_profile` | Створи профіль Марія / Перемкни профіль Марія | Yes, after local authorization |
@@ -415,6 +442,9 @@ On a clear yes, recheck ownership and unchanged target, consume the request
 and execute once. Announce success only after the operation succeeds. Cancel
 on refusal, uncertainty, timeout, interrupted playback, a different request,
 sleep, exit, restart or context change. A correction needs a new read-back.
+A yes may name the proposed action («так, збережи») but no other action. Say why
+nothing changed after any other answer. After a storage failure offer another
+attempt, at most three in total, each with its own approval.
 Keep pending state and confirmation replies out of chat, summaries, drafts
 and replay. A clear replacement question in hands-free mode gets its own turn.
 If read-back is cut short, consume a standalone decision or choice locally,

@@ -14,7 +14,7 @@ from robot_agent.agent import (
     REQUEST_LIMIT_SETTING,
     ModelLimits,
 )
-from robot_agent.chat import ActiveChat, complete_turn, final_summary
+from robot_agent.chat import ActiveChat, collect_summary, complete_turn, final_summary
 from robot_agent.commands import Conversation, switch_profile
 from robot_agent.conversation import ConversationStyle
 from robot_agent.identity import (
@@ -24,6 +24,7 @@ from robot_agent.identity import (
     list_profiles,
     resolve_user,
 )
+from robot_agent.interrupt import Interrupted
 from robot_agent.memory import (
     MemoryRecord,
     delete_memory,
@@ -39,6 +40,7 @@ from robot_agent.sessions import (
     open_session,
     resume_session,
 )
+from robot_agent.spoken import LISTENING, STANDBY, WAITING
 from robot_agent.storage import StorageError, connect
 from robot_agent.usage import (
     MAX_REQUESTS_SETTING,
@@ -183,6 +185,7 @@ def main(*, voice: bool = False) -> None:
             _voice_chat(model_name, limits, chat)
         else:
             run_chat(model_name, limits, chat)
+        collect_summary(chat)
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         raise SystemExit(1) from exc
@@ -766,4 +769,10 @@ def _hands_free(engine, device, dialog):
             lambda text, spoken: short_command(text, spoken, aliases),
             _report,
         )
+        voice.fixed = (WAITING, LISTENING, STANDBY)
+        try:
+            # The cue is useful only if it can start at once.
+            voice.prepare(WAITING)
+        except (Interrupted, VoiceError):
+            _report("The waiting cue is not ready yet. Voice will continue.")
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)

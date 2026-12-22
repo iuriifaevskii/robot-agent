@@ -1,4 +1,6 @@
 """Typed output tools propose actions. Only the voice loop can execute them."""
+# Ukrainian phrases and patterns are intentional.
+# ruff: noqa: RUF001
 
 import re
 from dataclasses import dataclass
@@ -63,7 +65,10 @@ def voice_outputs(profiles: bool) -> list:
         _text("propose_memory_save", "Ask to save the user's explicit fact verbatim."),
         _text("search_memories", "Find facts by a short literal search term."),
         _choice("resume_session", "Resume by list number or 'previous'."),
-        _choice("propose_memory_delete", "Delete by list number or search term."),
+        _choice(
+            "propose_memory_delete",
+            "Forget a fact by list number or search term. Leave empty if unclear.",
+        ),
         ToolOutput(
             _edit,
             name="propose_memory_update",
@@ -89,7 +94,7 @@ def normalize(text: str) -> str:
 def direct_request(text: str) -> bool:
     """Do not turn examples, quoted commands or denials into actions."""
     phrase = normalize(text)
-    if re.match(r"^(?:запам'ятай|запамятай|збережи факт|remember)[, ]", phrase):
+    if re.match(r"^(?:запам'?ятай|збережи факт|забудь|remember|forget)[, ]", phrase):
         return True
     return not re.search(
         r"""["«“/]|^(?:ні|не|no|don't|do not|як|how|what if|що буде)\b|"""
@@ -102,7 +107,13 @@ def direct_request(text: str) -> bool:
 
 
 _SHORTCUTS = {
-    "show_help": ("допомога", "що ти вмієш", "help"),
+    "show_help": (
+        "допомога",
+        "що ти вмієш",
+        "що ти можеш",
+        "help",
+        "what can you do",
+    ),
     "current_local_time": ("котра година", "яка зараз година", "what time is it"),
     "stop_speech": (
         "стоп",
@@ -118,6 +129,8 @@ _SHORTCUTS = {
         "повтори відповідь",
         "повтори останню відповідь",
         "repeat",
+        "repeat that",
+        "say that again",
         "replay",
     ),
     "sleep": ("до побачення", "відпочивай", "засинай", "goodbye", "sleep"),
@@ -130,27 +143,62 @@ _SHORTCUTS = {
         "quit",
     ),
     "summarize_and_exit": ("підсумуй \u0456 вийди", "summarize and exit"),
-    "list_memories": ("покажи мої факти", "що ти пам'ятаєш про мене", "list memories"),
+    "list_memories": (
+        "покажи мої факти",
+        "що ти пам'ятаєш",
+        "що ти пам'ятаєш про мене",
+        "що ти про мене пам'ятаєш",
+        "list memories",
+        "what do you remember",
+        "what do you remember about me",
+    ),
     "list_sessions": ("покажи мої розмови", "список розмов", "list sessions"),
     "new_session": ("почни нову розмову", "нова розмова", "new session"),
-    "show_draft": ("прочитай чернетку", "покажи чернетку", "show draft"),
-    "discard_draft": ("видали чернетку", "discard draft"),
+    "show_draft": (
+        "прочитай чернетку",
+        "покажи чернетку",
+        "show draft",
+        "read the draft",
+        "read my draft",
+    ),
+    "discard_draft": (
+        "видали чернетку",
+        "discard draft",
+        "discard the draft",
+        "delete the draft",
+    ),
+    # Local only. A model reply to a resent draft must not resend it again.
+    "retry_draft": (
+        "спробуй ще раз",
+        "спробуй знову",
+        "надішли чернетку",
+        "try again",
+        "send the draft",
+    ),
     "list_profiles": ("які є профілі", "покажи профілі", "list profiles"),
 }
 _PATTERNS = {
     "propose_memory_save": (
-        r"(?:запам'ятай|запамятай|збережи (?:факт|на майбутнє)|remember)"
+        r"(?:запам'?ятай|збережи (?:факт|на майбутнє)|remember)"
         r",?\s+(?:(?:що|that)\s+)?(?P<text>.+)"
     ),
     "search_memories": (
-        r"(?:що ти пам'ятаєш про|знайди факт про|search memories) "
+        r"(?:що ти пам'?ятаєш про|знайди факт про|search memories|"
+        r"what do you remember about) "
         r"(?P<text>.+)"
     ),
     "propose_memory_update": (
         r"(?:зміни|виправ|update) (?:факт|fact) "
         r"(?P<target>.+?) (?:на|to) (?P<text>.+)"
     ),
-    "propose_memory_delete": r"(?:видали факт(?: про)?|delete fact) (?P<target>.+)",
+    # "Forget it" and "forget everything" name no fact, so they go to the model.
+    "propose_memory_delete": (
+        r"(?:видали факт(?: про)?|delete fact|"
+        r"(?:забудь|forget)(?!(?: про| about)? "
+        r"(?:це|усе|все|it|this|that|everything|all)$)"
+        r"(?:,? (?:факт(?: про)?|про те,? що|що|про|the fact that|that|about))?) "
+        r"(?P<target>.+)"
+    ),
     "resume_session": (
         r"(?:повернись до (?=попередньої\b|.+ розмови$)|відкрий розмову |resume )"
         r"(?P<target>.+)"
@@ -163,14 +211,23 @@ _PATTERNS = {
 }
 
 
+def _plain(phrase: str) -> str:
+    """Whisper often drops the apostrophe."""
+    return phrase.replace("'", "")
+
+
+_PHRASES = {
+    _plain(phrase): name for name, phrases in _SHORTCUTS.items() for phrase in phrases
+}
+
+
 def shortcut(text: str) -> Command | None:
     phrase = normalize(text)
     phrase = re.sub(r"^(?:будь ласка|please|(?:\u0430 )?скажи)[, ]+", "", phrase)
     phrase = re.sub(r"[, ]+(?:будь ласка|please)$", "", phrase)
     phrase = re.sub(r"\b(\w+)(?:[, ]+\1\b)+", r"\1", phrase)
-    for name, variants in _SHORTCUTS.items():
-        if phrase in variants:
-            return Command(name)
+    if name := _PHRASES.get(_plain(phrase)):
+        return Command(name)
     source = text.strip().rstrip("?!.,…").replace("\u2019", "'").replace("\u02bc", "'")
     for name, pattern in _PATTERNS.items():
         if match := re.fullmatch(pattern, source, re.IGNORECASE):

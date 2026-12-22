@@ -29,7 +29,6 @@ from tests.test_summary import (
     _saved,
     _Sent,
     _setup,
-    _store_summary,
     _summary_rows,
     _turns,
 )
@@ -202,65 +201,6 @@ def test_an_interrupted_chat_request_returns_to_the_prompt(
     assert [call.prompt for call in calls] == ["first", "second"]
     assert calls[1].message_history == []
     assert _saved_history(database) == _SECOND
-
-
-def test_an_interrupted_summary_request_skips_the_whole_line(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    database = _setup(monkeypatch)
-    session_id = _seed_turns(database, _turns(4))
-    backend = _install(monkeypatch, [KeyboardInterrupt()])
-
-    _run(monkeypatch, ["q5", "/exit"])
-
-    assert capsys.readouterr().err == _INTERRUPTED
-    assert len(backend.summarizer) == 1
-    assert backend.main == []
-    assert _summary_rows(database) == []
-    assert len(_saved(database, session_id)) == 8
-
-
-def test_an_interrupted_summary_is_not_attempted_again_on_the_next_line(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    database = _setup(monkeypatch)
-    session_id = _seed_turns(database, _turns(4))
-    backend = _install(monkeypatch, [KeyboardInterrupt()])
-
-    _run(monkeypatch, ["q5", "q6", "/exit"])
-
-    assert capsys.readouterr().err == _INTERRUPTED
-    assert len(backend.summarizer) == 1
-    assert [sent.prompt for sent in backend.main] == ["q6"]
-    assert _summary_rows(database) == []
-    assert _prompts(_saved(database, session_id)) == ["q1", "q2", "q3", "q4", "q6"]
-
-
-def test_after_an_interrupted_summary_exit_summarize_skips_until_a_restart(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    database = _setup(monkeypatch)
-    session_id = _seed_turns(database, _turns(5))
-    _store_summary(database, session_id, "S1", 1)
-    backend = _install(monkeypatch, [KeyboardInterrupt()])
-
-    _run(monkeypatch, ["q6", "/exit --summarize"])
-
-    assert capsys.readouterr().err == (
-        f"{_INTERRUPTED}Final summary skipped after an earlier summary failure.\n"
-    )
-    assert len(backend.summarizer) == 1
-    assert backend.main == []
-    assert _summary_rows(database) == [(session_id, "S1", 1)]
-
-    restarted = _install(monkeypatch, [_SUMMARY])
-    _run(monkeypatch, ["/exit --summarize"])
-
-    assert len(restarted.summarizer) == 1
-    assert _summary_rows(database) == [(session_id, _SUMMARY, 5)]
 
 
 def test_an_interrupted_chat_request_does_not_disable_later_summaries(

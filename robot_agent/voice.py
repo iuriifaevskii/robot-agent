@@ -37,6 +37,14 @@ class VoiceError(Exception):
     """A recoverable audio setup, recording, transcription or playback error."""
 
 
+class TranscriptionError(VoiceError):
+    """Speech was captured but not transcribed. The person can repeat it."""
+
+
+class SpeechTooLong(VoiceError):
+    """Speech reached the capture limit and was discarded whole."""
+
+
 def play_wav(audio: Path) -> None:
     _run("Playback (check the output device)", ["play", "-q", str(audio)])
 
@@ -106,27 +114,30 @@ class LocalVoice:
             return self.transcribe(audio, Path(tmp) / "transcript")
 
     def transcribe(self, audio: Path, output: Path, prompt: str = "") -> str:
-        _run(
-            "Whisper transcription (check the model and language)",
-            [
-                "whisper-cli",
-                "-m",
-                str(self.whisper_model),
-                "-l",
-                self.language,
-                "-f",
-                str(audio),
-                "-nt",
-                "-otxt",
-                "-of",
-                str(output),
-                *(["--prompt", prompt] if prompt else []),
-            ],
-        )
+        args = [
+            "whisper-cli",
+            "-m",
+            str(self.whisper_model),
+            "-l",
+            self.language,
+            "-f",
+            str(audio),
+            "-nt",
+            "-otxt",
+            "-of",
+            str(output),
+            *(["--prompt", prompt] if prompt else []),
+        ]
+        try:
+            _run("Whisper transcription (check the model and language)", args)
+        except VoiceError as exc:
+            raise TranscriptionError(str(exc)) from exc
         try:
             text = Path(f"{output}.txt").read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            raise VoiceError("Whisper did not produce a readable transcript.") from exc
+            raise TranscriptionError(
+                "Whisper did not produce a readable transcript."
+            ) from exc
         # Whisper may emit standalone noise markers such as [BLANK_AUDIO].
         lines = (
             line.strip()

@@ -6,11 +6,25 @@ from collections.abc import Callable
 
 from robot_agent.commands import CONFIRM_SECONDS, Conversation, prompt_reply
 from robot_agent.interrupt import Interrupted
-from robot_agent.voice import VoiceError
+from robot_agent.spoken import (
+    LISTENING,
+    MANUAL_STANDBY,
+    NOT_HEARD,
+    STANDBY,
+    TOO_LONG_CLIP,
+    WAITING,
+)
+from robot_agent.voice import SpeechTooLong, TranscriptionError, VoiceError
 from robot_agent.voice_tools import normalize, shortcut
 
 DEFAULT_WAKE = "Robot,Робот"
 MAX_STOP_WORDS = 3
+MAX_TRANSCRIPTION_FAILURES = 3
+# Whisper may echo this on noise, so it has no approval, retry or question.
+COMMAND_PROMPT = (
+    "Робот. Запам'ятай. Що ти пам'ятаєш. Забудь про каву. "
+    "Прочитай чернетку. До побачення."
+)
 
 
 def wake_request(text: str, aliases: str) -> str | None:
@@ -89,6 +103,27 @@ class VoiceLoop:
         self.show = show
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
+        self.transcription_failures = 0
+        if self.duplex:
+            self.dialog.cue = self._cue
+
+    def _cue(self) -> None:
+        """Say once that a slow request is still running. Speech cancels both."""
+        self.show(WAITING)
+        try:
+            self.voice.speak(WAITING)
+        except VoiceError as exc:
+            self.report(str(exc))
+
+    def _notice(self, text: str) -> None:
+        """Speak about the robot's own state. It is not a reply to replay."""
+        self.show(text)
+        try:
+            self.voice.speak(text)
+        except Interrupted:
+            self.show("Interrupted. Listening.")
+        except VoiceError as exc:
+            self.report(str(exc))
 
     def ask(self, question: str) -> str:
         """A real reply must start after the entire prompt has been heard."""
@@ -101,8 +136,12 @@ class VoiceLoop:
         after = time.monotonic()
         self.show("Listening for your choice.")
         if self.duplex:
-            answer = self.voice.listen(CONFIRM_SECONDS)
-            if answer and _replacement(answer, self.aliases):
+            answer = self._listen_for_choice()
+            if (
+                answer
+                and not self.dialog.approves(answer)
+                and _replacement(answer, self.aliases)
+            ):
                 self.pending = answer
                 raise Interrupted
             if answer and self.voice.capture.received < after:
@@ -110,6 +149,14 @@ class VoiceLoop:
         else:
             answer = self.voice.listen()
         return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
+
+    def _listen_for_choice(self) -> str:
+        """An answer that could not be understood is never an approval."""
+        try:
+            return self.voice.listen(CONFIRM_SECONDS)
+        except (SpeechTooLong, TranscriptionError) as exc:
+            self.report(str(exc))
+            return ""
 
     def _speak(self, reply: str) -> None:
         self.show(reply)
@@ -148,6 +195,9 @@ class VoiceLoop:
             text = self.voice.listen()
             if text:
                 self._turn(text)
+                if self.dialog.sleeping:
+                    self.dialog.sleeping = False
+                    self._notice(MANUAL_STANDBY)
             else:
                 self.report("No speech recognized.")
 
@@ -160,33 +210,54 @@ class VoiceLoop:
             return
         self.dialog.sleeping = False
         if request == "":
-            self._speak("Слухаю.")
+            self._speak(LISTENING)
             return
         utterance = request or text
         if interrupted and prompt_reply(utterance):
             return
         self._turn(utterance)
 
-    def _listen(self, idle: int) -> str:
-        if self.dialog.sleeping:
-            # Bias only the wake check. A prompt could distort ordinary requests.
-            return self.voice.listen(None, wake_prompt(self.aliases))
-        return self.voice.listen(idle)
+    def _listen(self, idle: int) -> str | None:
+        """Return speech, "" after the idle time, or None for unusable speech."""
+        # A choice gets no prompt: it could turn noise into an approval.
+        sleeping = self.dialog.sleeping
+        args = (None, wake_prompt(self.aliases)) if sleeping else (idle, COMMAND_PROMPT)
+        try:
+            text = self.voice.listen(*args)
+        except SpeechTooLong:
+            problem = TOO_LONG_CLIP
+        except TranscriptionError as exc:
+            self.report(str(exc))
+            self.transcription_failures += 1
+            if self.transcription_failures >= MAX_TRANSCRIPTION_FAILURES:
+                raise
+            problem = NOT_HEARD
+        else:
+            self.transcription_failures = 0
+            return text
+        # In standby the speech was probably not meant for the robot.
+        if not sleeping:
+            self._notice(problem)
+        return None
 
     def hands_free(self, aliases: str, idle: int) -> None:
         self.aliases = aliases
         self.dialog.sleeping = True
-        announced = False
+        announced = started = False
         while not self.dialog.done:
             waiting = self.dialog.sleeping
             if not waiting:
                 self.show("Listening.")
             elif not announced:
                 self.show("Standby. Local microphone on.")
-            announced = waiting
+                if started:
+                    self._notice(STANDBY)
+            announced, started = waiting, True
             text, self.pending = self.pending, None
             if text is None:
                 text = self._listen(idle)
+            if text is None:
+                continue
             if not text:
                 self.reading_prompt = False
                 self.dialog.reset()

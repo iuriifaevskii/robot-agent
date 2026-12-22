@@ -10,13 +10,22 @@ class Interrupted(Exception):
 
 
 async def until_interrupted(
-    operation: Coroutine[Any, Any, Any], cancelled: Callable[[], bool]
+    operation: Coroutine[Any, Any, Any],
+    cancelled: Callable[[], bool],
+    on_wait: Callable[[], None] | None = None,
 ):
+    """Run operation until it ends or a person speaks.
+
+    on_wait may block to play a short cue. The reply could not start before
+    the cue ends anyway.
+    """
     task = asyncio.create_task(operation)
     try:
         while not task.done():
             if cancelled():
                 raise Interrupted
+            if on_wait:
+                on_wait()
             await asyncio.wait({task}, timeout=0.02)
         # The caller records reported usage before its final cancellation
         # check. Retrieve completed tasks even if speech has just started.

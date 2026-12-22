@@ -13,7 +13,13 @@ from robot_agent.detection import FRAME, Detection
 from robot_agent.duplex import ECHO_MESSAGE, Capture, DuplexVoice
 from robot_agent.interrupt import Interrupted
 from robot_agent.voice import SAMPLE_RATE
-from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop, short_command, wake_prompt
+from robot_agent.voice_loop import (
+    COMMAND_PROMPT,
+    DEFAULT_WAKE,
+    VoiceLoop,
+    short_command,
+    wake_prompt,
+)
 from robot_agent.voice_tools import shortcut
 
 LATENCY = 0.02
@@ -294,7 +300,7 @@ def test_standby_hints_without_the_transcript_and_uses_the_wake_prompt():
     assert lines.count("Speech heard, but not the wake word. Say «Робот».") == 1
     assert not any("приватна" in line for line in lines)
     dialog.respond.assert_called_once_with("заверши програму")
-    assert prompts == [wake_prompt(DEFAULT_WAKE)] * 3 + [""]
+    assert prompts == [wake_prompt(DEFAULT_WAKE)] * 3 + [COMMAND_PROMPT]
 
 
 def test_whisper_receives_the_prompt_only_when_given(monkeypatch, tmp_path):

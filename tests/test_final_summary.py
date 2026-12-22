@@ -227,7 +227,6 @@ _FAILURES = [
     pytest.param(UsageLimitExceeded(_LIMIT_ERROR), False, (0, 0, 0), id="input"),
     pytest.param(KeyboardInterrupt(), False, (0, 0, 0), id="interrupt"),
     pytest.param("   ", False, (1, 10, 5), id="empty"),
-    pytest.param("x" * 1025, False, (1, 10, 5), id="too-long"),
     pytest.param("ok", True, (1, 10, 5), id="save-failure"),
 ]
 
@@ -281,19 +280,16 @@ def test_read_failure_makes_no_attempt(
     assert _summary_rows(database) == [(session_id, "S1", 1)]
 
 
-def test_an_earlier_summary_failure_suppresses_the_final_attempt(
+def test_an_explicit_final_summary_is_attempted_after_a_background_failure(
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
 ) -> None:
     database = _setup(monkeypatch)
-    _seed_turns(database, _turns(4))
-    backend = _install(monkeypatch, [AgentRunError("provider down")])
+    session_id = _seed_turns(database, _turns(3))
+    _install(monkeypatch, [AgentRunError("provider down"), _SUMMARY])
 
-    _run(monkeypatch, ["q5", _COMMAND])
+    _run(monkeypatch, ["q4", _COMMAND])
 
-    assert len(backend.summarizer) == 1
-    assert "after an earlier summary failure" in capsys.readouterr().err
-    assert _summary_rows(database) == []
+    assert _summary_rows(database) == [(session_id, _SUMMARY, 4)]
 
 
 def test_no_other_way_of_leaving_or_switching_summarizes(

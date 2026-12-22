@@ -1,13 +1,16 @@
 """Resolve local choices and run one voice action against the current chat."""
+# Ukrainian phrases and patterns are intentional.
+# ruff: noqa: RUF001
 
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from robot_agent import tools
+from robot_agent import spoken, tools
 from robot_agent.agent import ModelLimits
-from robot_agent.chat import ActiveChat, complete_turn, final_summary
+from robot_agent.chat import ActiveChat, Problem, complete_turn, final_summary
+from robot_agent.context import matching_facts
 from robot_agent.identity import (
     InvalidDisplayName,
     create_profile,
@@ -15,10 +18,11 @@ from robot_agent.identity import (
     list_profiles,
 )
 from robot_agent.memory import (
+    MEMORY_UNAVAILABLE,
+    MemoryRecord,
     delete_memory,
     list_memories,
     save_memory,
-    search_memories,
     update_memory,
 )
 from robot_agent.sessions import (
@@ -36,10 +40,13 @@ from robot_agent.voice_tools import (
     shortcut,
 )
 
-APPROVALS = frozenset({"так", "підтверджую", "yes", "confirm"})
 CHOICE_SECONDS = 60
 CONFIRM_SECONDS = 10
 PAGE_SIZE = 5
+WAIT_SECONDS = 4
+MAX_CORRECTIONS = 3
+MAX_ATTEMPTS = 3
+_NEGATION = re.compile(r"\b(?:не|ні|not|no)\b")
 _NUMBERS = (
     ("один", "перший", "першу", "першої", "one", "first"),
     ("два", "другий", "другу", "другої", "two", "second"),
@@ -47,13 +54,7 @@ _NUMBERS = (
     ("чотири", "четвертий", "четверту", "four", "fourth"),
     ("п'ять", "п'ятий", "п'яту", "five", "fifth"),
 )
-_HELP = (
-    "Запитай котра година, скажи повтори, стоп, запам'ятай, покажи мої факти, "
-    "зміни чи видали факт. Можеш почати нову розмову, переглянути розмови, "
-    "повернутись до попередньої, прочитати чи видалити чернетку. "
-    "Щоб заснути, скажи до побачення. Для виходу скажи заверши програму "
-    "чи підсумуй \u0456 вийди."
-)
+_PROFILE_HELP = " Можна показати, створити чи перемкнути профіль."
 
 
 def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
@@ -107,7 +108,7 @@ def prompt_reply(text: str) -> bool:
     """Recognize standalone decisions and choices after interrupted read-back."""
     phrase = normalize(text)
     return (
-        phrase in APPROVALS
+        spoken.approves(phrase)
         or phrase in {"ні", "no", "скасуй", "cancel"}
         or _number(phrase) is not None
     )
@@ -123,8 +124,38 @@ def _listing(items: list[Choice]) -> str:
     return ". ".join(f"{n}. {item.label}" for n, item in enumerate(items, 1))
 
 
+def _matches(target: str, items: list[Choice]) -> list[Choice]:
+    """Return the exact text alone, or every item with these words in some form."""
+    phrase = normalize(target)
+    exact = [item for item in items if normalize(item.label) == phrase]
+    if exact or not phrase:
+        return exact
+    literal = re.compile(rf"(?<!\w){re.escape(phrase)}")
+    records = [MemoryRecord(item.key, item.label, "", "") for item in items]
+    found = {record.memory_id for record in matching_facts(target, records)}
+    return [
+        item
+        for item in items
+        if item.key in found or literal.search(normalize(item.label))
+    ]
+
+
+def _once_after(seconds: float, action: Callable[[], None]) -> Callable[[], None]:
+    """Return a callback to poll. It runs action once, after the delay."""
+    due = time.monotonic() + seconds
+    done = False
+
+    def poll() -> None:
+        nonlocal done
+        if not done and time.monotonic() >= due:
+            done = True
+            action()
+
+    return poll
+
+
 class Cancelled(Exception):
-    """No usable selection or confirmation was received."""
+    """No usable selection or confirmation. The text says so to the person."""
 
 
 @dataclass
@@ -133,6 +164,8 @@ class Conversation:
     limits: ModelLimits
     model: str
     ask: Callable[[str], str] = field(init=False, repr=False)
+    cue: Callable[[], None] | None = field(default=None, repr=False)
+    verbs: str = ""
     last_reply: str = ""
     sleeping: bool = False
     done: bool = False
@@ -161,13 +194,30 @@ class Conversation:
         direct = not short_answer and direct_request(text)
         result = shortcut(text) if direct else None
         if result is None:
-            result = complete_turn(self.model, text, self.limits, self.chat)
+            result = self._converse(text)
         self.limits.check_active()
-        if isinstance(result, Command):
-            if not direct or not _grounded(result, text):
-                return None
-            return self._dispatch(result)
-        return result
+        return self._finish(result, text)
+
+    def _finish(self, result: str | Command, text: str) -> str | None:
+        if not isinstance(result, Command):
+            return result
+        if not direct_request(text) or not _grounded(result, text):
+            return spoken.UNCLEAR_REQUEST
+        return self._dispatch(result)
+
+    def _converse(self, text: str) -> str | Command:
+        """Return the model's reply or action, or a spoken reason for having none."""
+        limits = self.limits
+        if self.cue:
+            limits = replace(limits, on_wait=_once_after(WAIT_SECONDS, self.cue))
+        try:
+            result = complete_turn(self.model, text, limits, self.chat)
+        except StorageError as exc:
+            self.chat.report(str(exc))
+            self.chat.problem = Problem.REQUEST
+            return spoken.TURN_NOT_SAVED
+        self.limits.check_active()
+        return spoken.spoken_problem(self.chat) if result is None else result
 
     def _dispatch(self, cmd: Command) -> str | None:
         if profile_command(cmd) and not self.limits.voice_profiles:
@@ -190,6 +240,7 @@ class Conversation:
             "resume_session": lambda: self._resume(cmd.target),
             "show_draft": lambda: self._draft(discard=False),
             "discard_draft": lambda: self._draft(discard=True),
+            "retry_draft": self._retry,
             "list_profiles": self._profiles,
             "create_profile": lambda: self._create(cmd.text),
             "switch_profile": lambda: self._switch(cmd.target),
@@ -197,16 +248,21 @@ class Conversation:
         action = actions.get(cmd.name)
         try:
             return action() if action else None
-        except Cancelled:
-            return "Скасовано."
-        except (StorageError, InvalidDisplayName, tools.ClockReadError) as exc:
+        except Cancelled as exc:
+            return str(exc)
+        except InvalidDisplayName as exc:
             self.chat.report(str(exc))
-            return "Помилка виконання команди."
+            return "Таке ім'я не підходить. Скажи інше."
+        except tools.ClockReadError as exc:
+            self.chat.report(str(exc))
+            return "Не вдалося дізнатися час. Спробуй ще раз."
+        except StorageError as exc:
+            self.chat.report(str(exc))
+            changed = exc.args == (MEMORY_UNAVAILABLE,)
+            return spoken.FACT_CHANGED if changed else spoken.STORAGE_FAILED
 
     def _help(self) -> str:
-        if self.limits.voice_profiles:
-            return _HELP + " Можна показати, створити чи перемкнути профіль."
-        return _HELP
+        return spoken.HELP + (_PROFILE_HELP if self.limits.voice_profiles else "")
 
     def _sleep(self) -> None:
         self.sleeping = True
@@ -217,32 +273,55 @@ class Conversation:
         self.reset()
 
     def _summarize(self) -> None:
-        self._confirm("Підсумувати розмову та вийти? Це може бути платний запит.")
+        self._confirm(
+            "Підсумувати розмову та вийти? Це може бути платний запит.",
+            spoken.SUMMARIZE,
+        )
         final_summary(self.model, self.limits, self.chat)
         self._exit()
 
-    def _answer(self, question: str) -> str:
-        owner = self.owner
-        answer = self.ask(question)
-        self.limits.check_active()
-        if owner != self.owner or answer.rstrip().endswith("?"):
-            raise Cancelled
-        return normalize(answer)
+    def approves(self, answer: str) -> bool:
+        return spoken.approves(answer, self.verbs)
 
-    def _confirm(self, question: str) -> None:
+    def _answer(self, question: str, verbs: str = "") -> str:
+        """Ask and return the raw answer. verbs also approve the current proposal."""
+        owner, self.verbs = self.owner, verbs
+        answer = self.ask(question).strip()
+        self.limits.check_active()
+        if owner != self.owner or answer.endswith("?"):
+            raise Cancelled(spoken.unchanged("?"))
+        return answer
+
+    def _confirm(self, question: str, verbs: str) -> None:
         # The proposal lives only on this stack, never in replay or SQLite.
-        if self._answer(question) not in APPROVALS:
-            raise Cancelled
+        answer = self._answer(question, verbs)
+        if not self.approves(answer):
+            raise Cancelled(spoken.unchanged(answer))
+
+    def _attempt(self, action: Callable[[], object], failed: str) -> None:
+        """Run a change. After a storage failure only the person can repeat it."""
+        for remaining in reversed(range(MAX_ATTEMPTS)):
+            try:
+                action()
+                return
+            except StorageError as exc:
+                if exc.args == (MEMORY_UNAVAILABLE,):
+                    raise
+                self.chat.report(str(exc))
+            if remaining:
+                self._confirm(f"{failed} Спробувати ще раз?", spoken.RETRY)
+        raise Cancelled(f"{failed} Спробуй пізніше.")
 
     def _show(self, kind: str, items: list[Choice]) -> str:
         self.choices = items[:PAGE_SIZE]
         self.choice_context = (kind, *self.owner)
         self.expires = time.monotonic() + CHOICE_SECONDS
-        return _listing(self.choices) or "Нічого не знайдено."
+        more = len(items) - len(self.choices)
+        hint = f". І ще {more}. Щоб почути інші, назви тему" if more else ""
+        return _listing(self.choices) + hint
 
     def _pick(self, kind: str, target: str, items: list[Choice]) -> Choice:
-        target = normalize(target)
-        number = _number(target)
+        number = _number(normalize(target))
         if number:
             if (
                 self.choice_context != (kind, *self.owner)
@@ -250,51 +329,110 @@ class Conversation:
                 or number > len(self.choices)
                 or self.choices[number - 1] not in items
             ):
-                raise Cancelled
+                raise Cancelled(spoken.STALE_LIST)
             return self.choices[number - 1]
         if target:
-            items = [item for item in items if target in normalize(item.label)]
+            items = _matches(target, items)
         if not items:
-            raise Cancelled
+            raise Cancelled(spoken.MISSING[kind])
         if len(items) == 1 and target:
             return items[0]
-        listing = self._show(kind, items)
-        number = _number(self._answer(f"{listing}. Назви номер."))
-        if not number or number > len(self.choices):
-            raise Cancelled
-        return self.choices[number - 1]
+        return self._choose(kind, items)
 
-    def _records(self, query: str = "") -> list[Choice]:
-        store, uid = self.chat.store, self.chat.user_id
-        records = (
-            search_memories(store, uid, query) if query else list_memories(store, uid)
-        )
-        return [Choice(row.memory_id, row.text) for row in records]
+    def _choose(self, kind: str, items: list[Choice]) -> Choice:
+        listing = self._show(kind, items)
+        answer = self._answer(f"Є кілька варіантів. {listing}. Назви номер.")
+        number = _number(normalize(answer))
+        if number and number <= len(self.choices):
+            return self.choices[number - 1]
+        # A name can narrow the choice too, but never one the person excluded.
+        named = [] if _NEGATION.search(normalize(answer)) else _matches(answer, items)
+        if len(named) != 1:
+            raise Cancelled(
+                spoken.unchanged(answer)
+                if not answer or spoken.refuses(answer)
+                else "Не зрозумів, який варіант обрати, тому нічого не змінив."
+            )
+        return named[0]
+
+    def _records(self) -> list[Choice]:
+        """Return the current user's facts. Exact duplicates are one choice."""
+        unique: dict[str, Choice] = {}
+        for row in list_memories(self.chat.store, self.chat.user_id):
+            unique.setdefault(normalize(row.text), Choice(row.memory_id, row.text))
+        return list(unique.values())
 
     def _facts(self, query: str) -> str:
-        return self._show("memory", self._records(query))
+        records = self._records()
+        found = _matches(query, records) if query else records
+        if not found:
+            return spoken.NO_MATCHING_FACTS if query else spoken.NO_FACTS
+        return self._show("memory", found)
 
     def _save(self, text: str) -> str:
-        if not text:
-            return "Що саме зберегти?"
-        self._confirm(f"Зберегти факт «{text}»?")
-        save_memory(self.chat.store, self.chat.user_id, self.chat.display_name, text)
+        for _ in range(MAX_CORRECTIONS):
+            if spoken.vague(text):
+                return spoken.WHICH_FACT
+            if any(
+                normalize(item.label) == normalize(text) for item in self._records()
+            ):
+                return f"Я вже це пам'ятаю: «{text}»."
+            answer = self._answer(f"Зберегти факт «{text}»?", spoken.SAVE)
+            if self.approves(answer):
+                break
+            text = self._correction(text, answer)
+        else:
+            raise Cancelled("Не вдалося узгодити факт, тому нічого не зберіг.")
+        chat = self.chat
+        self._attempt(
+            lambda: save_memory(chat.store, chat.user_id, chat.display_name, text),
+            "Не вдалося зберегти.",
+        )
         self.reset()
-        return "Збережено."
+        return f"Зберіг: «{text}»."
+
+    def _correction(self, text: str, answer: str) -> str:
+        fixed = spoken.corrected(text, answer)
+        if fixed == "":
+            fixed = answer = self._answer(spoken.WHOLE_FACT).strip(" .!,…")
+            if spoken.approves(answer) or spoken.refuses(answer):
+                fixed = None
+        if not fixed:
+            raise Cancelled(spoken.unchanged(answer))
+        return fixed
 
     def _change(self, cmd: Command, *, delete: bool) -> str:
-        record = self._pick("memory", cmd.target, self._records())
+        records, target = self._records(), cmd.target
+        # Whisper often joins the preposition: «забудь прочай».
+        joined = re.fullmatch(r"про(\w{3,})", normalize(target))
+        if joined and not _matches(target, records):
+            target = joined[1]
+        record = self._pick("memory", target, records)
         store, uid = self.chat.store, self.chat.user_id
         if delete:
-            self._confirm(f"Видалити факт «{record.label}»?")
-            delete_memory(store, uid, record.key, expected=record.label)
+            self._confirm(f"Видалити факт «{record.label}»?", spoken.DELETE)
+            self._attempt(lambda: self._erase(record), "Не вдалося видалити.")
         else:
             if not cmd.text:
                 return "Який новий текст факту?"
-            self._confirm(f"Замінити «{record.label}» на «{cmd.text}»?")
-            update_memory(store, uid, record.key, cmd.text, expected=record.label)
+            self._confirm(f"Замінити «{record.label}» на «{cmd.text}»?", spoken.UPDATE)
+            self._attempt(
+                lambda: update_memory(
+                    store, uid, record.key, cmd.text, expected=record.label
+                ),
+                "Не вдалося змінити.",
+            )
         self.reset()
-        return "Видалено." if delete else "Оновлено."
+        return "Готово, цей факт видалено." if delete else f"Оновив: «{cmd.text}»."
+
+    def _erase(self, record: Choice) -> None:
+        """Delete the fact and its exact duplicates. The chosen row goes last."""
+        store, uid = self.chat.store, self.chat.user_id
+        for row in list_memories(store, uid):
+            same = normalize(row.text) == normalize(record.label)
+            if same and row.memory_id != record.key:
+                delete_memory(store, uid, row.memory_id, expected=row.text)
+        delete_memory(store, uid, record.key, expected=record.label)
 
     def _conversations(self) -> list[Choice]:
         return [
@@ -306,7 +444,7 @@ class Conversation:
         return self._show("session", self._conversations())
 
     def _new(self) -> str:
-        self._confirm("Почати нову розмову?")
+        self._confirm("Почати нову розмову?", spoken.START)
         chat = self.chat
         chat.session_id = create_session(chat.store, chat.user_id, chat.display_name)
         chat.history = []
@@ -325,7 +463,7 @@ class Conversation:
             item = self._pick("session", target, items)
         if chat.session_id == item.key:
             return "Ця розмова вже активна."
-        self._confirm(f"Відкрити розмову від {item.label}?")
+        self._confirm(f"Відкрити розмову від {item.label}?", spoken.OPEN)
         chat.history = resume_session(
             chat.store, chat.user_id, item.key, self.limits.max_history_turns
         )
@@ -337,14 +475,37 @@ class Conversation:
         store = self.chat.store
         draft = store.load_draft(*self.owner)
         if not draft:
-            return "Чернетки немає."
+            return spoken.NO_DRAFT
         if not discard:
-            return draft
-        self._confirm(f"Видалити чернетку «{draft}»?")
-        if not store.delete_draft(*self.owner, expected=draft):
-            raise Cancelled
+            return (
+                f"Чернетка: «{draft}». Скажи «спробуй ще раз», щоб надіслати її, "
+                "або «видали чернетку»."
+            )
+        self._confirm(f"Видалити чернетку «{draft}»?", spoken.DELETE)
+        removed = []
+        self._attempt(
+            lambda: removed.append(store.delete_draft(*self.owner, expected=draft)),
+            "Не вдалося видалити чернетку.",
+        )
+        if not removed[-1]:
+            raise Cancelled("Чернетка вже змінилася, тому я її не видаляв.")
         self.reset()
         return "Чернетку видалено."
+
+    def _retry(self) -> str | None:
+        """Send the draft as if it were said again. Keep it until that succeeds."""
+        draft = self.chat.store.load_draft(*self.owner)
+        if not draft:
+            return f"{spoken.NO_DRAFT} Повтори, будь ласка, свій запит."
+        result = self._converse(draft)
+        self.limits.check_active()
+        if self.chat.problem is None:
+            try:
+                self.chat.store.delete_draft(*self.owner, expected=draft)
+            except StorageError as exc:
+                # The reply is already paid for and saved. Speak it anyway.
+                self.chat.report(str(exc))
+        return self._finish(result, draft)
 
     def _people(self) -> list[Choice]:
         return [
@@ -358,14 +519,14 @@ class Conversation:
     def _create(self, name: str) -> str:
         if not name:
             return "Яке ім'я використати?"
-        self._confirm(f"Створити профіль «{name}»?")
+        self._confirm(f"Створити профіль «{name}»?", spoken.CREATE)
         create_profile(self.chat.store, name)
         self.reset()
         return "Профіль створено."
 
     def _switch(self, target: str) -> str:
         profile = self._pick("profile", target, self._people())
-        self._confirm(f"Перейти до профілю «{profile.label}»?")
+        self._confirm(f"Перейти до профілю «{profile.label}»?", spoken.SWITCH)
         switch_profile(self.chat, profile.key, self.limits.max_history_turns)
         self.reset()
         return "Профіль змінено."
