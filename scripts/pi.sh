@@ -6,7 +6,7 @@ root=$(pwd -P)
 python=.venv/bin/python
 service=robot-agent.service
 whisper=.venv/whisper.cpp
-export PATH="$root/$whisper/build/bin:$root/.venv/bin:$HOME/.local/bin:$PATH"
+export PATH="$root/$whisper/build/bin:$root/.venv/bin:$HOME/.local/src/whisper.cpp/build/bin:$HOME/.local/bin:$PATH"
 export AGENT_HANDS_FREE=1
 export OPENBLAS_NUM_THREADS=1
 

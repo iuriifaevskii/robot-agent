@@ -8,6 +8,7 @@ or a USB microphone and headphones on a USB audio output.
 [Audio connections](pi-audio-connections.md)
 
 ```bash
+sudo apt-get update
 sudo apt-get install -y git
 git clone https://github.com/iuriifaevskii/robot-agent.git
 cd robot-agent

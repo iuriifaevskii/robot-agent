@@ -81,6 +81,10 @@ class PiLauncherTests(unittest.TestCase):
         self.assertIn("loginctl enable-linger", calls)
         self.assertIn("enable robot-agent.service", calls)
         self.assertIn("restart robot-agent.service", calls)
+        result = self.launch("check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("wpctl status", calls)
         self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertNotIn("-m robot_agent", calls)
 
