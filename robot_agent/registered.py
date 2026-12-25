@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from robot_agent import camera, faces, onboarding, speaker_enrollment
 from robot_agent.camera import PreviewError
 from robot_agent.commands import CONFIRM_SECONDS, Conversation
+from robot_agent.eyes import Eye
 from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
@@ -255,6 +256,7 @@ class RegisteredVoice:
             if cmd and cmd.name == "stop_speech":
                 self.voice.take_sample()
                 continue
+            self.voice.eyes(Eye.PROCESSING)
             if self.encounter(request, aliases, idle):
                 return
 
@@ -288,6 +290,8 @@ class RegisteredVoice:
             self.store.check_access = None
             self.voice.capture.permitted = self.voice.capture.poll_access = None
             self.voice.discard()
+        if notice != STANDBY:
+            self.voice.eyes(Eye.ERROR)
         with suppress(Interrupted):
             self.voice.speak(notice)
         return False
@@ -352,6 +356,7 @@ class RegisteredVoice:
         finally:
             self.voice.discard()
             loop.after_enrollment = True
+        self.voice.eyes(Eye.HAPPY)
         return "Голос збережено. Тепер я перевірятиму його під час розмови."
 
     def _record_voice(
@@ -417,6 +422,7 @@ class RegisteredVoice:
             )
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
+        self.voice.eyes(Eye.HAPPY)
         try:
             offer = owner is None and dialog.offer_voice_enrollment
             self._active(access, loop, welcome, idle, offer=offer)

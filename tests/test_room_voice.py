@@ -11,6 +11,7 @@ from robot_agent import detection, duplex, mouth, voice
 from robot_agent.commands import Conversation
 from robot_agent.detection import FRAME, Detection
 from robot_agent.duplex import ECHO_MESSAGE, Capture, DuplexVoice
+from robot_agent.eyes import Eye
 from robot_agent.interrupt import Interrupted
 from robot_agent.voice import SAMPLE_RATE
 from robot_agent.voice_loop import (
@@ -198,6 +199,8 @@ def test_person_talking_over_a_reply_cancels_it_and_is_heard_once(monkeypatch):
     room = build(monkeypatch, sim)
     room.engine.transcribe_pcm.return_value = "Котра година?"
     _, clip = reply(sim, 8)
+    expressions = []
+    room.eyes = expressions.append
     sim.talk(2.0, 1.2)
     with pytest.raises(Interrupted):
         room.play(clip, sim)
@@ -205,12 +208,16 @@ def test_person_talking_over_a_reply_cancels_it_and_is_heard_once(monkeypatch):
     last = np.flatnonzero(sim.air)[-1] / SAMPLE_RATE
     assert last < 2.0 + 0.25
     assert sim.packets[-1] == mouth.STOP
+    assert expressions == [Eye.SPEAKING, Eye.LISTENING]
     room.engine.transcribe_pcm.assert_not_called()
     assert room.listen(3) == "Котра година?"
     heard = np.frombuffer(room.engine.transcribe_pcm.call_args.args[0], "<i2")
     spoken = sim.near[2 * SAMPLE_RATE : 2 * SAMPLE_RATE + FRAME].astype("<i2")
     assert spoken.tobytes() in heard.tobytes()
+    assert expressions[-1] is Eye.PROCESSING
     assert room.listen(3) == ""
+    assert expressions[-1] is Eye.LISTENING
+    assert expressions.count(Eye.SPEAKING) == 1
 
 
 def test_short_stop_cancels_but_noise_resumes_on_the_same_sample(monkeypatch):
@@ -219,6 +226,8 @@ def test_short_stop_cancels_but_noise_resumes_on_the_same_sample(monkeypatch):
         room = build(monkeypatch, sim)
         room.engine.transcribe_pcm.return_value = text
         pcm, clip = reply(sim)
+        expressions = []
+        room.eyes = expressions.append
         sim.talk(2.0, 0.3)
         if stops:
             with pytest.raises(Interrupted):
@@ -229,6 +238,7 @@ def test_short_stop_cancels_but_noise_resumes_on_the_same_sample(monkeypatch):
             assert_played_once(sim, pcm)
             assert room.listen(3) == ""
         assert sim.pauses == 1
+        assert expressions.count(Eye.SPEAKING) == (1 if stops else 2)
         room.report.assert_not_called()
 
 

@@ -21,6 +21,7 @@ from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
 from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import Capture, DuplexVoice
+from robot_agent.eyes import Eye
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
@@ -111,8 +112,11 @@ def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explic
     monkeypatch.setenv("AGENT_MODE", mode)
     owner = devices.known()
     devices.store.save_memory(owner, "Юра", "private")
+    expressions = []
+    devices.voice.eyes = expressions.append
     devices.run("Привіт", "Робот, покажи мої факти", "", registered=explicit, pi=pi)
     assert devices.spoken == ["1. private", STANDBY]
+    assert Eye.HAPPY in expressions
     devices.camera.assert_called_once()
     devices.provider.assert_not_called()
 

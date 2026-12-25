@@ -272,12 +272,12 @@ connection without uncontrolled or repeated motion.
 
 ## 7. Physical eyes and visual feedback
 
-After the [wiring checks](docs/esp32-eyes.md), use #112 for eye firmware
-and host integration. Verify state transitions on Mac before testing both
-displays over USB on Mac and then Pi 5. Use application events for idle,
-listening, processing, speaking, error and sleep. Blink locally. The display
-must recover from interruptions and stay independent of the LED mouth.
-No emotion inference or extra model calls.
+[Eye firmware and wiring](docs/esp32-eyes.md) (#112) support two round
+displays on a dedicated ESP32. Test the two USB boards on Mac first, then
+the two GPIO UARTs on Pi 5. Verify the eye states and LED mouth together
+during wake, a slow reply, replay, interruption, standby and device loss.
+Check power and frame timing on the physical displays. Keep the microphone
+and echo checks in #103 and #104 open until measured on both systems.
 
 ## 8. Integrated hands-free controls
 

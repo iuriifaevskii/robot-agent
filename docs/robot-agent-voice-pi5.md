@@ -28,8 +28,8 @@ models live in this checkout. Keep it available at boot.
 Both foreground and boot launches use `AGENT_MODE` from Python's dotenv
 loader. Leave it unset or use `voice` for the default development profile.
 `AGENT_MODE=robot` selects [registered voice](registered-voice.md) and
-requires a working local face setup. The installer covers audio and the
-mouth. Camera Module 3 and Hailo-8L integration still need Pi validation.
+requires a working local face setup. The installer covers audio and both
+serial controllers. Camera Module 3 and Hailo-8L integration still need Pi validation.
 Check registered startup with `./scripts/pi.sh run` before enabling it at
 boot. A missing face setup stops startup. The service rejects `text` mode
 because it runs without a terminal.
@@ -40,6 +40,12 @@ once, connect the Uno to the Pi with a USB data cable and run
 `AGENT_MOUTH_PORT`. Leave it empty for audio only. A late board can join on
 the next reply. Opening USB can reset the Uno, so allow two seconds.
 For GPIO UART, follow the [separate wiring and port instructions](led-mouth.md).
+
+With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-esp32-boards-to-pi-5).
+Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
+enabling both overlays. Setup already installs the serial dependencies.
+`./scripts/pi.sh check` reports access to both UARTs without opening them.
+The boot service uses the same settings as the foreground run.
 
 Setup installs the Python 3.12 venv, speech tools, default Ukrainian voice,
 multilingual Whisper base, Silero, PipeWire ALSA support and serial packages.

@@ -329,7 +329,7 @@ def test_mouth_is_only_used_for_playback_of_local_chat_and_replay(monkeypatch):
         path.write_text(text, encoding="utf-8")
 
     @contextmanager
-    def mouth_session(port, _report):
+    def mouth_session(port, _report, _eyes):
         assert port == "/dev/ttyAMA0"
         events.append("open")
         yield lambda path: events.append("play " + path.read_text(encoding="utf-8"))

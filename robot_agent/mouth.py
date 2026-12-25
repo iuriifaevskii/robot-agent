@@ -13,6 +13,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 from tempfile import TemporaryDirectory
 
+from robot_agent.eyes import Eye, ShowEyes, ignore_eyes
 from robot_agent.interrupt import Interrupted
 from robot_agent.voice import VoiceError, play_wav
 
@@ -158,6 +159,28 @@ def _wait_for_output(delay, cancelled):
         raise Interrupted
 
 
+def playback_feedback(send, eyes: ShowEyes):
+    """Run on the playback clock, never in the PortAudio callback."""
+    speaking = False
+
+    def publish(packet: bytes):
+        nonlocal speaking
+        if packet == STOP:
+            speaking = False
+            eyes(Eye.LISTENING)
+        elif not speaking:
+            speaking = True
+            eyes(Eye.SPEAKING)
+        send(packet)
+
+    return publish
+
+
+def _ordinary_playback(path: Path, eyes: ShowEyes) -> None:
+    eyes(Eye.SPEAKING)
+    play_wav(path)
+
+
 class _MouthPlayer:
     def __init__(self, open_port, timeout_error, audio, report):
         self.open_port = open_port
@@ -201,9 +224,9 @@ class _MouthPlayer:
                 self.report(f"LED mouth port closed with an error: {exc}")
             self.port = None
 
-    def play(self, path: Path) -> None:
+    def play(self, path: Path, eyes: ShowEyes = ignore_eyes) -> None:
         if not self.connected and not self.connect():
-            play_wav(path)
+            _ordinary_playback(path, eyes)
             return
         cues = SimpleQueue()
         try:
@@ -225,13 +248,14 @@ class _MouthPlayer:
         ):
             # Audio has not started. SoX can still play this reply once.
             self.report("LED mouth playback unavailable for this reply. Using SoX.")
-            play_wav(path)
+            _ordinary_playback(path, eyes)
             return
         with closing(stream):
             try:
                 stream.start()
                 duration = clip.frames / clip.rate
-                _send_on_playback_clock(stream, cues, self.send, lambda: duration)
+                send = playback_feedback(self.send, eyes)
+                _send_on_playback_clock(stream, cues, send, lambda: duration)
                 stream.stop()
             except self.audio.PortAudioError as exc:
                 raise VoiceError(f"Audio playback failed: {exc}") from exc
@@ -244,11 +268,14 @@ class _MouthPlayer:
 
 @contextmanager
 def mouth_playback(
-    device: str, report: Callable[[str], None]
+    device: str, report: Callable[[str], None], eyes: ShowEyes = ignore_eyes
 ) -> Iterator[Callable[[Path], None]]:
     """Own one optional port for the voice session, including explicit replays."""
     with mouth_player(device, report) as player:
-        yield player.play if player and player.connected else play_wav
+        if player:
+            yield lambda path: player.play(path, eyes)
+        else:
+            yield lambda path: _ordinary_playback(path, eyes)
 
 
 @contextmanager
@@ -261,7 +288,7 @@ def mouth_player(
     try:
         import serial
         import sounddevice
-    except ImportError as exc:
+    except (ImportError, OSError) as exc:
         report(f"LED mouth unavailable ({exc}). Continuing with ordinary voice.")
         yield None
         return

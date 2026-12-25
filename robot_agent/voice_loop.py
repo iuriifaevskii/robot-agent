@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 
 from robot_agent.commands import CONFIRM_SECONDS, Conversation, prompt_reply
+from robot_agent.eyes import Eye, ignore_eyes
 from robot_agent.interrupt import Interrupted
 from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.spoken import (
@@ -96,6 +97,7 @@ def _replacement(answer: str, aliases: str) -> bool:
 class VoiceLoop:
     def __init__(self, voice, conversation: Conversation, show: Callable[[str], None]):
         self.voice = voice
+        self.eyes = getattr(voice, "eyes", ignore_eyes)
         self.aliases = DEFAULT_WAKE
         self.pending = None
         self.reading_prompt = False
@@ -170,6 +172,7 @@ class VoiceLoop:
         if self.after_enrollment and setup_reply(text):
             return
         self.after_enrollment = False
+        self.eyes(Eye.PROCESSING)
         self.show(f"You: {text}")
         if self.verify:
             self.verify()
@@ -184,6 +187,7 @@ class VoiceLoop:
 
     def manual(self, read: Callable[[], str | None]) -> None:
         while not self.dialog.done:
+            self.eyes(Eye.IDLE)
             self.show("Enter to speak, /replay to hear the last reply, /exit to quit.")
             line = read()
             if line is None or line.strip() == "/exit":
@@ -191,6 +195,7 @@ class VoiceLoop:
             try:
                 self._manual_input(line.strip())
             except VoiceError as exc:
+                self.eyes(Eye.ERROR)
                 self.report(f"{exc} Type /replay to hear the last reply.")
             except KeyboardInterrupt:
                 self.report("Recording or playback cancelled.")
@@ -224,6 +229,7 @@ class VoiceLoop:
         self.dialog.sleeping = False
         if request == "":
             self._speak(LISTENING)
+            self.eyes(Eye.HAPPY)
             return
         utterance = request or text
         if interrupted and prompt_reply(utterance):
@@ -250,6 +256,7 @@ class VoiceLoop:
             return text
         # In standby the speech was probably not meant for the robot.
         if not sleeping:
+            self.eyes(Eye.ERROR)
             self._notice(problem)
         return None
 
@@ -284,6 +291,7 @@ class VoiceLoop:
         try:
             self._handle_speech(text)
         except Interrupted:
+            self.eyes(Eye.LISTENING)
             self.dialog.object_followup = None
             self.show("Interrupted. Listening.")
         except VoiceError as exc:

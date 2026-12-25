@@ -217,7 +217,7 @@ class MouthTests(unittest.TestCase):
             with mouth.mouth_playback("/dev/ttyAMA0", self.report) as play:
                 play(self.path)
             self.assertEqual(ordinary.call_count, 3)
-            self.assertEqual(self.report.call_count, 2)
+            self.assertEqual(self.report.call_count, 3)
             self.assertFalse(self.audio.streams)
 
     def test_output_open_failure_falls_back_before_any_audio_is_played(self):
@@ -309,3 +309,31 @@ class MouthTests(unittest.TestCase):
                 self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"S\n"])
                 self.assertTrue(self.audio.streams[-1].closed)
                 ordinary.assert_not_called()
+
+    def test_manual_voice_recovers_after_mouth_is_absent_at_startup(self):
+        offline = OSError("offline")
+        self.serial.Serial.side_effect = [offline, offline, self.port]
+        with (
+            patch.object(mouth, "play_wav") as ordinary,
+            mouth.mouth_playback("/dev/ttyAMA0", self.report) as play,
+        ):
+            play(self.path)
+            play(self.path)
+        ordinary.assert_called_once_with(self.path)
+        self.assertEqual(self.serial.Serial.call_count, 3)
+        self.assertEqual(
+            [packet for _, packet in self.packets],
+            [b"\nS\n", b"0\n", b"115\n", b"255\n", mouth.STOP],
+        )
+
+    def test_speaker_open_failure_leaves_gate_idle(self):
+        from robot_agent.duplex import Gate
+
+        gate = Gate()
+        capture = SimpleNamespace(gate=gate, cancelled=lambda: False)
+        duplex = DuplexVoice(None, capture, None)
+        self.audio.RawOutputStream = Mock(side_effect=self.audio.PortAudioError())
+        with self.assertRaises(self.audio.PortAudioError):
+            duplex.play(mouth._read_clip(self.path), self.audio)
+        self.assertFalse(gate.playing)
+        self.assertFalse(gate.paused)

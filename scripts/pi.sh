@@ -90,7 +90,7 @@ setup() {
 
     local account unit_dir state
     account=$(id -un)
-    # Access to sound devices before an interactive seat and USB serial for the Uno.
+    # Access to sound devices before an interactive seat and serial ports for the eyes and mouth.
     sudo usermod -aG audio,dialout "$account"
     sudo loginctl enable-linger "$account"
     unit_dir="$HOME/.config/systemd/user"
@@ -120,7 +120,14 @@ case "${1:-}" in
     check)
         systemctl --user show "$service" -p UnitFileState -p ActiveState -p SubState -p NRestarts
         wpctl status
-        ls /dev/serial/by-id/ 2>/dev/null || echo "No USB serial ID found (mouth optional)."
+        ls /dev/serial/by-id/ 2>/dev/null || echo "No USB serial ID found."
+        for port in /dev/ttyAMA0 /dev/ttyAMA2; do
+            if [[ -r $port && -w $port ]]; then
+                echo "$port available to this account."
+            else
+                echo "$port absent or inaccessible (optional). See docs/esp32-eyes.md."
+            fi
+        done
         check_models
         check_audio
         systemctl --user is-active "$service"

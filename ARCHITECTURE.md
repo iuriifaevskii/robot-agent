@@ -461,20 +461,29 @@ Movement must not depend on a successful cloud response.
 Display and motion controllers react to application states without extra model calls.
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
 
-### Two GC9A01 eyes (planned)
+### Two GC9A01 eyes
 
-The [eye wiring guide](docs/esp32-eyes.md) covers hardware preparation (#157).
-One dedicated ESP32-WROOM-32 connects over USB to the Mac during development
-or to the Pi 5 on the robot. It shares one SPI bus between the two 240×240
-displays, with independent chip selects and a common reset. USB powers the
-controller. A separate 3.3 V regulator supplies both compatible displays in
-parallel. The two circuits share ground.
+One dedicated ESP32-WROOM-32 drives both 240×240 displays over a shared SPI
+bus with separate chip selects and a shared reset. It draws each pair from
+one animation clock using a scanline buffer. No frame data, transcripts or
+identity information leave the host for the eyes.
 
-In [#112](https://github.com/iuriifaevskii/robot-agent/issues/112), the host
-will send only allowed application states. The ESP32 will render both eyes
-and blink locally. Losing the eye link must leave voice and the separate
-[LED mouth](docs/led-mouth.md) working. There is no eye firmware or host
-integration yet.
+The [two-controller guide](docs/esp32-eyes.md) covers Mac USB and Pi 5
+GPIO UART. The mouth keeps its own controller, firmware and volume protocol.
+On the Pi the mouth uses UART0 and the eyes use UART2. Both ports are
+optional. The host never opens a display port for text chat.
+
+Voice and registered mode share the same eye feedback. Capture, recognition,
+waiting for a reply and audio playback drive the state directly. The two
+controllers share the playback clock for PortAudio output. A possible
+interruption stops the mouth and turns the eyes towards the listener.
+A real interruption cancels playback. After a false alarm, the next output
+cue restores speaking. SoX signals playback at the player boundary.
+
+`eyes.py` keeps only the current state and a brief local reaction. Its
+independent serial worker refreshes the pose every 500 ms and retries an
+unavailable port. A lost host link returns the eyes to idle after two seconds.
+The agent does not infer emotion from reply text. Hardware validation is pending.
 
 ### Voice tool policy
 

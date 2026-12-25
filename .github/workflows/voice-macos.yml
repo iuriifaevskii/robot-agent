@@ -19,6 +19,7 @@ on:
       - tests/test_registered.py
       - requirements-camera.txt
       - robot_agent/mouth.py
+      - robot_agent/eyes.py
       - robot_agent/__main__.py
       - robot_agent/cli.py
       - robot_agent/chat.py
@@ -64,7 +65,7 @@ jobs:
         run: |
           python -m pip install -r requirements.txt -r requirements-duplex.txt -r requirements-mouth.txt -r requirements-camera.txt -r requirements-dev.txt
           python -m pip check
-          python -m pytest tests/test_registered.py tests/test_duplex.py tests/test_face_watch.py tests/test_onboarding.py tests/test_greeting.py
+          python -m pytest tests/test_eyes.py tests/test_mouth.py tests/test_registered.py tests/test_duplex.py tests/test_face_watch.py tests/test_onboarding.py tests/test_greeting.py
       - name: Download the local speech models
         run: |
           mkdir -p .voice-models
@@ -83,7 +84,7 @@ jobs:
         env:
           AGENT_DB_PATH: ${{ runner.temp }}/voice-smoke.sqlite3
         run: printf '/exit\n' | python -m robot_agent --voice
-      - name: Open a real serial port on a macOS pseudo-terminal
+      - name: Check separate mouth and eye ports on macOS pseudo-terminals
         env:
           AGENT_DB_PATH: ${{ runner.temp }}/voice-mouth-smoke.sqlite3
         run: |
@@ -95,15 +96,24 @@ jobs:
           import sys
 
           master, slave = pty.openpty()
+          eye_reader, eye_port = pty.openpty()
           try:
-              env = dict(os.environ, AGENT_MOUTH_PORT=os.ttyname(slave))
+              env = dict(
+                  os.environ,
+                  AGENT_MOUTH_PORT=os.ttyname(slave),
+                  AGENT_EYES_PORT=os.ttyname(eye_port),
+              )
               subprocess.run(
                   [sys.executable, "-m", "robot_agent", "--voice"],
                   input=b"/exit\n", env=env, check=True, timeout=30,
               )
-              assert select.select([master], [], [], 2)[0], "No Uno startup packet"
-              assert os.read(master, 64) == b"\nS\n", "Unexpected Uno startup packet"
+              assert select.select([master], [], [], 2)[0], "No mouth startup packet"
+              assert os.read(master, 64) == b"\nS\n", "Unexpected mouth command"
+              assert select.select([eye_reader], [], [], 2)[0], "No eye packet"
+              assert set(os.read(eye_reader, 256).splitlines()) == {b"I"}
           finally:
+              os.close(eye_port)
+              os.close(eye_reader)
               os.close(slave)
               os.close(master)
           PYTHON
