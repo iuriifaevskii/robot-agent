@@ -100,6 +100,7 @@ class ModelLimits:
     voice_profiles: bool = False
     object_question: bool = False
     offer_objects: bool = False
+    offer_voice_enrollment: bool = False
     recent_object: str | None = None
     runner: asyncio.Runner | None = None
     cancelled: Callable[[], bool] | None = None
@@ -168,6 +169,7 @@ def run_model(
                 limits.voice_profiles,
                 objects=limits.offer_objects,
                 visual_only=limits.object_question,
+                enrollment=limits.offer_voice_enrollment,
             )
             if limits.style.voice
             else str

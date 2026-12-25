@@ -59,7 +59,11 @@ def _edit(text: str, target: str = "") -> Command:
 
 
 def voice_outputs(
-    profiles: bool, *, objects: bool = False, visual_only: bool = False
+    profiles: bool,
+    *,
+    objects: bool = False,
+    visual_only: bool = False,
+    enrollment: bool = False,
 ) -> list:
     visual = []
     if objects or visual_only:
@@ -91,6 +95,14 @@ def voice_outputs(
             description="Replace a fact by list number or search term with text.",
         ),
     ]
+    if enrollment:
+        outputs.append(
+            _simple(
+                "request_voice_enrollment",
+                "Offer local voice setup only when the person asks to be "
+                "recognized by their voice. The application asks for consent.",
+            )
+        )
     if profiles:
         outputs.extend(
             [
@@ -231,6 +243,34 @@ def direct_request(text: str) -> bool:
     )
 
 
+def enrollment_request(text: str) -> bool:
+    """Ground a proposed setup in a request about the speaker's own voice."""
+    phrase = normalize(text)
+    if not direct_request(text) or re.search(
+        r"""["«“/]|\b(?:не|ні|no|not|don't|never|без|without|казав|казала|"""
+        r"попросив|попросила|цитую|фразу|asked|told|quote|"
+        r"запам'?ятай[, ]+що|remember that|do you remember|i remember|"
+        r"ти запам'?ятав|ти впізнаєш)\b",
+        phrase,
+    ):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:мій голос|свій голос|мого голосу|за (?:моїм )?голосом|"
+            r"по (?:моєму )?голосу|голосовий профіль|голосову (?:перевірку|"
+            r"реєстрацію)|my voice|me by voice|voiceprint|"
+            r"voice (?:recognition|verification|enrollment)|speaker verification)\b",
+            phrase,
+        )
+        and re.search(
+            r"\b(?:запам'?ята\w*|збереж\w*|реєстр\w*|зареєстр\w*|налашту\w*|"
+            r"(?:роз|у|в)пізна\w*|навчи\w*|додай|увімкни|включи|"
+            r"register|remember|learn|recogni[zs]e|enroll?|set up|enable|add)\b",
+            phrase,
+        )
+    )
+
+
 _SHORTCUTS = {
     "show_help": (
         "допомога",
@@ -351,6 +391,18 @@ def shortcut(text: str) -> Command | None:
     phrase = re.sub(r"^(?:будь ласка|please|(?:\u0430 )?скажи)[, ]+", "", phrase)
     phrase = re.sub(r"[, ]+(?:будь ласка|please)$", "", phrase)
     phrase = re.sub(r"\b(\w+)(?:[, ]+\1\b)+", r"\1", phrase)
+    # Check this before the general "remember <fact>" pattern.
+    if re.fullmatch(
+        r"(?:(?:запам'?ятай|зареєструй|збережи|додай|(?:чи )?можеш запам'?ятати|"
+        r"(?:я )?хочу зареєструвати) (?:як звучить )?(?:мій|свій) голос"
+        r"(?: на майбутнє)?|(?:зареєструй|(?:я )?хочу зареєструвати) голос|"
+        r"(?:(?:я )?хочу щоб ти (?:в|у|роз)пізнавав|"
+        r"(?:в|у|роз)пізнавай) мене (?:за (?:моїм )?голосом|по голосу)|"
+        r"(?:can you |could you |i want to )?(?:register|remember|enroll|learn) "
+        r"(?:the sound of )?my voice|i want you to recognize me by my voice)",
+        re.sub(r"[, ]+(?:будь ласка[, ]+|please[, ]+)?", " ", phrase),
+    ):
+        return Command("request_voice_enrollment")
     if name := _PHRASES.get(_plain(phrase)):
         return Command(name)
     source = text.strip().rstrip("?!.,…").replace("\u2019", "'").replace("\u02bc", "'")

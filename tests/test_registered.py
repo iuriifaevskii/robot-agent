@@ -8,7 +8,15 @@ from unittest.mock import Mock
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
-from robot_agent import chat, cli, objects_runtime, onboarding, registered, speaker
+from robot_agent import (
+    chat,
+    cli,
+    objects_runtime,
+    onboarding,
+    registered,
+    speaker,
+    speaker_enrollment,
+)
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
 from robot_agent.detection import FRAME, FRAME_MS, Detection
@@ -18,7 +26,7 @@ from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
 from robot_agent.objects import Observation
 from robot_agent.speaker_store import SpeakerVault
-from robot_agent.spoken import STANDBY
+from robot_agent.spoken import NO_FACTS, STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import UsageCounts
 from tests.test_cli import _configure, _isolate_env
@@ -32,6 +40,7 @@ class Devices:
         self.keys = keys
         self.watch = Mock(owner=None)
         self.watch.valid.return_value = True
+        self.watch.bind_enrolled.side_effect = self.bind
         self.watch.samples.return_value = [_VECTOR] * SAMPLES
         self.watch.resume.return_value = False
         self.camera = Mock(return_value=nullcontext(self.watch))
@@ -39,6 +48,9 @@ class Devices:
         self.spoken = []
         self.voice.speak = self.spoken.append
         self.provider = Mock(side_effect=AssertionError("unexpected model request"))
+
+    def bind(self, owner, _vector):
+        self.watch.owner = owner
 
     def known(self, name="Юра"):
         vault = FaceVault(self.keys, create=True)
@@ -79,6 +91,7 @@ def devices(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "resolve_user", Mock(side_effect=AssertionError))
     monkeypatch.setattr(cli, "LocalVoice", Mock())
     monkeypatch.setattr(registered, "check_face_setup", lambda: None)
+    monkeypatch.setattr(speaker_enrollment, "installed", lambda: False)
     monkeypatch.setattr(registered.ObjectReader, "available", lambda _: True)
     with closing(connect(database)) as store:
         rig = Devices(store, tmp_path / "keys")
@@ -634,4 +647,227 @@ def test_named_item_needs_owner_approval(devices, enrolled, monkeypatch, code):
     look.assert_called_once()
     expected = ["iPhone — я його купив"] if code == "372" else []
     assert [row[1] for row in devices.store.list_memories(owner)] == expected
+    devices.provider.assert_not_called()
+
+
+_REQUEST = "Робот, запам'ятай мій голос"
+_CONSENT = ("Так", b"consent")
+_SAMPLES = [(text, b"owner") for text in speaker_enrollment.PHRASES]
+_CODE = ("Підтверджую код три сім два", b"owner")
+
+
+@pytest.fixture
+def setup_voice(monkeypatch):
+    def sample(pcm):
+        if pcm == b"owner":
+            return (1.0, 0.0)
+        if pcm == b"other":
+            return (0.0, 1.0)
+        raise speaker.UnclearSpeech("private")
+
+    factory = Mock()
+    factory.return_value.sample.side_effect = sample
+    monkeypatch.setattr(speaker_enrollment, "installed", lambda: True)
+    monkeypatch.setattr(speaker, "SpeakerModel", factory)
+    monkeypatch.setattr(registered, "randbelow", lambda _: 372)
+    return factory
+
+
+def test_new_face_gets_one_optional_offer_and_can_decline(devices, setup_voice):
+    devices.run(
+        "Робот",
+        "Так",
+        "Юра",
+        "Так",
+        ("Ні", b"decline"),
+        "Покажи мої факти",
+        "",
+        "Робот, покажи мої факти",
+        "",
+    )
+    ((owner, _, _),) = devices.store.face_references()
+    assert devices.store.speaker_reference(owner) is None
+    assert sum("шаблон голосу" in text for text in devices.spoken) == 1
+    assert devices.spoken.count(NO_FACTS) == 2
+    setup_voice.assert_not_called()
+    devices.provider.assert_not_called()
+
+
+def test_new_face_can_enroll_voice_and_reject_next_speaker(devices, setup_voice):
+    devices.run(
+        "Робот",
+        "Так",
+        "Юра",
+        "Так",
+        _CONSENT,
+        *_SAMPLES,
+        _CODE,
+        ("Покажи мої факти", b"other"),
+    )
+    ((owner, _, _),) = devices.store.face_references()
+    assert devices.store.speaker_reference(owner)
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    assert setup_voice.return_value.sample.call_count == 5
+    devices.provider.assert_not_called()
+
+
+def test_spoken_setup_continues_same_session_and_guards_wakes(
+    devices, setup_voice, capsys
+):
+    owner = devices.known()
+    devices.run(
+        "Робот",
+        "Зареєструй мій голос",
+        _CONSENT,
+        *_SAMPLES,
+        _CODE,
+        ("Повтори останню відповідь", b"owner"),
+        ("Запам'ятай, що я люблю чай", b"owner"),
+        _CODE,
+        "",
+        ("Робот, покажи мої факти", b"other"),
+    )
+    ref = devices.store.speaker_reference(owner)
+    assert ref[0] == speaker.PIPELINE
+    assert SpeakerVault(devices.keys).open(owner, *ref) == (1.0, 0.0)
+    assert devices.spoken.count("Ще немає відповіді.") == 1
+    assert sum("Підтверджую код 372" in text for text in devices.spoken) == 2
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    assert [row[1] for row in devices.store.list_memories(owner)] == ["я люблю чай"]
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 0
+    assert devices.store.load_draft(owner, session) is None
+    assert devices.voice.take_sample() is None
+    assert devices.camera.call_count == 2
+    setup_voice.assert_called_once()
+    devices.provider.assert_not_called()
+    output = str(capsys.readouterr())
+    assert all(text not in output for text, _ in [*_SAMPLES, _CODE])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [("Ні", b"owner"), ("Так?", b"owner"), ("Так", None), "Стоп", ""],
+)
+def test_only_separate_fresh_consent_allows_sampling(devices, setup_voice, answer):
+    owner = devices.known()
+    devices.run(_REQUEST, answer, "Покажи мої факти", "")
+    assert devices.store.speaker_reference(owner) is None
+    assert NO_FACTS in devices.spoken
+    assert not devices.store.list_memories(owner)
+    setup_voice.assert_not_called()
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "replies",
+    [
+        [("Стоп", b"owner")],
+        [(_SAMPLES[0][0] + " Стоп!", b"owner")],
+        [("Ні, " + _SAMPLES[0][0], b"owner")],
+        [("Можемо поговорити про інше?", b"owner")],
+        [(_SAMPLES[0][0], b"overlap")],
+        [(_SAMPLES[0][0], None)],
+        [_SAMPLES[0], ""],
+        [*_SAMPLES[:2], (_SAMPLES[2][0], b"other")],
+        [*_SAMPLES, ("Підтверджую код 371", b"owner")],
+        [*_SAMPLES, (_CODE[0], b"other")],
+        [*_SAMPLES, ("Так", b"owner")],
+    ],
+)
+def test_unusable_samples_or_confirmation_leave_no_voice(devices, setup_voice, replies):
+    owner = devices.known()
+    devices.run(_REQUEST, _CONSENT, *replies, "Повтори", "")
+    assert devices.store.speaker_reference(owner) is None
+    assert devices.voice.take_sample() is None
+    if len(replies) == 1 and "Стоп" in replies[0][0]:
+        setup_voice.return_value.sample.assert_not_called()
+    assert devices.spoken[-2] == "Ще немає відповіді."
+    assert not devices.store.list_memories(owner)
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["early", "interrupt", "other-face", "lost"])
+def test_interrupted_setup_releases_samples(devices, setup_voice, reason):
+    owner = devices.known()
+
+    def invalid():
+        if reason == "early":
+            devices.voice.capture.received = 0
+        elif reason == "interrupt":
+            raise Interrupted
+        elif reason == "other-face":
+            devices.watch.owner = "other"
+        else:
+            devices.watch.valid.return_value = False
+        devices.voice._sample = b"owner"
+        return _SAMPLES[1][0]
+
+    devices.run(_REQUEST, _CONSENT, _SAMPLES[0], invalid, "")
+    assert devices.store.speaker_reference(owner) is None
+    assert setup_voice.return_value.sample.call_count == 1
+    assert devices.voice.take_sample() is None
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["late-loss", "write", "concurrent"])
+def test_spoken_setup_rechecks_access_at_commit(
+    devices, setup_voice, monkeypatch, failure
+):
+    owner = devices.known()
+    insert = ConversationStore.enroll_speaker
+    existing = SpeakerVault(devices.keys).seal(owner, speaker.PIPELINE, (0.0, 1.0))
+
+    def race(store, user, face, pipeline, payload):
+        if failure == "write":
+            raise StorageError("disk full")
+        if failure == "concurrent":
+            insert(devices.store, user, face, pipeline, existing)
+        else:
+            # This connection can see its own insert before SQLite commits it.
+            devices.watch.valid.side_effect = lambda: not store.speaker_reference(user)
+        insert(store, user, face, pipeline, payload)
+
+    monkeypatch.setattr(ConversationStore, "enroll_speaker", race)
+    devices.run(_REQUEST, _CONSENT, *_SAMPLES, _CODE, "")
+    expected = (speaker.PIPELINE, existing) if failure == "concurrent" else None
+    assert devices.store.speaker_reference(owner) == expected
+    assert not any(text.startswith("Голос збережено") for text in devices.spoken)
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_no_voice_setup_when_disabled_or_missing(devices, monkeypatch, enabled):
+    owner = devices.known()
+    monkeypatch.setenv("AGENT_SPEAKER_VERIFICATION", "1" if enabled else "0")
+    monkeypatch.setattr(speaker_enrollment, "installed", lambda: not enabled)
+    factory = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(speaker, "SpeakerModel", factory)
+    devices.run(_REQUEST, "Покажи мої факти", "")
+    assert devices.store.speaker_reference(owner) is None
+    assert devices.spoken[1] == NO_FACTS
+    factory.assert_not_called()
+    devices.provider.assert_not_called()
+
+
+def test_existing_voice_cannot_be_replaced_in_conversation(devices, enrolled):
+    owner, factory = enrolled
+    existing = devices.store.speaker_reference(owner)
+    devices.run((_REQUEST, b"owner"), "")
+    assert devices.store.speaker_reference(owner) == existing
+    assert "уже зареєстровано" in devices.spoken[0]
+    factory.return_value.sample.assert_called_once_with(b"owner")
+    devices.provider.assert_not_called()
+
+
+def test_late_samples_never_reach_chat(devices, setup_voice, monkeypatch):
+    _configure(monkeypatch)
+    owner = devices.known()
+    devices.run(_REQUEST, _CONSENT, "", *_SAMPLES, _CODE, "Покажи мої факти", "")
+    assert NO_FACTS in devices.spoken
+    assert devices.store.speaker_reference(owner) is None
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 0
+    assert devices.store.load_draft(owner, session) is None
+    setup_voice.return_value.sample.assert_not_called()
     devices.provider.assert_not_called()

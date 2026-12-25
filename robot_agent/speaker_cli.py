@@ -14,15 +14,9 @@ from robot_agent.face_cli import _database_path
 from robot_agent.face_watch import FaceWatch
 from robot_agent.interrupt import Interrupted
 from robot_agent.onboarding import key_directory
+from robot_agent.speaker_enrollment import PHRASES, SAMPLE_SECONDS
 from robot_agent.storage import StorageError, connect
 from robot_agent.voice import VoiceError
-
-_PHRASES = (
-    "Сьогодні вранці я відчинив вікно та почув спів птахів.",
-    "Дорогою додому ми зайшли до маленької кав'ярні біля парку.",
-    "Наступних вихідних друзі планують поїхати до Карпат.",
-)
-_TIMEOUT = 15
 
 
 def _devices(camera):
@@ -62,13 +56,13 @@ def _collect(model, vad, watch, check):
     samples = []
     with microphone(Detection(), vad) as capture:
         capture.permitted = watch.valid
-        for number, phrase in enumerate(_PHRASES, 1):
+        for number, phrase in enumerate(PHRASES, 1):
             check()
-            sys.stdout.write(f"Read aloud ({number}/{len(_PHRASES)}) — {phrase}\n")
+            sys.stdout.write(f"Read aloud ({number}/{len(PHRASES)}) — {phrase}\n")
             sys.stdout.flush()
             capture.discard()
-            deadline = monotonic() + _TIMEOUT
-            clip = capture.next_clip(_TIMEOUT)
+            deadline = monotonic() + SAMPLE_SECONDS
+            clip = capture.next_clip(SAMPLE_SECONDS)
             check()
             if not clip or not clip[0] or clip[1] or monotonic() > deadline:
                 raise PreviewError("No clear sample. Restart in a quiet room.")
