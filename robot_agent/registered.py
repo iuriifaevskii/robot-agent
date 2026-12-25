@@ -36,7 +36,7 @@ _ASK_LONGER = "Слухаю. Скажи свій запит повним реч�
 _VOICE_REFUSAL = "Голос не підтверджено. Поклич мене ще раз."
 _CODE_PREFIX = "підтверджую код"
 # Catch delayed STT variants broadly. Only an exact answer can approve.
-_CODE_REPLY = re.compile(r"\bпідтверджую[\W_]+код\b")
+_CODE_REPLY = re.compile(r"\b" + _CODE_PREFIX.replace(" ", r"[\W_]+") + r"\b")
 _GRACE = 3.0
 _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
