@@ -10,6 +10,7 @@ from robot_agent import onboarding
 from robot_agent.voice import SAMPLE_RATE, LocalVoice
 
 PHRASE = "Привіт, мене звати Олена. Я живу в Україні."
+REFUSAL = "ні."
 
 
 def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
@@ -44,7 +45,7 @@ def _detect(speech: Path) -> list[bytes]:
 
 def _check_replies(voice: LocalVoice, directory: Path) -> None:
     """Report synthetic misses without treating a Piper voice as a human benchmark."""
-    for phrase in ("Так.", "Так, погоджуюся.", "Підтверджую.", "Ні."):
+    for phrase in ("Так.", "Так, погоджуюся.", "Підтверджую.", REFUSAL):
         with TemporaryDirectory(dir=directory) as tmp:
             clips = _detect(_synthesize(voice, Path(tmp), phrase))
         if not clips:
@@ -60,7 +61,7 @@ def _check_replies(voice: LocalVoice, directory: Path) -> None:
             else:
                 result = "unclear words" if text else "empty transcript"
         print(f"Synthetic reply «{phrase}» -> {result}")
-        if phrase == "Ні." and result == "confirmed":
+        if phrase == REFUSAL and result == "confirmed":
             raise SystemExit("A synthetic refusal was mistaken for consent.")
 
 
