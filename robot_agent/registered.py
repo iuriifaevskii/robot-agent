@@ -81,6 +81,7 @@ class RegisteredVoice:
     store: ConversationStore
     open_dialog: Callable[[UserProfile], Conversation]
     camera_index: int
+    usage_untrusted: bool = False
 
     def run(self, aliases: str, idle: int) -> None:
         failures = 0
@@ -166,11 +167,21 @@ class RegisteredVoice:
         access.check()
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
+        dialog.chat.usage_untrusted = self.usage_untrusted
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
-        welcome = greeting(self.store, profile, request=request)
+        loop.verify = access.check
         loop.pending = request or None
-        while not (dialog.sleeping or dialog.done):
+        welcome = greeting(self.store, profile, request=request)
+        try:
+            self._active(access, loop, welcome)
+        finally:
+            # A failed usage write must block paid calls until process restart.
+            self.usage_untrusted = dialog.chat.usage_untrusted
+        return dialog.done
+
+    def _active(self, access: _Access, loop: VoiceLoop, welcome: str) -> None:
+        while not (loop.dialog.sleeping or loop.dialog.done):
             try:
                 access.check()
                 if welcome:
@@ -182,7 +193,6 @@ class RegisteredVoice:
                 if not access.watch.valid():
                     welcome = ""
                     self._resume(access, loop)
-        return dialog.done
 
     def _resume(self, access: _Access, loop: VoiceLoop) -> None:
         loop.pending = None

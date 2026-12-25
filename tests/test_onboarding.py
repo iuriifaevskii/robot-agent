@@ -1,3 +1,6 @@
+"""Local Ukrainian consent and name readback."""
+# ruff: noqa: RUF001
+
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory

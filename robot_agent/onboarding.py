@@ -1,4 +1,6 @@
 """Local, explicit enrollment for one stable face. No session or provider access."""
+# Ukrainian consent, names and stop words.
+# ruff: noqa: RUF001
 
 import re
 from collections.abc import Callable
@@ -10,17 +12,15 @@ from robot_agent.identity import InvalidDisplayName, UserProfile, validate_name
 from robot_agent.storage import ConversationStore
 
 _CONSENT = (
-    "Можу створити профіль і зберегти твоє ім'я та зашифрований шаблон "
-    "обличчя на цьому пристрої, щоб упізнавати тебе. Ти погоджуєшся?"
+    "Щоб упізнавати тебе, я можу зберегти на цьому пристрої твоє ім'я "
+    "і зашифрований шаблон обличчя. Ти погоджуєшся створити профіль?"
 )
 _NAME = "Як тебе називати? Скажи лише ім'я."
 _DECLINED = "Enrollment not confirmed."
 _NAME_PREFIX = re.compile(r"^(?:мене звати|я|my name is)\s+", re.IGNORECASE)
-_CONTROL = frozenset(
-    (
-        "ні не так стоп скасуй скасувати робот стій зупинись зупинися замовкни "
-        "досить відміна відпочивай засинай no yes stop cancel robot sleep exit quit"
-    ).split()
+_CONTROL = re.compile(
+    r"ні|не|так|стоп|скасуй|скасувати|робот|стій|зупинись|зупинися|замовкни|"
+    r"досить|відміна|відпочивай|засинай|no|yes|stop|cancel|robot|sleep|exit|quit"
 )
 
 
@@ -45,7 +45,8 @@ def preferred_name(answer: str) -> str:
     except InvalidDisplayName as exc:
         raise PreviewError(_DECLINED) from exc
     parts = re.split(r"[-'\u2019\u02bc]", name)
-    if name.casefold() in _CONTROL or not all(word.isalpha() for word in parts):
+    valid = all(word.isalpha() for word in parts)
+    if not valid or _CONTROL.fullmatch(name.casefold()):
         raise PreviewError(_DECLINED)
     return name
 

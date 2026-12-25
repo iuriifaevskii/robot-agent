@@ -110,6 +110,19 @@ DRAFT_DISCARDED = "Draft discarded."
 SAVE_FAILED_INPUT_SETTING = "AGENT_SAVE_FAILED_INPUT"
 
 
+class _ChatSettings(NamedTuple):
+    daily: DailyBudget = NO_BUDGET
+    session: SessionBudget = NO_SESSION_BUDGET
+    drafts: bool = False
+
+
+_DEFAULT_CHAT = _ChatSettings()
+
+
+def _chat_settings() -> _ChatSettings:
+    return _ChatSettings(_daily_budget(), _session_budget(), _save_failed_input())
+
+
 class _LimitSpec(NamedTuple):
     name: str
     default: int
@@ -171,18 +184,10 @@ def main(*, voice: bool = False, registered: bool = False) -> None:
     if registered:
         _registered_voice(limits)
         return
-    budget = _daily_budget()
-    session_budget = _session_budget()
-    save_failed_input = _save_failed_input()
+    settings = _chat_settings()
     profile = resolve_user()
     try:
-        chat = _open_chat(
-            profile,
-            limits.max_history_turns,
-            budget,
-            session_budget,
-            save_failed_input,
-        )
+        chat = _open_chat(profile, limits.max_history_turns, settings)
         chat.missing_config = _missing_env()
         model_name = os.getenv("OPENAI_MODEL", "")
         if voice:
@@ -219,9 +224,7 @@ def run_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
 def _open_chat(
     profile: UserProfile,
     history_limit: int,
-    budget: DailyBudget = NO_BUDGET,
-    session_budget: SessionBudget = NO_SESSION_BUDGET,
-    save_failed_input: bool = False,
+    settings: _ChatSettings = _DEFAULT_CHAT,
     *,
     store: ConversationStore | None = None,
 ) -> ActiveChat:
@@ -236,9 +239,9 @@ def _open_chat(
         history,
         store,
         report=_report,
-        budget=budget,
-        session_budget=session_budget,
-        save_failed_input=save_failed_input,
+        budget=settings.daily,
+        session_budget=settings.session,
+        save_failed_input=settings.drafts,
     )
 
 
@@ -800,7 +803,7 @@ def _registered_voice(limits: ModelLimits) -> None:
 
     index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
-    budget, session, drafts = _daily_budget(), _session_budget(), _save_failed_input()
+    settings = _chat_settings()
     try:
         engine = LocalVoice(*_voice_models())
         engine.check()
@@ -817,14 +820,11 @@ def _registered_voice(limits: ModelLimits) -> None:
 
             def open_dialog(profile: UserProfile) -> Conversation:
                 chat = _open_chat(
-                    profile,
-                    limits.max_history_turns,
-                    budget,
-                    session,
-                    drafts,
-                    store=store,
+                    profile, limits.max_history_turns, settings, store=store
                 )
                 chat.missing_config = _missing_env()
+                # Provider exceptions can contain input and personal context.
+                chat.report = lambda _: _report("Registered voice operation failed.")
                 # No detached task can outlive this verified encounter.
                 chat.allow_background_summary = False
                 return Conversation(chat, guarded, os.getenv("OPENAI_MODEL", ""))

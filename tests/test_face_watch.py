@@ -80,6 +80,13 @@ class FaceWatchTests(TestCase):
             self.rows = [1]
             self.assertTrue(current.resume(1))
 
+    def test_initial_subject_cannot_leave_a_request_for_the_next_face(self):
+        stamp = face_watch.monotonic()
+        self.watch._observe(_A, stamp)
+        with self.assertRaises(PreviewError):
+            self.watch._observe(None, stamp)
+        self.assertFalse(self.watch.valid())
+
     def test_multiple_faces_or_failing_camera_prevent_selection_and_release(self):
         self.rows = [1, 2]
         with self.assertRaises(PreviewError), self.watch:

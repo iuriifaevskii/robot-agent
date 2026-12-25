@@ -177,9 +177,14 @@ class FaceWatch:
             self._check_retry(vector, now)
         if self._until and now >= self._until:
             self._pause(self._until)
-        if self._recent and stamp - self._recent[-1][0] >= _STALE:
+        gap = self._recent and stamp - self._recent[-1][0] >= _STALE
+        missing = vector is None or now - stamp >= _STALE
+        if self._anchor is None and self._recent and (gap or missing):
+            # A wake request must never follow a first subject out of frame.
+            raise PreviewError("Lost the initial face.")
+        if gap:
             self._recent.clear()
-        if vector is None or now - stamp >= _STALE:
+        if missing:
             self._recent.clear()
             if self._anchor is not None:
                 self._pause(stamp)

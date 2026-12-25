@@ -1,4 +1,5 @@
 """Exercise the actual registered CLI with scripted local devices and SQLite."""
+# ruff: noqa: RUF001
 
 import time
 from contextlib import closing, nullcontext
@@ -16,7 +17,7 @@ from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
 from robot_agent.spoken import STANDBY
-from robot_agent.storage import connect
+from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import UsageCounts
 from tests.test_cli import _configure, _isolate_env
 
@@ -245,3 +246,16 @@ def test_loss_before_commit_rolls_back_personal_change(devices):
     with pytest.raises(Interrupted):
         store.save_memory(owner, "Юра", "private")
     assert not store.list_memories(owner)
+
+
+def test_failed_usage_write_still_blocks_the_next_wake(devices, monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setenv("AGENT_SESSION_MAX_REQUESTS", "5")
+    monkeypatch.setattr(
+        ConversationStore, "add_session_usage", Mock(side_effect=StorageError)
+    )
+    devices.known()
+    devices.provider.side_effect = None
+    devices.provider.return_value = ModelReply("ok", [], [], UsageCounts(1, 2, 3))
+    devices.run("Робот, Що нового?", "", "Робот, Як справи?", "")
+    devices.provider.assert_called_once()

@@ -101,6 +101,7 @@ class VoiceLoop:
         self.dialog = conversation
         self.dialog.ask = self.ask
         self.show = show
+        self.verify: Callable[[], None] | None = None
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -164,12 +165,11 @@ class VoiceLoop:
 
     def _turn(self, text: str) -> None:
         self.show(f"You: {text}")
-        check = self.dialog.chat.store.check_access
-        if check:
-            check()
+        if self.verify:
+            self.verify()
         reply = self.dialog.respond(text)
-        if check:
-            check()
+        if self.verify:
+            self.verify()
         if reply:
             self.dialog.last_reply = reply
             self._speak(reply)
