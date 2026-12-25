@@ -1,0 +1,2 @@
+# Optional desktop preview, installed separately from voice and Pi dependencies.
+opencv-python>=4.10,<5

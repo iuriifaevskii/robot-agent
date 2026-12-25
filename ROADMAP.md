@@ -19,8 +19,13 @@ locally and identifies a single object presented to its camera on request.
 The application runs on Raspberry Pi; conversational model inference uses OpenAI API.
 Develop on Mac for the [Raspberry Pi 5 (4 GB) deployment target](ARCHITECTURE.md#raspberry-pi-deployment-target).
 The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand.
-Validate them on the Pi in stage 3. Other planned peripherals include a microphone,
+Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
 speaker, small screen and an Arduino for the head servo.
+
+**Current priority.** Test the [Mac camera preview](docs/mac-camera.md) first.
+Then follow the registered conversation sequence in stage 5. Existing voice
+device checks (#103 and #104) can proceed independently. Keep the working
+terminal, voice and Pi boot paths available while developing vision.
 
 ## 1. Usable text agent on a computer
 
@@ -173,7 +178,7 @@ Hardware acceptance covers tile order, playback timing and link loss.
 
 [Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
 is implemented in [PR #127](https://github.com/iuriifaevskii/robot-agent/pull/127).
-Keep Enter mode as the default. Test on Mac
+Enter mode remains available. The Mac example enables hands-free mode. Test on Mac
 before enabling hands-free listening on the 4 GB Pi. See the
 [setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
 
@@ -201,86 +206,86 @@ a change, replay a reply, return to standby, wake again and quit without a
 keyboard. Check both wake patterns, false activations, self-triggering, offline
 controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
-## 5. Screen expressions and personality
+## 5. Mac camera and registered conversations
 
-- Local states: idle, listening, processing, speaking, confused/error, sleeping.
-- Animate eyes, blinking and small idle variations without model calls.
-- Show processing while waiting for a response; this is an application state,
-  not a request to expose or generate the model's internal reasoning.
-- Add quiet mode, clear offline feedback and a small consistent set of reactions.
-- Trigger standard reactions from application events; optional model-selected
-  expressions must come from an allowed set and remain nonessential to operation.
+Start with the [standalone preview](docs/mac-camera.md). The first step is
+independent of the voice agent. Later steps add identity to robot mode.
+Use the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
+before opening any personal context.
 
-**Done when:** the screen reflects actual activity and remains responsive while
-the agent is waiting, speaking or unavailable.
+| Order | Issue | Observable result |
+| --- | --- | --- |
+| 1 | [#138](https://github.com/iuriifaevskii/robot-agent/issues/138) | See local YuNet boxes, temporary track IDs, visual focus, count and FPS on Mac. No profile or session. |
+| 2 | [#139](https://github.com/iuriifaevskii/robot-agent/issues/139) | Measure local matching and check model compatibility before storing face references. Keep untested Pi assumptions explicit. |
+| 3 | [#109](https://github.com/iuriifaevskii/robot-agent/issues/109) | Enroll one consenting person, remove a reference and match returning users to stable IDs. |
+| 4 | [#140](https://github.com/iuriifaevskii/robot-agent/issues/140) | After wake, resolve identity or offer local setup. Decline or unresolved identity leads to one explanation and standby. |
+| 5 | [#141](https://github.com/iuriifaevskii/robot-agent/issues/141) | Open only the verified owner's session. Pause personal actions on uncertainty and prevent a bystander from inheriting a turn. |
+| 6 | [#142](https://github.com/iuriifaevskii/robot-agent/issues/142) | Greet by preferred name once per encounter after wake. Respect a request spoken in the same breath. |
+| 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Evaluate optional local speaker verification with separate consent. Voice alone cannot open a profile. |
+| 8 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
+| 9 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
+
+Use #107 to measure local Ukrainian name and consent accuracy before accepting
+spoken enrollment. Keep names editable and require explicit confirmation.
+The only pre-verification dialogue is local setup or clarification. Local stop
+remains available. There is no guest session or fallback to the development user.
+
+**Done when** two enrolled people can return separately, resume their own
+conversations and never see each other's facts, drafts, replay or approvals.
+A refusal leaves no new profile or chat. Losing the speaker pauses access
+immediately. Recovery requires the same verified person within a short grace
+period or a new wake after the interaction ends.
 
 ## 6. Head movement through Arduino
 
 - Connect Pi to Arduino and define a small command/acknowledgement protocol.
-- Start with one servo axis: left/right, center and stop. Add tilt only later.
-- Calibrate mechanical limits, bounded speed and safe startup/link-loss behavior.
+- Start with one servo axis, calibrated limits, bounded speed and safe startup.
 - Add bounded voice tools for turning, centering and stopping (#108). Keep stop
   local and immediate. Reject raw motor values and never retry movement silently.
-- Coordinate eye direction with head movement. Face following arrives in stage 7.
+- Only after calibration consider following the selected face with bounded steps.
+  Stop on ambiguity, stale observations, lost target or link failure.
 
-**Done when:** the head performs allowed movements reliably and handles a lost
+**Done when** the head performs allowed movements reliably and handles a lost
 connection without uncontrolled or repeated motion.
 
-## 7. Local face recognition and personal sessions
+## 7. Physical eyes and visual feedback
 
-- Use #109 for local enrollment and recognition. Keep face detection and
-  position tracking independent of identity matching.
-- Enroll a known user explicitly and associate face data with an existing `user_id`,
-  or create a profile deliberately. Keep face data local.
-- Match registered faces locally using a validated compatible model; use Hailo
-  acceleration where supported.
-- Use confidence thresholds and stable observations. Ask or use guest mode when
-  identity is uncertain; never guess which personal memory to load.
-- Follow the selected person's face with bounded, smooth head movement.
-- Seeing a person may trigger attention; only a deliberate interaction starts a
-  conversation. Greet by name once per encounter, not once per frame.
-- Do not switch the active conversation's owner when another face appears.
-- Isolate guest conversations; do not load a known user's personal memory for a guest.
+Keep #112 for the later GC9A01 displays on a separate ESP32. Verify state
+transitions on Mac before bench testing. Use application events for idle,
+listening, processing, speaking, error and sleep. Blink locally. The display
+must recover from interruptions and stay independent of the LED mouth.
+No emotion inference or extra model calls.
 
-**Done when:** two enrolled users can have separate conversations using recognition,
-while unknown/uncertain faces and temporary tracking loss do not mix personal data.
+## 8. Integrated hands-free controls
 
-## 8. Integrate hands-free conversation with presence and identity
+Combine the verified session from stage 5 with the assembled devices.
+Check volume, audio feedback, interruption and immediate local stop while
+the head is moving. Verify essential offline controls with the provider
+unavailable. Always require a deliberate wake for a new encounter.
 
-- Reuse stage 4 activation and tools with the identity resolved in stage 7.
-  A wake word alone grants no access to a known profile.
-- Keep brief pauses or temporary loss of a face within the same session.
-- Extend the standby timeout to sustained absence. Clear pending actions on
-  handover. Keep final summaries explicit unless a separate policy is enabled.
-- Handle a different person deliberately taking over without changing the old
-  session's owner. Continue to support only one active speaker/conversation.
-- Add volume and quiet-mode tools. Verify local controls with the assembled head.
-- For commands advertised as offline, speech/keyword recognition must also be local.
-  A local action after cloud transcription is not an entirely offline feature.
+## 9. Answer a question about a presented or held object
 
-**Done when:** users can begin and end conversations without a recording button,
-and essential local commands still work when OpenAI is unavailable.
+[Issue #110](https://github.com/iuriifaevskii/robot-agent/issues/110) can start on
+Mac after #141 without waiting for servos or displays. Use the shared
+[local vision path](ARCHITECTURE.md#on-demand-object-questions-110-planned).
+Validate on the 4 GB Pi alongside #144 and #145.
 
-## 9. Recognize a presented object
+1. «Що це?» Ask for one object in clear view. Name a consistent supported
+   category using a short, local YOLO observation on request.
+2. «Що в мене в руці?» Match the verified person to a pose and wrist.
+   Reject background objects and other people's hands. Ask for a clearer
+   view or a small movement when contact is uncertain.
+3. «А зараз?» Reobserve the scene. Never reuse a stale detection, store a
+   personal fact automatically or start physical tracking. Only an explicit
+   follow request (#111) can use the calibrated motion path from #108.
 
-- Expose an on-demand identification tool (#110) for “What is this?” while one
-  object is held in front of the camera. Keep continuous cloud analysis off.
-- Recognize a limited documented set of categories using a validated local model.
-- On low confidence, say it is unknown or ask the user to reposition the object.
-- Send only the needed label/confidence to the conversational agent when relevant.
-- Keep tracking (#111) separate. Only an explicit follow request can engage
-  the calibrated movement path from #108. Stop locally on cancellation or
-  target loss. Object identification alone never moves the head.
-- Distinguish recognizing an object from proving which hand/person holds it;
-  multi-object hand association is later work.
-
-**Done when:** supported objects can be named on request, and uncertain observations
-produce useful feedback rather than confident guesses.
+**Done when** the robot can name supported objects or explain uncertainty
+without losing the speaker, leaking camera data or delaying local stop.
 
 ## 10. Integrated robot-head MVP
 
 - Assemble the stationary head, screen, camera, audio and servo into a usable unit.
-- Validate the full scenario: recognize -> activate -> talk with personal memory ->
+- Validate the full scenario: wake -> verify -> talk with personal memory ->
   local command -> identify a presented object -> goodbye -> save -> next encounter.
 - Check startup, restarts, network loss, API limits, audio feedback, identity ambiguity,
   movement limits, long-running resource use and responsiveness together.
@@ -294,8 +299,11 @@ profile, one conversation at a time, without losing or mixing user data.
 - Wheels, drive motors, navigation and obstacle avoidance.
 - More servo axes and richer coordinated gestures.
 - Multiple simultaneous speakers and reliable active-speaker identification.
-- Arbitrary scene understanding, hand/object association and optional cloud vision.
-- Suggested long-term memories with user confirmation and autonomous conversation starts.
+- Revisit proactive greetings, a dedicated privacy mode and conversation
+  handover separately. None is part of the current flow.
+- Keep continuous cloud vision, emotion inference, automatic enrollment,
+  continual retraining, separate vector storage and additional agents out of scope.
+  Face recognition alone cannot authorize sensitive actions.
 - Fully local conversational models, if later desired and supported by the hardware.
 
 ## Turning the roadmap into issues
