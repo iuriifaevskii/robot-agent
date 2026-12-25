@@ -1,0 +1,52 @@
+name: Local object inference
+
+on:
+  pull_request:
+    paths:
+      - robot_agent/face_watch.py
+      - robot_agent/objects*.py
+      - robot_agent/yolo.py
+      - tests/test_objects*.py
+      - tests/test_yolo.py
+      - scripts/setup-objects.sh
+      - .github/workflows/objects.yml
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Inspect the two published Hailo Model Zoo ONNX sources
+        run: |
+          python -m pip install onnx
+          python - <<'PYTHON'
+          import hashlib, io, urllib.request, zipfile
+          import onnx
+
+          for path in [
+              'ObjectDetection/Detection-COCO/yolo/yolov8s/2023-02-02/yolov8s',
+              'PoseEstimation/yolov8/yolov8s/pretrained/2023-06-11/yolov8s_pose',
+          ]:
+              url = 'https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/' + path + '.zip'
+              with urllib.request.urlopen(url, timeout=90) as source:
+                  archive = zipfile.ZipFile(io.BytesIO(source.read(80_000_000)))
+              name, = [name for name in archive.namelist() if name.endswith('.onnx')]
+              data = archive.read(name)
+              print(name, len(data), hashlib.sha256(data).hexdigest())
+              graph = onnx.load_from_string(data).graph
+              for layer in [*graph.input, *graph.output]:
+                  print(layer.name, [d.dim_value for d in layer.type.tensor_type.shape.dim])
+          PYTHON
