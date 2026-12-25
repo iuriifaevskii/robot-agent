@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
-from robot_agent import chat, cli, onboarding, registered
+from robot_agent import chat, cli, onboarding, registered, speaker
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
 from robot_agent.detection import Detection
@@ -16,6 +16,7 @@ from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
+from robot_agent.speaker_store import SpeakerVault
 from robot_agent.spoken import STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import UsageCounts
@@ -57,6 +58,8 @@ class Devices:
             if line is None:
                 raise KeyboardInterrupt
             self.voice.capture.received = time.monotonic()
+            if isinstance(line, tuple):
+                line, self.voice._sample = line
             return line() if callable(line) else line
 
         self.voice.listen = listen
@@ -259,3 +262,168 @@ def test_failed_usage_write_still_blocks_the_next_wake(devices, monkeypatch):
     devices.provider.return_value = ModelReply("ok", [], [], UsageCounts(1, 2, 3))
     devices.run("Робот, Що нового?", "", "Робот, Як справи?", "")
     devices.provider.assert_called_once()
+
+
+@pytest.fixture
+def enrolled(devices, monkeypatch):
+    owner = devices.known()
+    (face,) = devices.store.face_references()
+    payload = SpeakerVault(devices.keys).seal(owner, speaker.PIPELINE, (1.0, 0.0))
+    devices.store.enroll_speaker(owner, face, speaker.PIPELINE, payload)
+    factory = Mock()
+
+    def extract(pcm):
+        if pcm == b"owner":
+            return (1.0, 0.0)
+        if pcm == b"other":
+            return (0.0, 1.0)
+        raise speaker.UnclearSpeech("sensitive")
+
+    factory.return_value.sample.side_effect = extract
+    monkeypatch.setattr(speaker, "SpeakerModel", factory)
+    monkeypatch.setattr(registered, "randbelow", lambda _: 372)
+    return owner, factory
+
+
+@pytest.mark.parametrize("pcm", [b"other", b"overlap", b"short", None])
+def test_unverified_first_request_opens_nothing(devices, enrolled, pcm, capsys):
+    owner, _ = enrolled
+    devices.run(("Робот, покажи мої факти", pcm))
+    assert devices.spoken == [registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    assert "sensitive" not in str(capsys.readouterr())
+    devices.provider.assert_not_called()
+
+
+def test_short_wake_needs_an_independent_verified_utterance(devices, enrolled):
+    owner, factory = enrolled
+    devices.run(("Робот", b"short"), ("Покажи мої факти", b"other"))
+    assert devices.spoken == [registered._ASK_LONGER, registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    factory.return_value.sample.assert_called_once_with(b"other")
+    devices.run(("Робот", b"short"), ("Привіт, давай поговоримо", b"owner"), "")
+    assert devices.spoken[-2:] == ["Привіт, Юра!", STANDBY]
+    devices.provider.assert_not_called()
+
+
+def test_wrong_speaker_cannot_approve_or_replace_a_command(devices, enrolled):
+    owner, _ = enrolled
+    devices.run(
+        ("Робот, запам'ятай, що я люблю чай.", b"owner"),
+        ("Підтверджую код 372", b"other"),
+        "так",
+    )
+    assert "Підтверджую код 372" in devices.spoken[0]
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    assert not devices.store.list_memories(owner)
+    devices.provider.assert_not_called()
+
+
+def test_verified_approval_and_universal_stop_then_block_replay(devices, enrolled):
+    owner, factory = enrolled
+    devices.run(
+        ("Робот, запам'ятай, що я люблю чай.", b"owner"),
+        ("Підтверджую код три сім два.", b"owner"),
+        ("Стоп", None),
+        ("Повтори останню відповідь", b"other"),
+    )
+    assert devices.spoken[1:] == ["Зберіг: «я люблю чай».", registered._VOICE_REFUSAL]
+    assert len(devices.store.list_memories(owner)) == 1
+    assert factory.return_value.sample.call_count == 3
+    devices.provider.assert_not_called()
+
+
+def test_linked_voice_never_falls_back_on_model_failure(devices, enrolled):
+    owner, factory = enrolled
+    factory.side_effect = PreviewError("missing")
+    devices.run(("Робот, покажи мої факти", b"owner"))
+    assert devices.spoken == [registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+
+
+def test_voice_reference_removal_during_verification_blocks_dispatch(devices, enrolled):
+    owner, factory = enrolled
+
+    def revoke(_pcm):
+        ref = devices.store.speaker_reference(owner)
+        assert devices.store.remove_speaker(owner, ref)
+        return (1.0, 0.0)
+
+    factory.return_value.sample.side_effect = revoke
+    devices.run(("Робот, покажи мої факти", b"owner"))
+    assert devices.spoken == [registered.REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    assert devices.store.face_references()
+
+
+def test_unenrolled_face_never_compares_another_owners_voice(devices, enrolled):
+    _, factory = enrolled
+    other = devices.known("Оля")
+    devices.run(("Робот", b"owner"), "")
+    assert devices.spoken == ["Привіт, Оля!", STANDBY]
+    assert devices.store.list_sessions(other)
+    factory.assert_not_called()
+
+
+def test_face_loss_during_matching_denies_even_the_correct_voice(devices, enrolled):
+    owner, factory = enrolled
+
+    def leave(_pcm):
+        devices.watch.valid.return_value = False
+        return (1.0, 0.0)
+
+    factory.return_value.sample.side_effect = leave
+    devices.run(("Робот, покажи мої факти", b"owner"))
+    assert devices.spoken == [registered.REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()
+
+
+def test_two_short_wakes_cannot_open_a_profile(devices, enrolled):
+    owner, factory = enrolled
+    devices.run(("Робот", b"short"), ("Робот", b"owner"))
+    assert devices.spoken == [registered._ASK_LONGER, registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    factory.return_value.sample.assert_not_called()
+
+
+@pytest.mark.parametrize("words", ["Робот, Робот", "Робот, Робот, Робот", "Робот, так"])
+def test_combined_wakes_and_short_approvals_never_open_chat(devices, enrolled, words):
+    owner, factory = enrolled
+    devices.run((words, b"owner"))
+    assert devices.spoken == [registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()
+    factory.return_value.sample.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Так, підтверджую, будь ласка", "Підтверджую код 371", "Підтверджую код 372?"],
+)
+def test_stale_or_uncertain_approval_cannot_write(devices, enrolled, answer):
+    owner, _ = enrolled
+    devices.run(
+        ("Робот, запам'ятай, що я люблю чай.", b"owner"),
+        (answer, b"owner"),
+    )
+    assert "Підтверджую код 372" in devices.spoken[0]
+    assert not devices.store.list_memories(owner)
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Підтверджую код 372",
+        "Підтверджую. Код 372",
+        "Підтверджую: код 372",
+        "Підтверджую — код три сім два",
+    ],
+)
+def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled, reply):
+    owner, _ = enrolled
+    devices.run((f"Робот, {reply}", b"owner"))
+    assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()

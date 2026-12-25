@@ -8,6 +8,11 @@ on:
       - robot_agent/duplex.py
       - robot_agent/voice_loop.py
       - robot_agent/registered.py
+      - robot_agent/speaker*.py
+      - tests/test_speaker*.py
+      - scripts/setup-speaker.sh
+      - requirements-speaker.txt
+      - eval/speaker_eval.py
       - robot_agent/onboarding.py
       - robot_agent/greeting.py
       - robot_agent/face_watch.py
@@ -28,6 +33,24 @@ permissions:
   contents: read
 
 jobs:
+  speaker-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the same models with the Linux CPU runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y sox
+          python -m pip install -r requirements-duplex.txt
+          bash scripts/setup-speaker.sh
+          (cd .voice-models && python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium)
+          python -m eval.speaker_eval --synthetic
   ukrainian-audio:
     runs-on: macos-26
     timeout-minutes: 20
@@ -49,6 +72,12 @@ jobs:
           curl --fail --location --retry 3 --output ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
           python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
           curl --fail --location --retry 3 --output silero_vad.onnx https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+      - name: Exercise one-to-one checks with generated local speech
+        run: |
+          bash scripts/setup-speaker.sh
+          python -m pip check
+          python -m pytest tests/test_speaker*.py
+          python -m eval.speaker_eval --synthetic
       - run: python -m eval.voice_smoke --duplex
       - name: Start the voice CLI with ordinary playback
         env:

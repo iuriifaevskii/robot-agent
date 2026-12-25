@@ -102,6 +102,7 @@ class VoiceLoop:
         self.dialog.ask = self.ask
         self.show = show
         self.verify: Callable[[], None] | None = None
+        self.listen = voice.listen
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -154,7 +155,7 @@ class VoiceLoop:
     def _listen_for_choice(self) -> str:
         """An answer that could not be understood is never an approval."""
         try:
-            return self.voice.listen(CONFIRM_SECONDS)
+            return self.listen(CONFIRM_SECONDS)
         except (SpeechTooLong, TranscriptionError) as exc:
             self.report(str(exc))
             return ""
@@ -228,7 +229,7 @@ class VoiceLoop:
         sleeping = self.dialog.sleeping
         args = (None, wake_prompt(self.aliases)) if sleeping else (idle, COMMAND_PROMPT)
         try:
-            text = self.voice.listen(*args)
+            text = self.listen(*args)
         except SpeechTooLong:
             problem = TOO_LONG_CLIP
         except TranscriptionError as exc:

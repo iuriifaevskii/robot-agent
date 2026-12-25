@@ -19,7 +19,7 @@ DEFAULT_WHISPER_MODEL = Path(".voice-models/ggml-base.bin")
 DEFAULT_PIPER_MODEL = Path(".voice-models/uk_UA-ukrainian_tts-medium.onnx")
 SAMPLE_RATE = 16_000
 MAX_RECORD_SECONDS = 15
-_UKRAINIAN_DIGITS = (
+UKRAINIAN_DIGITS = (
     "нуль",
     "один",
     "два",
@@ -218,7 +218,7 @@ def _synthesis_text(text: str, model: Path) -> str:
 
 
 def _speak_digits(match: re.Match[str]) -> str:
-    return " ".join(_UKRAINIAN_DIGITS[int(digit)] for digit in match[0])
+    return " ".join(UKRAINIAN_DIGITS[int(digit)] for digit in match[0])
 
 
 def _run(stage: str, args: list[str], *, text: str = "", timeout: int = 120) -> None:

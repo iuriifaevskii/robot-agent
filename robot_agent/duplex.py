@@ -165,6 +165,14 @@ class Capture:
         if not (doubtful and self.gate.muted):
             self.clips.put_nowait((self.started, clip, self.latest, doubtful))
 
+    def discard(self) -> None:
+        """Drop queued and in-flight speech from an earlier context."""
+        self.discard_before = time.monotonic()
+        self.active = self.latest
+        while not self.clips.empty():
+            with suppress(Empty):
+                self.clips.get_nowait()
+
     def take(self) -> tuple[bytes, bool] | None:
         """Return a finished clip and whether it may be speaker echo."""
         try:
@@ -235,15 +243,26 @@ class DuplexVoice:
         self.report = report
         self.spoken = ""
         self.heard = ""
+        self._collect_sample = False
+        self._sample: bytes | None = None
 
     def discard(self) -> None:
-        """Drop pending and in-flight speech that began in an earlier context."""
         self.spoken = self.heard = ""
-        self.capture.discard_before = time.monotonic()
-        self.capture.active = self.capture.latest
-        while not self.capture.clips.empty():
-            with suppress(Empty):
-                self.capture.clips.get_nowait()
+        self._sample = None
+        self.capture.discard()
+
+    def listen_for_check(self, timeout=None, prompt: str = "") -> str:
+        """Keep only the corresponding clip until the local speaker check."""
+        self._sample = None
+        self._collect_sample = True
+        try:
+            return self.listen(timeout, prompt)
+        finally:
+            self._collect_sample = False
+
+    def take_sample(self) -> bytes | None:
+        sample, self._sample = self._sample, None
+        return sample
 
     def listen(self, timeout=None, prompt: str = "") -> str:
         """Return recognized words, or an empty string only after the timeout.
@@ -270,6 +289,11 @@ class DuplexVoice:
             if doubtful:
                 text = self.short_command(text, self.spoken)
             if text:
+                # A long barge-in may have outlasted echo suppression but
+                # still contains the robot's voice. Never use it as evidence.
+                echo = doubtful or self.capture.gate.may_be_echo(self.capture.received)
+                if self._collect_sample and not echo:
+                    self._sample = pcm
                 return text
 
     def _cancelled(self, send) -> bool:

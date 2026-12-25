@@ -1,0 +1,2 @@
+# Optional. Install alongside the registered voice environment.
+sherpa-onnx==2.0.4

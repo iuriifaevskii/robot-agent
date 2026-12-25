@@ -1,9 +1,12 @@
 """One locally verified hands-free encounter per wake, with no default user."""
 
+import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
+from secrets import randbelow
 from typing import TYPE_CHECKING
 
 from robot_agent import onboarding
@@ -13,21 +16,27 @@ from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
-from robot_agent.spoken import STANDBY
+from robot_agent.spoken import STANDBY, approves
 from robot_agent.storage import ConversationStore, StorageError
-from robot_agent.voice import SpeechTooLong, TranscriptionError
+from robot_agent.voice import UKRAINIAN_DIGITS, SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import (
     MAX_TRANSCRIPTION_FAILURES,
     VoiceLoop,
     wake_prompt,
     wake_request,
 )
-from robot_agent.voice_tools import shortcut
+from robot_agent.voice_tools import normalize, shortcut
 
 if TYPE_CHECKING:
     from robot_agent.duplex import DuplexVoice
+    from robot_agent.speaker import SpeakerModel
 
 REFUSAL = "Без підтвердження особи я не можу продовжити розмову."
+_ASK_LONGER = "Слухаю. Скажи свій запит повним реченням."
+_VOICE_REFUSAL = "Голос не підтверджено. Поклич мене ще раз."
+_CODE_PREFIX = "підтверджую код"
+# Catch delayed STT variants broadly. Only an exact answer can approve.
+_CODE_REPLY = re.compile(r"\b" + _CODE_PREFIX.replace(" ", r"[\W_]+") + r"\b")
 _GRACE = 3.0
 _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
@@ -50,11 +59,19 @@ class _Access:
     watch: FaceWatch
     rows: References
     next_check: float = 0.0
+    speaker: tuple[str, bytes] | None = field(init=False, repr=False, default=None)
+
+    def __post_init__(self):
+        if self.watch.owner is not None:
+            self.speaker = self.store.speaker_reference(self.watch.owner)
 
     def check(self) -> None:
         """Check the binding again inside each transaction before commit."""
         if self.store.face_references() != self.rows:
             raise PreviewError("Face references changed.")
+        owner = self.watch.owner
+        if owner is not None and self.store.speaker_reference(owner) != self.speaker:
+            raise PreviewError("Voice reference changed.")
         self.require_face()
         self.next_check = time.monotonic() + _RECHECK
 
@@ -78,6 +95,105 @@ class _Access:
             self.check()
 
 
+class _VoiceRejected(PreviewError):
+    """No speaker evidence can authorize this turn."""
+
+
+class _Stop(Exception):
+    """A local stop, regardless of who is speaking."""
+
+
+def _confirms(phrase: str, code: str) -> bool:
+    """Accept only the requested digits, written as numbers or spoken singly."""
+    words = " ".join(UKRAINIAN_DIGITS[int(digit)] for digit in code)
+    phrase = phrase.removeprefix("так ")
+    return any(
+        phrase == f"{_CODE_PREFIX} {form}" for form in (code, " ".join(code), words)
+    )
+
+
+@dataclass
+class _SpeakerCheck:
+    voice: "DuplexVoice"
+    access: _Access
+    model: "SpeakerModel"
+    enrolled: tuple[float, ...] = field(repr=False)
+    aliases: str
+    code: str = field(default="", init=False, repr=False)
+    verbs: str = field(default="", init=False, repr=False)
+
+    def ask(self, loop: VoiceLoop, question: str) -> str:
+        """A recorded fixed approval must not authorize a later proposal."""
+        if not loop.dialog.verbs:
+            return loop.ask(question)
+        self.verbs = loop.dialog.verbs
+        self.code = f"{randbelow(1000):03d}"
+        try:
+            hint = f" Для згоди скажи «Підтверджую код {self.code}»."
+            return loop.ask(question + hint)
+        finally:
+            self.code = self.verbs = ""
+
+    def verify(self) -> None:
+        from robot_agent.speaker import matches
+
+        pcm = self.voice.take_sample()
+        self.access.check()
+        if pcm is None or self.voice.capture.cancelled():
+            raise _VoiceRejected
+        try:
+            candidate = self.model.sample(pcm)
+        except PreviewError:
+            raise _VoiceRejected from None
+        self.access.check()
+        if self.voice.capture.cancelled() or not matches(self.enrolled, candidate):
+            raise _VoiceRejected
+
+    def checked_request(self, text: str) -> str:
+        """Repeated wake words never become a request or an approval."""
+        while (tail := wake_request(text, self.aliases)) is not None:
+            text = tail
+        command = shortcut(text)
+        if command and command.name == "stop_speech":
+            self.voice.take_sample()
+            raise _Stop
+        phrase = " ".join(normalize(text).replace(",", " ").split())
+        if phrase in {"", "так", "yes"}:
+            raise _VoiceRejected
+        self.verify()
+        if _CODE_REPLY.search(phrase):
+            if self.code and "?" not in text and _confirms(phrase, self.code):
+                return "так"
+            raise _VoiceRejected
+        if self.code and approves(text, self.verbs):
+            raise _VoiceRejected
+        return text
+
+    def listen(self, timeout, prompt="") -> str:
+        text = self.voice.listen_for_check(timeout, prompt)
+        return self.checked_request(text) if text else ""
+
+    def activate(self, request: str) -> str:
+        if request:
+            request = self.checked_request(request)
+        else:
+            # The wake word alone is never enough to read the profile.
+            self.voice.discard()
+            self.voice.speak(_ASK_LONGER)
+            after = time.monotonic()
+            text = self.voice.listen_for_check(CONFIRM_SECONDS)
+            if (
+                not text
+                or self.voice.capture.received < after
+                or time.monotonic() - after > CONFIRM_SECONDS
+            ):
+                raise _VoiceRejected
+            request = self.checked_request(text)
+        if normalize(request).replace(",", "") == "привіт давай поговоримо":
+            return ""
+        return request
+
+
 @dataclass
 class RegisteredVoice:
     voice: "DuplexVoice"
@@ -85,12 +201,13 @@ class RegisteredVoice:
     open_dialog: Callable[[UserProfile], Conversation]
     camera_index: int
     usage_untrusted: bool = False
+    _model: "SpeakerModel | None" = field(init=False, default=None, repr=False)
 
     def run(self, aliases: str, idle: int) -> None:
         failures = 0
         while True:
             try:
-                text = self.voice.listen(None, wake_prompt(aliases))
+                text = self.voice.listen_for_check(None, wake_prompt(aliases))
             except SpeechTooLong:
                 continue
             except TranscriptionError:
@@ -101,9 +218,11 @@ class RegisteredVoice:
             failures = 0
             request = wake_request(text, aliases)
             if request is None:
+                self.voice.take_sample()
                 continue
             cmd = shortcut(request)
             if cmd and cmd.name == "stop_speech":
+                self.voice.take_sample()
                 continue
             if self.encounter(request, aliases, idle):
                 return
@@ -120,9 +239,12 @@ class RegisteredVoice:
                 access.check()
                 if self.voice.capture.cancelled():
                     raise Interrupted
-                self.voice.discard()
                 if self._start(access, request, aliases, idle):
                     return True
+        except _Stop:
+            return False
+        except _VoiceRejected:
+            notice = _VOICE_REFUSAL
         except (
             PreviewError,
             StorageError,
@@ -150,7 +272,30 @@ class RegisteredVoice:
             raise Interrupted
         return answer
 
+    def _speaker(self, access: _Access, aliases: str) -> _SpeakerCheck | None:
+        if access.speaker is None:
+            return None
+        try:
+            from robot_agent.speaker import PIPELINE, SpeakerModel
+            from robot_agent.speaker_store import SpeakerVault
+
+            pipeline, payload = access.speaker
+            if pipeline != PIPELINE:
+                raise _VoiceRejected
+            vault = SpeakerVault(onboarding.key_directory())
+            vector = vault.open(access.watch.owner, pipeline, payload)
+            if self._model is None:
+                self._model = SpeakerModel()
+        except (ImportError, OSError, PreviewError):
+            self.voice.report("Check the local speaker installation and reference.")
+            raise _VoiceRejected from None
+        return _SpeakerCheck(self.voice, access, self._model, vector, aliases)
+
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
+        speaker = self._speaker(access, aliases)
+        if speaker:
+            request = speaker.activate(request)
+        self.voice.discard()
         owner = access.watch.owner
         if owner is None:
             # Enrollment changes the snapshot. Check presence until its commit.
@@ -176,6 +321,9 @@ class RegisteredVoice:
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
         loop.verify = access.check
+        if speaker:
+            loop.listen = speaker.listen
+            dialog.ask = partial(speaker.ask, loop)
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         try:
@@ -196,6 +344,9 @@ class RegisteredVoice:
                     self.voice.speak(message)
                 else:
                     loop.step(idle)
+            except _Stop:
+                loop.pending = None
+                loop.dialog.verbs = ""
             except Interrupted:
                 if not access.watch.valid():
                     welcome = ""
