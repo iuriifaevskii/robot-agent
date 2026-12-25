@@ -36,12 +36,16 @@ def create_profile(store: ConversationStore, display_name: str) -> str:
 
     The name is stripped. It is never the id and need not be unique.
     """
+    return store.create_user(validate_name(display_name))
+
+
+def validate_name(display_name: str) -> str:
     name = display_name.strip()
     if not name:
         raise InvalidDisplayName("The display name must not be empty.")
     if len(name) > MAX_DISPLAY_NAME_LENGTH:
         raise InvalidDisplayName(NAME_TOO_LONG)
-    return store.create_user(name)
+    return name
 
 
 def list_profiles(store: ConversationStore) -> list[UserProfile]:

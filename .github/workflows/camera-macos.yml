@@ -5,6 +5,11 @@ on:
     paths:
       - robot_agent/camera.py
       - robot_agent/tracking.py
+      - robot_agent/face*.py
+      - robot_agent/identity.py
+      - robot_agent/storage.py
+      - eval/face_eval.py
+      - tests/test_face*.py
       - requirements-camera.txt
       - scripts/setup-camera.sh
       - tests/test_camera.py
@@ -29,12 +34,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Verify the model and run YuNet on a synthetic image
+      - name: Verify YuNet and SFace and run inference on a synthetic image
         run: bash scripts/setup-camera.sh
       - name: Exercise the preview without camera access
         run: |
           .venv-camera/bin/python -m robot_agent.camera --help
+          .venv-camera/bin/python -m robot_agent.face_cli --help
+          .venv-camera/bin/python -m eval.face_eval --help
           .venv-camera/bin/python -m unittest tests.test_camera tests.test_tracking
+          .venv-camera/bin/python -m unittest discover -s tests -p 'test_face*.py'
           .venv-camera/bin/python - <<'PYTHON'
           from unittest.mock import patch
 
