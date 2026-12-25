@@ -3,6 +3,7 @@
 import os
 import stat
 import struct
+from contextlib import suppress
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -27,10 +28,8 @@ def _create_key(path: Path) -> None:
         output.write(AESGCM.generate_key(bit_length=256))
         output.flush()
         os.fsync(output.fileno())
-        try:
+        with suppress(FileExistsError):
             os.link(output.name, path)
-        except FileExistsError:
-            pass
 
 
 def _load_key(directory: Path, create: bool) -> bytes:

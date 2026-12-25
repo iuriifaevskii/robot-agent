@@ -146,8 +146,8 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 
 The text and voice modes in `cli` call the same conversation operation in
 `chat`. It calls `agent`, `memory`, `sessions` and `storage`. Lower modules
-never import `cli` or print. Only `cli` reads the chat environment. The camera
-entry point handles its own arguments and diagnostics.
+never import `cli` or print. The preview handles its own arguments. The face
+CLI shares `AGENT_DB_PATH` and can override it with `--db` for isolated trials.
 Split a module into a subpackage only when it no longer fits one clear responsibility.
 
 ## Voice on a computer and on Raspberry Pi
@@ -229,8 +229,7 @@ candidates the rest of that reply plays without voice interruption.
 
 ## Current implementation notes
 
-A snapshot as of PR #68, for the places where the code differs from the intent
-below. See [ROADMAP.md](ROADMAP.md) for per-step status.
+See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
 
 - Storage has `users`, `sessions`, `messages`, `summaries`, `memories`, `active_sessions`,
   `daily_usage`, `session_usage` and `drafts` (one failed-input draft per session).
@@ -238,7 +237,7 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   session (set by `/new` and `/resume`) so a restart reopens it. `daily_usage` holds
   device-wide daily counters; `session_usage` holds one row of counters per session,
   read and written only for a session the current user owns. Per-user usage is not
-  stored. No face reference table exists.
+  stored. The optional face CLI uses `face_references` for encrypted templates.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),

@@ -63,3 +63,29 @@ jobs:
               assert display.call_args.args[1].shape == (424, 640, 3)
               capture.return_value.release.assert_called_once()
           PYTHON
+      - name: Record synthetic CPU timings without a camera or personal data
+        run: |
+          .venv-camera/bin/python - <<'PYTHON'
+          import resource
+          import sys
+          from statistics import median
+          from time import perf_counter
+
+          import cv2
+          import numpy as np
+
+          from robot_agent.faces import FaceModel
+
+          model = FaceModel(cv2)
+          frame = np.random.default_rng(1).integers(0, 256, (360, 640, 3), dtype=np.uint8)
+          row = np.array([60, 50, 160, 180, 100, 100, 180, 100, 140, 140, 110, 180, 170, 180, 1], np.float32)
+          times = []
+          for _ in range(11):
+              start = perf_counter()
+              image, _ = model.observe(frame)
+              assert model.feature(image, row) is not None
+              times.append(1000 * (perf_counter() - start))
+          rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+          mib = rss / (1024**2 if sys.platform == "darwin" else 1024)
+          print(f"Synthetic CPU only: OpenCV {cv2.__version__}, median {median(times[1:]):.1f} ms, peak RSS {mib:.1f} MiB")
+          PYTHON
