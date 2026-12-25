@@ -263,21 +263,24 @@ Check volume, audio feedback, interruption and immediate local stop while
 the head is moving. Verify essential offline controls with the provider
 unavailable. Always require a deliberate wake for a new encounter.
 
-## 9. Recognize a presented object
+## 9. Answer a question about a presented or held object
 
-- Expose an on-demand identification tool (#110) for “What is this?” while one
-  object is held in front of the camera. Keep continuous cloud analysis off.
-- Recognize a limited documented set of categories using a validated local model.
-- On low confidence, say it is unknown or ask the user to reposition the object.
-- Send only the needed label/confidence to the conversational agent when relevant.
-- Keep tracking (#111) separate. Only an explicit follow request can engage
-  the calibrated movement path from #108. Stop locally on cancellation or
-  target loss. Object identification alone never moves the head.
-- Distinguish recognizing an object from proving which hand/person holds it;
-  multi-object hand association is later work.
+[Issue #110](https://github.com/iuriifaevskii/robot-agent/issues/110) can start on
+Mac after #141 without waiting for servos or displays. Use the shared
+[local vision path](ARCHITECTURE.md#on-demand-object-questions-110-planned).
+Validate on the 4 GB Pi alongside #144 and #145.
 
-**Done when:** supported objects can be named on request, and uncertain observations
-produce useful feedback rather than confident guesses.
+1. «Що це?» Ask for one object in clear view. Name a consistent supported
+   category using a short, local YOLO observation on request.
+2. «Що в мене в руці?» Match the verified person to a pose and wrist.
+   Reject background objects and other people's hands. Ask for a clearer
+   view or a small movement when contact is uncertain.
+3. «А зараз?» Reobserve the scene. Never reuse a stale detection, store a
+   personal fact automatically or start physical tracking. Only an explicit
+   follow request (#111) can use the calibrated motion path from #108.
+
+**Done when** the robot can name supported objects or explain uncertainty
+without losing the speaker, leaking camera data or delaying local stop.
 
 ## 10. Integrated robot-head MVP
 

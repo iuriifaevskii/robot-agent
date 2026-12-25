@@ -544,6 +544,49 @@ implements detection and tracking only.
    state and require a fresh wake. Keep stored history with its original owner.
    Final summaries remain explicit.
 
+## On-demand object questions (#110, planned)
+
+In the integrated robot, one camera owner supplies the latest **unmirrored**
+frame with a sequence number and monotonic timestamp. Mirror only the preview.
+Reuse that capture for faces, objects and pose. Keep a single pending question
+bound to the verified owner and turn. A clear local request can be answered
+without a provider round trip. A spoken paraphrase can use the same read-only
+tool. Neither path starts background object tracking or motor movement.
+
+| Task | Mac, ONNX Runtime CPU | Pi 5, HailoRT on Hailo-8L |
+| --- | --- | --- |
+| Object categories and boxes | [yolov8s.onnx][detector] | [yolov8s.hef][objects] |
+| Person and wrist keypoints | [yolov8s_pose.onnx][pose] | [yolov8s_pose.hef][poses] |
+
+[detector]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/hailo_model_zoo/cfg/networks/yolov8s.yaml
+[pose]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/hailo_model_zoo/cfg/networks/yolov8s_pose.yaml
+[objects]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/docs/public_models/HAILO8L/HAILO8L_object_detection.rst
+[poses]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/docs/public_models/HAILO8L/HAILO8L_pose_estimation.rst
+
+These are candidate pairs from Model Zoo v2.20.0. Check HailoRT and firmware
+compatibility on the board. Pin artifacts and labels. Match the 640×640
+input contract of each artifact. Account for color order, normalization,
+letterboxing and any embedded decoding or non-maximum suppression exactly
+once. Return boxes and keypoints in original frame coordinates. Compare
+decisions on identical examples across runtimes, allowing for quantization.
+
+1. For a single presented item, check a guided region across a short burst.
+   For an in-hand question, associate one pose with the verified face before
+   considering objects near that person's visible wrist. Match results from
+   the same frame. Ignore background detections and bystanders.
+2. Require consistent evidence. A box near a wrist alone cannot prove contact.
+   If uncertain, ask the person to move the item slightly with their hand and
+   check for shared motion. Abstain on unresolved overlap or an unsupported class.
+3. Run one bounded inference at a time between identity checks. Keep speech,
+   interruption and fresh face observations responsive. On overload, stop the
+   query. Discard late results on cancellation, expiry or lost identity.
+   Keep images, keypoints and boxes local. A short-lived label can support a
+   follow-up in this encounter. A new visual question needs a fresh observation.
+4. Compare against voice plus faces alone on Mac and on the 4 GB Pi. Measure
+   wrong-person selections, abstentions, p95 answer latency, peak RAM, audio
+   drops and gaps in face checks. Compare the smaller YOLOv8n on both platforms
+   if the detector competes with voice or identity checks.
+
 ## Verification as features are implemented
 
 Future behavior issues should cover user isolation, stable identity after restart,
