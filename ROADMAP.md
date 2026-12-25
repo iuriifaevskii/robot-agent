@@ -22,11 +22,12 @@ The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand
 Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
 speaker, small screen and an Arduino for the head servo.
 
-**Current priority.** After the [Mac camera preview](docs/mac-camera.md),
-test [local enrollment and matching](docs/local-faces.md) before connecting
-the voice agent to registered profiles. Existing voice
-device checks (#103 and #104) can proceed independently. Keep the working
-terminal, voice and Pi boot paths available while developing vision.
+**Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
+with two consenting people, one at a time. Check refusal, enrollment, owner
+isolation, interruptions and returning greetings (#140–#142). Keep measuring
+face matching and Ukrainian speech accuracy. Voice device checks (#103 and
+#104) can proceed independently. The terminal, ordinary voice and Pi boot
+paths still start with the development profile.
 
 ## 1. Usable text agent on a computer
 
@@ -210,10 +211,11 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 ## 5. Mac camera and registered conversations
 
 The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
-run independently of voice. Real-person calibration and Pi measurements for
-steps 2 and 3 remain open. Steps 4 and 5 will gate registered voice sessions.
-Use the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
-before opening any personal context.
+run independently of voice. Try steps 4–6 with `python -m robot_agent --registered`
+and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
+Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
+when testing loss and recovery. Real-person calibration, off-camera speaker
+verification and Pi measurements remain open.
 
 | Order | Issue | Observable result |
 | --- | --- | --- |
@@ -227,8 +229,9 @@ before opening any personal context.
 | 8 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
 | 9 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
 
-Use #107 to measure local Ukrainian name and consent accuracy before accepting
-spoken enrollment. Keep names editable and require explicit confirmation.
+Use #107 to measure false confirmations and name errors in the Ukrainian
+setup dialogue before wider use. Confirm each name aloud. A trusted operator
+can adjust the spoken greeting separately from the profile.
 The only pre-verification dialogue is local setup or clarification. Local stop
 remains available. There is no guest session or fallback to the development user.
 

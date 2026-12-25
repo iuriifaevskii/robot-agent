@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
@@ -78,6 +78,10 @@ class Capture:
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
+        self.discard_before = float("-inf")
+        self._input_boundary = self.discard_before
+        self.permitted: Callable[[], bool] | None = None
+        self.poll_access: Callable[[], None] | None = None
         self.doubtful = False
         self.evidence = 0
 
@@ -93,6 +97,8 @@ class Capture:
     def _supersede(self) -> None:
         """A person is talking. Cancel the operation before this clip."""
         self.doubtful = False
+        if self.started < self.discard_before:
+            return
         self.latest.set()
         self.latest = Event()
 
@@ -106,10 +112,16 @@ class Capture:
         if self.evidence >= PERSON_FRAMES:
             self._supersede()
 
+    def blocked(self) -> bool:
+        """Only read the camera's in-memory permission in the audio callback."""
+        return self.permitted is not None and not self.permitted()
+
     def cancelled(self) -> bool:
         if self.failed.is_set():
             raise VoiceError("Voice capture failed. Check the input device and VAD.")
-        return self.active.is_set()
+        if self.poll_access:
+            self.poll_access()
+        return self.active.is_set() or self.blocked()
 
     def receive(self, data, frames, timing, status):
         if status.input_overflow:
@@ -137,6 +149,12 @@ class Capture:
                 self.failed.set()
 
     def process(self, timestamp: float, data: bytes):
+        boundary = self.discard_before
+        if self._input_boundary != boundary and timestamp >= boundary:
+            self._input_boundary = boundary
+            # Only the VAD worker owns these samples. Keep the onset timestamp
+            # of ongoing speech so it still gets discarded when it ends.
+            self.segmenter.pre.clear()
         cleaned = self.reference.clean(pcm_samples(data))
         clip = self.segmenter.feed(cleaned, timestamp)
         if self.doubtful:
@@ -150,16 +168,24 @@ class Capture:
     def take(self) -> tuple[bytes, bool] | None:
         """Return a finished clip and whether it may be speaker echo."""
         try:
-            self.received, pcm, self.active, doubtful = self.clips.get(timeout=0.05)
+            started, pcm, active, doubtful = self.clips.get(timeout=0.05)
         except Empty:
             return None
+        if started < self.discard_before:
+            self.active = active
+            return None
+        self.received, self.active = started, active
         return pcm, doubtful
 
     def next_clip(self, timeout: float | None) -> tuple[bytes, bool] | None:
         deadline = time.monotonic() + timeout if timeout is not None else None
         while deadline is None or time.monotonic() < deadline or self.active.is_set():
             self.cancelled()
+            if self.blocked():
+                raise Interrupted
             if (item := self.take()) is not None:
+                if self.blocked():
+                    raise Interrupted
                 return item
         return None
 
@@ -210,11 +236,22 @@ class DuplexVoice:
         self.spoken = ""
         self.heard = ""
 
+    def discard(self) -> None:
+        """Drop pending and in-flight speech that began in an earlier context."""
+        self.spoken = self.heard = ""
+        self.capture.discard_before = time.monotonic()
+        self.capture.active = self.capture.latest
+        while not self.capture.clips.empty():
+            with suppress(Empty):
+                self.capture.clips.get_nowait()
+
     def listen(self, timeout=None, prompt: str = "") -> str:
         """Return recognized words, or an empty string only after the timeout.
 
         A cough or another sound without words does not end the wait.
         """
+        if self.capture.blocked():
+            raise Interrupted
         if self.heard:
             text, self.heard = self.heard, ""
             return text
@@ -228,6 +265,8 @@ class DuplexVoice:
             if not pcm and not doubtful:
                 raise SpeechTooLong("Speech exceeded the capture limit.")
             text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+            if self.capture.blocked():
+                raise Interrupted
             if doubtful:
                 text = self.short_command(text, self.spoken)
             if text:
@@ -303,7 +342,11 @@ class DuplexVoice:
         fill = _audio_callback(clip, cues, audio)
 
         def callback(out, frames, timing, status):
-            if self.capture.active.is_set() or self.capture.failed.is_set():
+            if (
+                self.capture.active.is_set()
+                or self.capture.failed.is_set()
+                or self.capture.blocked()
+            ):
                 out[:] = bytes(len(out))
                 raise audio.CallbackAbort
             try:

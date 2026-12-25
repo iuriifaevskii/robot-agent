@@ -10,8 +10,10 @@ from dotenv import dotenv_values
 
 from robot_agent.camera import PreviewError
 from robot_agent.face_capture import capture
-from robot_agent.faces import MIN_SCORE, PIPELINE, match, reference, similarity
+from robot_agent.faces import PIPELINE, match
 from robot_agent.identity import InvalidDisplayName, validate_name
+from robot_agent.onboarding import checked_reference
+from robot_agent.onboarding import key_directory as _key_directory
 from robot_agent.storage import StorageError, connect
 
 
@@ -69,12 +71,8 @@ def _enroll(store, args, cv, vault_type):
         "until removed with forget? Only proceed with the person's consent."
     )
     samples = capture(cv, args.camera, enroll=True)
-    vector = reference(samples)
     vault = vault_type(_key_directory(), create=not rows)
-    for row in rows:
-        existing = vault.open(*row)
-        if max(similarity(v, existing) for v in [*samples, vector]) >= MIN_SCORE:
-            raise PreviewError("Possible duplicate face. Check existing profiles.")
+    vector = checked_reference(vault, samples, rows)
     linked = store.enroll_face(
         user_id=owner,
         display_name=None if owner else name,
@@ -83,10 +81,6 @@ def _enroll(store, args, cv, vault_type):
         expected=rows,
     )
     sys.stdout.write(f"Face linked to {linked}. No chat started.\n")
-
-
-def _key_directory():
-    return Path.home() / ".robot-agent"
 
 
 def _identify(store, args, cv, vault_type):

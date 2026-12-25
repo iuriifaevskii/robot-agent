@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -41,7 +42,7 @@ from robot_agent.sessions import (
     resume_session,
 )
 from robot_agent.spoken import LISTENING, STANDBY, WAITING
-from robot_agent.storage import StorageError, connect
+from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import (
     MAX_REQUESTS_SETTING,
     MAX_SESSION_REQUESTS_SETTING,
@@ -161,12 +162,15 @@ def _report(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def main(*, voice: bool = False) -> None:
+def main(*, voice: bool = False, registered: bool = False) -> None:
     load_dotenv()
     # pydantic-ai prints a startup banner on the first request; hide it unless
     # the operator already set the variable.
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
-    limits = _request_limits(voice=voice)
+    limits = _request_limits(voice=voice or registered)
+    if registered:
+        _registered_voice(limits)
+        return
     budget = _daily_budget()
     session_budget = _session_budget()
     save_failed_input = _save_failed_input()
@@ -218,8 +222,11 @@ def _open_chat(
     budget: DailyBudget = NO_BUDGET,
     session_budget: SessionBudget = NO_SESSION_BUDGET,
     save_failed_input: bool = False,
+    *,
+    store: ConversationStore | None = None,
 ) -> ActiveChat:
-    store = connect(_database_path())
+    if store is None:
+        store = connect(_database_path())
     session_id = open_session(store, profile.user_id, profile.display_name)
     history = store.load_recent(profile.user_id, session_id, history_limit)
     return ActiveChat(
@@ -703,14 +710,18 @@ def _flag(name: str) -> bool:
     return bool(_parse_limit(_LimitSpec(name, 0, 0, 1, "0 or 1")))
 
 
-def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
-    device = os.getenv("AGENT_MOUTH_PORT", "").strip()
-    limits = replace(limits, voice_profiles=_flag("AGENT_VOICE_PROFILES"))
-    models = (
+def _voice_models():
+    return (
         Path(os.getenv("AGENT_WHISPER_MODEL") or DEFAULT_WHISPER_MODEL).expanduser(),
         Path(os.getenv("AGENT_PIPER_MODEL") or DEFAULT_PIPER_MODEL).expanduser(),
         os.getenv("AGENT_STT_LANGUAGE", "uk").strip() or "uk",
     )
+
+
+def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
+    device = os.getenv("AGENT_MOUTH_PORT", "").strip()
+    limits = replace(limits, voice_profiles=_flag("AGENT_VOICE_PROFILES"))
+    models = _voice_models()
     try:
         if _flag("AGENT_HANDS_FREE"):
             voice = LocalVoice(*models)
@@ -729,7 +740,8 @@ def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
         _report("Voice stopped.")
 
 
-def _hands_free(engine, device, dialog):
+@contextmanager
+def _duplex(engine, device):
     try:
         import_module("onnxruntime")
         import_module("sounddevice")
@@ -759,9 +771,6 @@ def _hands_free(engine, device, dialog):
         mouth_player(device, _report) as player,
         microphone(config, model) as capture,
     ):
-        dialog.limits = replace(
-            dialog.limits, runner=runner, cancelled=capture.cancelled
-        )
         voice = DuplexVoice(
             engine,
             capture,
@@ -775,4 +784,55 @@ def _hands_free(engine, device, dialog):
             voice.prepare(WAITING)
         except (Interrupted, VoiceError):
             _report("The waiting cue is not ready yet. Voice will continue.")
+        yield voice, runner, aliases, idle
+
+
+def _hands_free(engine, device, dialog):
+    with _duplex(engine, device) as (voice, runner, aliases, idle):
+        dialog.limits = replace(
+            dialog.limits, runner=runner, cancelled=voice.capture.cancelled
+        )
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)
+
+
+def _registered_voice(limits: ModelLimits) -> None:
+    from robot_agent.registered import RegisteredVoice
+
+    index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
+    device = os.getenv("AGENT_MOUTH_PORT", "").strip()
+    budget, session, drafts = _daily_budget(), _session_budget(), _save_failed_input()
+    try:
+        engine = LocalVoice(*_voice_models())
+        engine.check()
+        with (
+            closing(connect(_database_path())) as store,
+            _duplex(engine, device) as (voice, runner, aliases, idle),
+        ):
+            guarded = replace(
+                limits,
+                runner=runner,
+                cancelled=voice.capture.cancelled,
+                voice_profiles=False,
+            )
+
+            def open_dialog(profile: UserProfile) -> Conversation:
+                chat = _open_chat(
+                    profile,
+                    limits.max_history_turns,
+                    budget,
+                    session,
+                    drafts,
+                    store=store,
+                )
+                chat.missing_config = _missing_env()
+                # No detached task can outlive this verified encounter.
+                chat.allow_background_summary = False
+                return Conversation(chat, guarded, os.getenv("OPENAI_MODEL", ""))
+
+            _show("Registered standby. Local microphone on. Camera opens on wake.")
+            RegisteredVoice(voice, store, open_dialog, index).run(aliases, idle)
+    except (VoiceError, StorageError) as exc:
+        _report(str(exc))
+        raise SystemExit(1) from exc
+    except KeyboardInterrupt:
+        _report("Voice stopped.")

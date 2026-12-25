@@ -214,3 +214,84 @@ def test_frame_uses_microphone_time_before_end_of_prompt(monkeypatch):
     capture.receive(_block(5000), FRAME, timing, SimpleNamespace(input_overflow=False))
     timestamp, _ = capture.frames.get_nowait()
     assert timestamp == pytest.approx(9.96)
+
+
+def test_identity_loss_interrupts_before_taking_a_queued_approval():
+    capture = _detector()
+    capture.permitted = lambda: False
+    capture.clips.put_nowait((1, b"approval", capture.active, False))
+    with pytest.raises(Interrupted):
+        capture.next_clip(1)
+
+
+def test_owner_change_discards_queued_and_in_progress_approvals():
+    capture = _detector()
+    engine = Mock()
+    engine.transcribe_pcm.return_value = "new question"
+    duplex = DuplexVoice(engine, capture, None)
+    duplex.heard = "yes"
+    duplex.spoken = "private reply"
+    for value in [5000] * 4 + [0] * 20:
+        capture.process(1, _block(value))
+    for _ in range(4):
+        capture.process(2, _block(6000))
+
+    duplex.discard()
+    assert not duplex.heard and not duplex.spoken
+    assert not capture.cancelled()
+    # A clip started before revocation can finish after the new owner wakes.
+    for _ in range(20):
+        capture.process(capture.discard_before + 1, _block(0))
+    for value in [7000] * 4 + [0] * 20:
+        capture.process(capture.discard_before + 2, _block(value))
+    assert duplex.listen(1) == "new question"
+    engine.transcribe_pcm.assert_called_once()
+    pcm = engine.transcribe_pcm.call_args.args[0]
+    assert _block(7000) in pcm
+    assert _block(5000) not in pcm and _block(6000) not in pcm
+
+
+def test_identity_loss_silences_real_output_callback_and_stops_mouth(tmp_path):
+    capture = _detector()
+    capture.permitted = Mock(return_value=True)
+    audio = FakeAudio(Clock())
+    audio.CallbackAbort = RuntimeError
+    path = tmp_path / "out.wav"
+    write_wav(path, 57)
+    stream = Mock()
+    player = Mock()
+
+    def open_stream(*, callback, **_settings):
+        def start():
+            capture.poll_access = Mock()
+            timing = SimpleNamespace(currentTime=1, outputBufferDacTime=1.1)
+            out = bytearray(16)
+            callback(out, 8, timing, None)
+            capture.permitted.return_value = False
+            out[:] = b"x" * len(out)
+            with pytest.raises(audio.CallbackAbort):
+                callback(out, 8, timing, None)
+            assert not any(out)
+            capture.poll_access.assert_not_called()
+
+        stream.start.side_effect = start
+        return stream
+
+    audio.RawOutputStream = open_stream
+    with pytest.raises(Interrupted):
+        DuplexVoice(None, capture, player).play(mouth._read_clip(path), audio)
+    stream.abort.assert_called_once()
+    stream.close.assert_called_once()
+    player.send.assert_called_once_with(mouth.STOP)
+
+
+def test_onset_before_discard_confirmed_late_does_not_block_idle_timeout():
+    capture = _detector()
+    capture.process(1, _block(5000))
+    duplex = DuplexVoice(Mock(), capture, None)
+    duplex.discard()
+    for value in [5000] * 3 + [0] * 20:
+        capture.process(capture.discard_before + 1, _block(value))
+    assert capture.take() is None
+    assert not capture.cancelled()
+    assert capture.next_clip(0) is None

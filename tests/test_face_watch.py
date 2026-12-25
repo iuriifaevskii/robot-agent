@@ -1,0 +1,146 @@
+import sys
+from threading import Event
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from robot_agent import face_watch
+from robot_agent.camera import PreviewError
+from robot_agent.faces import DIMENSION, SAMPLES, normalize
+
+_A = normalize([1, 0] + [0] * (DIMENSION - 2))
+_B = normalize([0, 1] + [0] * (DIMENSION - 2))
+_WEAK = normalize([0.46, 0.89] + [0] * (DIMENSION - 2))
+
+
+class FaceWatchTests(TestCase):
+    def setUp(self):
+        self.camera = Mock()
+        self.cv = Mock(error=ValueError)
+        self.cv.VideoCapture.return_value = self.camera
+        self.enterContext(patch.dict(sys.modules, cv2=self.cv))
+        self.model = self.enterContext(patch.object(face_watch, "FaceModel"))
+        self.enterContext(patch.object(face_watch, "_INTERVAL", 0.003))
+        self.enterContext(patch.object(face_watch, "_START_TIMEOUT", 1))
+        self.watch = face_watch.FaceWatch(0, {"a": _A, "b": _B})
+        self.frame = Mock(size=1)
+        self.vector = _A
+        self.rows = [1]
+
+        def read():
+            self.watch._stop.wait(0.002)
+            return True, self.frame
+
+        self.camera.read.side_effect = read
+        self.model.return_value.observe.side_effect = lambda _: (self.frame, self.rows)
+        self.model.return_value.feature.side_effect = lambda *_: self.vector
+
+    def wait_for(self, condition):
+        with self.watch._changed:
+            self.assertTrue(self.watch._changed.wait_for(condition, 1))
+
+    def test_wake_known_pause_on_bystander_only_resume_same_owner(self):
+        with self.watch as current:
+            self.assertEqual(current.owner, "a")
+            self.assertTrue(current.valid())
+            self.rows = [1, 2]
+            self.wait_for(lambda: not current.valid())
+            self.rows = [1]
+            self.wait_for(lambda: len(current._recent) == SAMPLES)
+            self.assertFalse(current.valid())
+            self.assertTrue(current.resume(1))
+            self.assertTrue(current.valid())
+            self.vector = _B
+            self.wait_for(lambda: not current.valid())
+            self.assertFalse(current.resume(1))
+            self.assertEqual(current.owner, "a")
+        self.assertFalse(current.valid())
+        self.camera.release.assert_called_once()
+
+    def test_unknown_samples_must_be_fresh_and_lost_consent_cannot_resume(self):
+        self.watch = face_watch.FaceWatch(0, {"b": _B})
+        with self.watch as current:
+            self.assertIsNone(current.owner)
+            start = face_watch.monotonic()
+            self.assertEqual(current.samples(), [_A] * SAMPLES)
+            self.assertGreaterEqual(current._recent[0][0], start)
+            self.vector = _B
+            with self.assertRaises(PreviewError):
+                current.samples()
+            self.assertFalse(current.valid())
+            self.assertFalse(current.resume(1))
+
+    def test_consent_binds_the_new_owner_for_revalidation(self):
+        self.watch = face_watch.FaceWatch(0, {})
+        with self.watch as current:
+            current.samples()
+            current.bind_enrolled("new", _A)
+            self.assertEqual(current.owner, "new")
+            self.rows = []
+            self.wait_for(lambda: not current.valid())
+            self.rows = [1]
+            self.assertTrue(current.resume(1))
+
+    def test_multiple_faces_or_failing_camera_prevent_selection_and_release(self):
+        self.rows = [1, 2]
+        with self.assertRaises(PreviewError), self.watch:
+            self.fail("Ambiguous wake")
+        self.model.return_value.feature.assert_not_called()
+        self.watch = face_watch.FaceWatch(0, {})
+        self.camera.read.side_effect = None
+        self.camera.read.return_value = False, None
+        with self.assertRaises(PreviewError), self.watch:
+            self.fail("Camera unavailable")
+        self.assertEqual(self.camera.release.call_count, 2)
+
+    def test_weak_or_competing_match_is_never_a_new_person(self):
+        feature = self.model.return_value.feature
+        for known in ({"a": _A}, {"a": _A, "b": _A}):
+            with self.subTest(known_count=len(known)):
+                self.watch = face_watch.FaceWatch(0, known)
+                self.vector = _WEAK if len(known) == 1 else _A
+                feature.reset_mock()
+                with self.assertRaises(PreviewError), self.watch:
+                    self.fail("Ambiguous identity")
+                self.assertEqual(feature.call_count, 2 * SAMPLES)
+
+    def test_competing_matches_resolve_only_after_a_full_second_window(self):
+        tie = normalize([1, 1] + [0] * (DIMENSION - 2))
+        first = iter([tie] * SAMPLES)
+        feature = self.model.return_value.feature
+        feature.side_effect = lambda *_: next(first, _A)
+        with self.watch as current:
+            self.assertEqual(current.owner, "a")
+            self.assertGreaterEqual(feature.call_count, 2 * SAMPLES)
+
+    def test_retry_cannot_fall_back_to_unknown_or_survive_a_change_or_gap(self):
+        for vector, delay in ((_B, 0), (_A, 0), (None, 0), (_WEAK, 1)):
+            with self.subTest(vector=vector and vector[0], delay=delay):
+                watch = face_watch.FaceWatch(0, {"a": _A})
+                stamp = face_watch.monotonic()
+                for _ in range(SAMPLES):
+                    watch._observe(_WEAK, stamp)
+                self.assertFalse(watch.valid())
+                with (
+                    patch.object(face_watch, "monotonic", return_value=stamp + delay),
+                    self.assertRaises(PreviewError),
+                ):
+                    for _ in range(SAMPLES if vector == _B else 1):
+                        watch._observe(vector, stamp + delay)
+                self.assertFalse(watch.valid())
+
+    def test_stalled_capture_expires_without_a_worker_notification(self):
+        unblock = Event()
+        with patch.object(face_watch, "_STALE", 0.1), self.watch as current:
+            try:
+                self.camera.read.side_effect = lambda: (unblock.wait(1), self.frame)
+                self.assertFalse(unblock.wait(0.15))
+                self.assertFalse(current.valid())
+                self.assertFalse(current.resume(0))
+            finally:
+                unblock.set()
+
+    def test_missing_model_fails_closed_before_opening_camera(self):
+        self.model.side_effect = PreviewError("Model unavailable")
+        with self.assertRaises(PreviewError), self.watch:
+            self.fail("Missing model")
+        self.cv.VideoCapture.assert_not_called()
