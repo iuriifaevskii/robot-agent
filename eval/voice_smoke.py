@@ -11,7 +11,14 @@ from robot_agent import onboarding
 from robot_agent.voice import SAMPLE_RATE, LocalVoice
 
 PHRASE = "Привіт, мене звати Олена. Я живу в Україні."
-REFUSALS = ("ні.", "Скасуй реєстрацію.")
+AGREEMENTS = (
+    "Так.",
+    "Так, погоджуюся.",
+    "Підтверджую.",
+    "Так, я згоден.",
+    "Так, я згодна.",
+)
+REFUSALS = ("ні.", "Скасуй реєстрацію.", "Стоп, стоп, стоп.")
 
 
 def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
@@ -47,9 +54,11 @@ def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
 
 def _check_replies(voice: LocalVoice, directory: Path) -> None:
     """Report synthetic misses without treating a Piper voice as a human benchmark."""
-    for phrase in ("Так.", "Так, погоджуюся.", "Підтверджую.", *REFUSALS):
+    correct = 0
+    for phrase in (*AGREEMENTS, *REFUSALS):
         with TemporaryDirectory(dir=directory) as tmp:
             clips = _detect(_synthesize(voice, Path(tmp), phrase), short_reply=True)
+        text = ""
         if not clips:
             result = "no speech detected"
         elif len(clips) > 1:
@@ -62,9 +71,16 @@ def _check_replies(voice: LocalVoice, directory: Path) -> None:
                 result = "declined"
             else:
                 result = "unclear words" if text else "empty transcript"
-        print(f"Synthetic reply «{phrase}» -> {result}")
+        # Only the generated fixtures enter this diagnostic. No microphone input.
+        print(f"Synthetic reply «{phrase}» -> {text!r} -> {result}")
         if phrase in REFUSALS and result == "confirmed":
             raise SystemExit("A synthetic refusal was mistaken for consent.")
+        expected = "confirmed" if phrase in AGREEMENTS else "declined"
+        correct += result == expected
+    total = len(AGREEMENTS) + len(REFUSALS)
+    print(f"Synthetic replies classified correctly: {correct}/{total}.")
+    if correct < total:
+        print("Some replies were missed. Check the individual results above.")
 
 
 def main() -> None:
