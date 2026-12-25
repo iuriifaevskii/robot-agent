@@ -98,6 +98,7 @@ class ModelLimits:
     max_model_requests: int = DEFAULT_MAX_MODEL_REQUESTS
     style: ConversationStyle = field(default_factory=ConversationStyle)
     voice_profiles: bool = False
+    object_question: bool = False
     runner: asyncio.Runner | None = None
     cancelled: Callable[[], bool] | None = None
     # Called repeatedly on the main thread while a cancellable request runs.
@@ -146,8 +147,12 @@ def run_model(
     # and rejects an oversized request before generation.
     model_agent = Agent(
         f"openai:{model_name}",
-        tools=[current_local_time],
-        output_type=voice_outputs(limits.voice_profiles) if limits.style.voice else str,
+        tools=[] if limits.object_question else [current_local_time],
+        output_type=(
+            voice_outputs(limits.voice_profiles, objects=limits.object_question)
+            if limits.style.voice
+            else str
+        ),
         instructions=limits.style.instructions,
     )
     result, sent = _run_chat(model_agent, request, outgoing, limits)

@@ -159,6 +159,9 @@ def complete_turn(
         return None
     _record_usage(chat, reply.usage)
     limits.check_active()
+    if limits.object_question and reply.text != Command("identify_object"):
+        # A provider cannot supply the result of a local observation.
+        return Command("clarify_object")
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     collect_summary(chat)

@@ -34,13 +34,16 @@ from robot_agent.sessions import (
 from robot_agent.storage import StorageError
 from robot_agent.voice_tools import (
     Command,
+    ObjectQuestion,
     direct_request,
     normalize,
+    object_question,
     profile_command,
     shortcut,
 )
 
 CHOICE_SECONDS = 60
+OBJECT_SECONDS = 15
 CONFIRM_SECONDS = 10
 PAGE_SIZE = 5
 WAIT_SECONDS = 4
@@ -172,6 +175,8 @@ class Conversation:
     choices: list[Choice] = field(default_factory=list)
     choice_context: tuple = ()
     expires: float = 0
+    look: Callable[[bool], str] | None = field(default=None, repr=False)
+    object_followup: tuple[bool, float] | None = None
 
     @property
     def owner(self) -> tuple[str, str]:
@@ -179,11 +184,13 @@ class Conversation:
 
     def reset(self) -> None:
         self.last_reply = ""
+        self.object_followup = None
         self.choices.clear()
         self.choice_context = ()
 
     def respond(self, text: str) -> str | None:
         """Resolve the current request once. Model text is never parsed as a tool."""
+        previous, self.object_followup = self.object_followup, None
         if text.lstrip().startswith("/"):
             self.chat.report("Spoken slash commands are ignored.")
             return None
@@ -192,11 +199,40 @@ class Conversation:
         if short_answer and not self.last_reply.rstrip().endswith("?"):
             return None
         direct = not short_answer and direct_request(text)
+        if (
+            self.look
+            and direct
+            and (question := object_question(text))
+            and (previous is not None or question.held is not None)
+        ):
+            return self._object_answer(text, question, previous)
         result = shortcut(text) if direct else None
         if result is None:
             result = self._converse(text)
         self.limits.check_active()
         return self._finish(result, text)
+
+    def _object_answer(
+        self,
+        text: str,
+        question: ObjectQuestion,
+        previous: tuple[bool, float] | None,
+    ) -> str:
+        self.reset()
+        held = question.held
+        if held is None:
+            if previous is None or time.monotonic() >= previous[1]:
+                return "Уточни, що показуєш. Предмет у руці чи в центрі кадру?"
+            held = previous[0]
+        if question.paraphrase and not self.chat.missing_config:
+            result = self._converse(text, objects=True)
+            if result != Command("identify_object"):
+                return result if isinstance(result, str) else spoken.UNCLEAR_REQUEST
+        self.limits.check_active()
+        reply = self.look(held)
+        self.limits.check_active()
+        self.object_followup = held, time.monotonic() + OBJECT_SECONDS
+        return reply
 
     def _finish(self, result: str | Command, text: str) -> str | None:
         if not isinstance(result, Command):
@@ -205,9 +241,9 @@ class Conversation:
             return spoken.UNCLEAR_REQUEST
         return self._dispatch(result)
 
-    def _converse(self, text: str) -> str | Command:
+    def _converse(self, text: str, *, objects: bool = False) -> str | Command:
         """Return the model's reply or action, or a spoken reason for having none."""
-        limits = self.limits
+        limits = replace(self.limits, object_question=True) if objects else self.limits
         if self.cue:
             limits = replace(limits, on_wait=_once_after(WAIT_SECONDS, self.cue))
         try:

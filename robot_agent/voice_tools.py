@@ -58,7 +58,16 @@ def _edit(text: str, target: str = "") -> Command:
     return Command("propose_memory_update", target.strip(), text.strip())
 
 
-def voice_outputs(profiles: bool) -> list:
+def voice_outputs(profiles: bool, *, objects: bool = False) -> list:
+    if objects:
+        return [
+            _simple("clarify_object", "Ask for a clearer request if uncertain."),
+            _simple(
+                "identify_object",
+                "For a request to identify the item being shown or held, ask the "
+                "local camera to check it once. Never guess the result.",
+            ),
+        ]
     outputs = [
         str,
         *(_simple(name, desc) for name, desc in _CONTROLS.items()),
@@ -89,6 +98,41 @@ def voice_outputs(profiles: bool) -> list:
 def normalize(text: str) -> str:
     folded = text.casefold().replace("\u2019", "'").replace("\u02bc", "'")
     return " ".join(folded.split()).strip(" .!?,…")
+
+
+@dataclass(frozen=True)
+class ObjectQuestion:
+    held: bool | None  # None repeats the previous question with a new observation.
+    paraphrase: bool = False
+
+
+def object_question(text: str) -> ObjectQuestion | None:
+    """Only registered voice uses these phrases. Never inspect quoted examples."""
+    phrase = " ".join(normalize(text).replace(",", " ").split())
+    if phrase in {"а зараз", "а тепер", "а зараз подивись ще раз будь ласка"}:
+        return ObjectQuestion(None)
+    phrase = re.sub(r"^а (?:зараз )?", "", phrase)
+    phrase = re.sub(r"^(?:скажи |підкажи )?(?:будь ласка )?", "", phrase)
+    phrase = phrase.removesuffix(" будь ласка")
+    if phrase in {"що це", "що це таке", "що я показую", "що я тобі показую"}:
+        return ObjectQuestion(False)
+    if re.fullmatch(
+        r"що (?:(?:в|у) мене (?:в|у) ру(?:ці|ках)|"
+        r"я (?:зараз )?тримаю(?: (?:в|у) ру(?:ці|ках))?)",
+        phrase,
+    ):
+        return ObjectQuestion(True)
+    # Only a direct question about the present scene can offer a tool.
+    # The transcript determines the stricter in-hand mode, never the model.
+    match = re.fullmatch(
+        r"(?:(?:чи )?можеш )?(?:розпізнати|визначити|назвати|вгадати|"
+        r"розпізнай|визнач|назви|вгадай) (?:що|який предмет|предмет який) "
+        r"я (?:тобі )?(?:зараз )?(показую|тримаю)(?: [ву] ру(?:ці|ках))?",
+        phrase,
+    )
+    if match:
+        return ObjectQuestion("тримаю" in phrase or " ру" in phrase, paraphrase=True)
+    return None
 
 
 def direct_request(text: str) -> bool:

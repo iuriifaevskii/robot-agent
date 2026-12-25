@@ -15,7 +15,7 @@ import numpy as np
 import onnxruntime as ort
 
 from robot_agent.objects import Box
-from robot_agent.objects_runtime import DETECTOR, POSE, ObjectModels
+from robot_agent.objects_runtime import DETECTOR, POSE, ObjectModels, verified_bytes
 
 # Hailo Model Zoo v2.20.0, full ONNX exports before device-specific processing.
 base = "https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/"
@@ -29,9 +29,13 @@ with TemporaryDirectory(dir=root) as folder:
     staging = Path(folder)
     for (name, expected), url in sources:
         local = root / name
-        if local.is_file() and hashlib.sha256(local.read_bytes()).hexdigest() == expected:
-            (staging / name).write_bytes(local.read_bytes())
-            continue
+        if local.is_file():
+            try:
+                (staging / name).write_bytes(verified_bytes(local, expected))
+            except ValueError:
+                pass
+            else:
+                continue
         archive = staging / "download.zip"
         subprocess.run(
             ["curl", "-fsSL", "--retry", "2", "--max-time", "180", "--max-filesize",

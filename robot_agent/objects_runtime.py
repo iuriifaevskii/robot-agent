@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -20,18 +21,24 @@ POSE = (
     "a717661f682d4c4746fe5baff9ef73d651472e62ae13ed825bb1194d7db9965f",
 )
 UNAVAILABLE = "Локальне розпізнавання предметів зараз недоступне."
-_TOO_SLOW = "Не встиг роздивитися предмет. Запитай ще раз."
+_TOO_SLOW = "Потрібно більше часу. Покажи предмет ще раз."
 _TIMEOUT = 3.5
 _POLL = 0.02
+
+
+def verified_bytes(path: Path, expected: str) -> bytes:
+    with path.open("rb") as source:
+        data = source.read(60_000_001)
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("Unexpected YOLO model checksum.")
+    return data
 
 
 def _load(root: Path, model: tuple[str, str]):
     import onnxruntime as ort
 
     name, expected = model
-    data = (root / name).read_bytes()
-    if hashlib.sha256(data).hexdigest() != expected:
-        raise ValueError("Unexpected YOLO model checksum.")
+    data = verified_bytes(root / name, expected)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
     options.inter_op_num_threads = 1
@@ -69,6 +76,42 @@ class ObjectModels:
         return Scene(face, items, poses)
 
 
+@dataclass
+class _Request:
+    ready: Event = field(default_factory=Event)
+    begin: Event = field(default_factory=Event)
+    stop: Event = field(default_factory=Event)
+    done: Event = field(default_factory=Event)
+    deadline: float = field(default_factory=lambda: monotonic() + _TIMEOUT)
+    answer: str | None = field(default=None, repr=False)
+
+    def cancelled(self) -> bool:
+        return self.stop.is_set() or monotonic() >= self.deadline
+
+    def wait(self, watch: FaceWatch, check_active, cue) -> str:
+        try:
+            while not self.done.wait(_POLL) and not self.cancelled():
+                check_active()
+                if self.ready.is_set() and not self.begin.is_set():
+                    # Only prompt for motion once both models are ready.
+                    cue()
+                    check_active()
+                    self.deadline = monotonic() + _TIMEOUT
+                    self.begin.set()
+            check_active()
+            if not watch.valid():
+                raise Interrupted
+            if self.cancelled():
+                return _TOO_SLOW
+            if self.answer is None:
+                raise Interrupted
+            return self.answer
+        finally:
+            # Native work may drain but can never supply a later answer.
+            self.stop.set()
+            self.begin.set()
+
+
 class ObjectReader:
     """Share immutable models across encounters, never frames or answers."""
 
@@ -76,9 +119,9 @@ class ObjectReader:
         self._models: ObjectModels | None = None
         self._busy = Lock()
 
-    def _burst(self, watch: FaceWatch, held: bool, cancelled: Callable[[], bool]):
+    def _burst(self, watch: FaceWatch, held: bool, request: _Request):
         def check():
-            if cancelled() or not watch.valid():
+            if request.cancelled() or not watch.valid():
                 raise Interrupted
 
         check()
@@ -87,66 +130,66 @@ class ObjectReader:
         if held:
             check()
             self._models.load_pose()
+            check()
+            request.ready.set()
+            request.begin.wait()
         scenes = []
         for _ in range(BURST):
             check()
-            after = monotonic()
-            stamp, image, face = watch.next_frame(after, cancelled)
-            if stamp <= after or monotonic() - stamp >= FRAME_MAX_AGE:
-                return _TOO_SLOW
-            scenes.append(self._models.observe(image, face, held, check))
-            del image
-            check()
-            if monotonic() - stamp >= FRAME_MAX_AGE:
-                return _TOO_SLOW
+            scenes.append(self._scene(watch, held, request, check))
         return decide(scenes, held=held)
 
+    def _scene(self, watch, held, request, check):
+        after = monotonic()
+        stamp, image, face = watch.next_frame(after, request.cancelled)
+
+        def fresh():
+            check()
+            if stamp <= after or monotonic() - stamp >= FRAME_MAX_AGE:
+                raise TimeoutError
+
+        fresh()
+        scene = self._models.observe(image, face, held, fresh)
+        fresh()
+        return scene
+
+    def _work(self, watch: FaceWatch, held: bool, request: _Request) -> None:
+        try:
+            request.answer = self._burst(watch, held, request)
+        except Interrupted:
+            pass
+        except TimeoutError:
+            request.answer = _TOO_SLOW
+        except Exception:
+            # Never propagate native runtime diagnostics, paths or images to voice.
+            request.answer = UNAVAILABLE
+        finally:
+            self._busy.release()
+            request.done.set()
+
     def ask(
-        self, watch: FaceWatch, held: bool, check_active: Callable[[], None]
+        self,
+        watch: FaceWatch,
+        held: bool,
+        check_active: Callable[[], None],
+        cue: Callable[[], None],
     ) -> str:
         """Poll on the voice thread so native inference cannot delay local stop."""
         check_active()
         if watch.owner is None or not watch.valid():
             raise Interrupted
-        stop, done = Event(), Event()
-        deadline = monotonic() + _TIMEOUT
-        answer = None
-
-        def cancelled():
-            return stop.is_set() or monotonic() >= deadline
-
-        def work():
-            nonlocal answer
-            try:
-                answer = self._burst(watch, held, cancelled)
-            except Interrupted:
-                pass
-            except Exception:
-                # OpenCV and ONNX Runtime wheels expose different native errors.
-                # Do not relay paths, tensors or runtime diagnostics to voice.
-                answer = UNAVAILABLE
-            finally:
-                self._busy.release()
-                done.set()
-
+        request = _Request()
+        worker = Thread(
+            target=self._work,
+            args=(watch, held, request),
+            name="object-question",
+            daemon=True,
+        )
         if not self._busy.acquire(blocking=False):
             return _TOO_SLOW
         try:
-            Thread(target=work, name="object-question", daemon=True).start()
+            worker.start()
         except RuntimeError:
             self._busy.release()
             return UNAVAILABLE
-        try:
-            while not done.wait(_POLL) and not cancelled():
-                check_active()
-            check_active()
-            if not watch.valid():
-                raise Interrupted
-            if cancelled():
-                return _TOO_SLOW
-            if answer is None:
-                raise Interrupted
-            return answer
-        finally:
-            # A late native call can drain, but cannot publish or start a new run.
-            stop.set()
+        return request.wait(watch, check_active, cue)

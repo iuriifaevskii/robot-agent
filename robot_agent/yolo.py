@@ -129,7 +129,7 @@ def decode_items(output: np.ndarray, transform: Transform) -> list[Item]:
         x2, y2 = transform.point(*corners[2:])
         if x2 <= 0 or y2 <= 0 or x1 >= 1 or y1 >= 1:
             continue
-        visible = 0 < x1 and 0 < y1 and x2 < 1 and y2 < 1
+        visible = x1 > 0 and y1 > 0 and x2 < 1 and y2 < 1
         box = Box(max(0, x1), max(0, y1), min(1, x2), min(1, y2))
         items.append(Item(box, LABELS.get(category, "") if visible else ""))
     return items

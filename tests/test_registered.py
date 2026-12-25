@@ -427,3 +427,77 @@ def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled, reply
     devices.run((f"Робот, {reply}", b"owner"))
     assert not devices.store.list_sessions(owner)
     devices.provider.assert_not_called()
+
+
+def test_registered_object_questions_are_local_and_never_replay(devices, monkeypatch):
+    _configure(monkeypatch)
+    owner = devices.known()
+    look = Mock(side_effect=["телефон", "чашка"])
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run(
+        "Що це?",
+        "Робот, скажи, будь ласка, що це?",
+        "А зараз?",
+        "Повтори",
+        "",
+    )
+    assert devices.spoken == ["телефон", "чашка", "Ще немає відповіді.", STANDBY]
+    assert [call.args[:2] for call in look.call_args_list] == [
+        (devices.watch, False),
+        (devices.watch, False),
+    ]
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 0
+    assert not devices.store.list_memories(owner)
+    assert devices.store.load_draft(owner, session) is None
+    devices.provider.assert_not_called()
+
+
+def test_hand_recheck_needs_verified_speech(devices, enrolled, monkeypatch):
+    look = Mock(return_value="відповідь")
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run(
+        ("Робот, що в мене в руці?", b"owner"),
+        ("А зараз подивись ще раз, будь ласка", b"owner"),
+        ("А зараз, що я показую?", b"owner"),
+        ("Що я зараз тримаю?", b"other"),
+    )
+    assert [call.args[1] for call in look.call_args_list] == [True, True, False]
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    devices.provider.assert_not_called()
+
+
+def test_no_visual_reply_after_loss_or_on_a_new_wake(devices, monkeypatch):
+    devices.known()
+
+    def lose_face(*_):
+        devices.watch.valid.return_value = False
+        return "телефон"
+
+    def resume(_seconds):
+        devices.watch.valid.return_value = True
+        return True
+
+    devices.watch.resume.side_effect = resume
+    look = Mock(side_effect=lose_face)
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, що в мене у руці?", "Повтори", "", "Робот, повтори", "")
+    assert devices.spoken == ["Ще немає відповіді.", STANDBY] * 2
+    look.assert_called_once()
+    devices.provider.assert_not_called()
+
+
+def test_model_guess_cannot_replace_a_local_observation(devices, monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setenv("AGENT_SESSION_MAX_REQUESTS", "5")
+    owner = devices.known()
+    devices.provider.side_effect = None
+    devices.provider.return_value = ModelReply("телефон", [], [], UsageCounts(1, 2, 3))
+    look = Mock()
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, можеш визначити, що я тримаю?", "Повтори", "")
+    assert "телефон" not in devices.spoken
+    look.assert_not_called()
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.session_usage(owner, session) == (1, 2, 3)
+    assert devices.store.turn_count(owner, session) == 0
