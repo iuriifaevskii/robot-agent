@@ -1,5 +1,6 @@
 """One locally verified hands-free encounter per wake, with no default user."""
 
+import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -34,6 +35,8 @@ REFUSAL = "Без підтвердження особи я не можу про�
 _ASK_LONGER = "Слухаю. Скажи свій запит повним реченням."
 _VOICE_REFUSAL = "Голос не підтверджено. Поклич мене ще раз."
 _CODE_PREFIX = "підтверджую код"
+# Catch delayed STT variants broadly. Only an exact answer can approve.
+_CODE_REPLY = re.compile(r"\bпідтверджую[\W_]+код\b")
 _GRACE = 3.0
 _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
@@ -158,7 +161,7 @@ class _SpeakerCheck:
         if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
         self.verify()
-        if _CODE_PREFIX in phrase:
+        if _CODE_REPLY.search(phrase):
             if self.code and "?" not in text and _confirms(phrase, self.code):
                 return "так"
             raise _VoiceRejected

@@ -413,8 +413,17 @@ def test_stale_or_uncertain_approval_cannot_write(devices, enrolled, answer):
     devices.provider.assert_not_called()
 
 
-def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled):
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Підтверджую код 372",
+        "Підтверджую. Код 372",
+        "Підтверджую: код 372",
+        "Підтверджую — код три сім два",
+    ],
+)
+def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled, reply):
     owner, _ = enrolled
-    devices.run(("Робот, підтверджую код 372", b"owner"))
+    devices.run((f"Робот, {reply}", b"owner"))
     assert not devices.store.list_sessions(owner)
     devices.provider.assert_not_called()
