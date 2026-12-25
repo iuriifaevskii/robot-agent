@@ -1,6 +1,6 @@
 # Architecture intent
 
-These are boundaries for future implementation, not a description of completed code.
+This document distinguishes current entry points from planned robot behavior.
 Follow [ROADMAP.md](ROADMAP.md) in order and introduce each component only when its
 feature is requested. Keep Python, PydanticAI, OpenAI API and SQLite as the foundation.
 
@@ -10,7 +10,23 @@ Develop and test on macOS today. Design for the **Raspberry Pi 5 (4 GB RAM)**
 from the start. The owner has a **Raspberry Pi Camera Module 3** and a
 **Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L)**. On-device validation is pending.
 
-### Planned local vision path
+### Standalone Mac preview (#138)
+
+The [Mac preview](docs/mac-camera.md) runs YuNet locally in a dedicated OpenCV
+process with a 640-pixel maximum edge and a 15 FPS processing limit.
+Frames stay in memory. The detector returns rectangles. The tracker assigns
+short-lived IDs by overlap and highlights one provisional target after three
+consecutive unambiguous frames. A brief miss keeps the track for less than
+0.75 seconds without drawing a stale box. If the target expires or competing
+matches make its path ambiguous, clear focus. Wait for a reset or an empty
+scene with all tracks expired before acquiring again.
+
+Two people can occupy the same position. A track ID proves neither identity
+nor who is speaking. The preview runs independently of text and voice, even
+when both processes are open. It never starts the microphone, selects a user,
+stores images or templates, opens a chat database or contacts OpenAI.
+
+### Planned local vision path on Pi
 
 ```mermaid
 flowchart TD
@@ -19,15 +35,20 @@ flowchart TD
     Prep -->|Compatible model| Hailo["Hailo-8L via M.2 HAT+"]
     Hailo --> Decode["Interpret detections on Pi CPU"]
     Decode --> Observation["Local observation"]
-    Observation --> Agent["Conversation logic on Pi 5"]
+    Observation --> Match["Local identity check"]
+    Wake["Deliberate wake"] --> Access{"Verified owner?"}
+    Match --> Access
+    Access -->|Yes| Agent["Open owner's conversation"]
+    Access -->|No| Prompt["Local setup or refusal"]
 ```
 
-For example, an object query can pass a label and confidence to the conversation
-logic. Keep frames local. OpenAI handles conversational inference. Evaluate each
-vision model separately before assigning it to the accelerator.
+After verification, an on-demand object query can pass a label and confidence
+to the conversation logic. Keep frames local. OpenAI handles conversational
+inference. Evaluate each vision model separately before assigning it to the
+accelerator.
 
-- **On Mac**, use recorded frames or sample observations to test processing and
-  conversation logic. Keep Pi camera and Hailo imports inside Pi-specific code
+- **On Mac**, exercise the camera locally and use synthetic observations for
+  repeatable tests. Keep Pi camera and Hailo imports inside Pi-specific code
   so terminal and voice modes can run without those drivers.
 - **On Pi**, verify camera capture and a compatible model independently, then run
   them alongside voice and SQLite. Measure peak RAM and response time under
@@ -74,6 +95,8 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
   commands.py   application-owned choices, confirmation and action handlers
+  camera.py     standalone Mac camera, local face detection and debug preview
+  tracking.py   geometric association and temporary visual focus
   detection.py  local Silero VAD, segmentation and speaker reference
   spoken.py     fixed spoken phrases and parsing of short spoken answers
   background.py one blocking provider call off the main thread (summaries)
@@ -104,7 +127,8 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 
 The text and voice modes in `cli` call the same conversation operation in
 `chat`. It calls `agent`, `memory`, `sessions` and `storage`. Lower modules
-never import `cli` or print. Only `cli` reads the environment and talks to the terminal.
+never import `cli` or print. Only `cli` reads the chat environment. The camera
+entry point handles its own arguments and diagnostics.
 Split a module into a subpackage only when it no longer fits one clear responsibility.
 
 ## Voice on a computer and on Raspberry Pi
@@ -236,18 +260,18 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
 
 - `user_id` is a stable internal identifier, independent of the person's name,
   face embedding, camera tracking ID and current session.
-- Initially one resolver returns a fixed ID such as `local-user` and a display name.
-  Pass that identity explicitly rather than embedding the constant in every operation.
-- When storage arrives, create the default profile once and reuse it after restarts.
-  Later enrollment can attach a face to this same profile without losing its history.
+- Today the text and voice CLI resolve `local-user` and open its chat before
+  listening. The standalone preview leaves this development path unchanged.
+  Future registered robot mode must wait for verification before calling
+  `_open_chat`. It must never fall back to the development profile.
 - Manual selection and recognition resolve identities before entering the agent.
   The model must not choose or override the ID used by data-access tools.
 - A session belongs to exactly one user. Messages and summaries belong to a session;
   long-term memories belong to a user.
 - Check ownership for listing, resuming, searching, reading, updating and deleting.
   Bind tools to trusted application context, not model-supplied owner identifiers.
-- Guest interactions use an isolated temporary identity/session; they must not fall
-  back to the fixed development user. Do not retain a guest's personal memory by default.
+- Only a registered owner can start a robot conversation. Unverified visitors
+  can use the local setup dialogue or stop the robot. They get no chat session.
 
 ## Logical SQLite model
 
@@ -262,7 +286,7 @@ or final SQL schema; use explicit keys/relationships and add indexes when needed
 | Summary | Session-linked summary with the last covered message position | Context compaction |
 | Memory | `memory_id`, owning `user_id`, content and provenance | Explicit memory tools |
 | Usage | Session/user usage plus device-wide daily counters | API limits |
-| Face reference | Local enrollment data linked to an existing `user_id` | Face recognition |
+| Face reference | Removable, versioned local template linked to a stable `user_id` | Explicit enrollment (#109) |
 
 Preserve PydanticAI's supported serialization, including tool requests and results.
 Session message order must be explicit and deterministic. Summaries need a coverage
@@ -416,6 +440,8 @@ decides whether to execute it after the original model run ends.
 The confirmation column applies to speech. Profile tools require explicit
 `AGENT_VOICE_PROFILES=1` on a trusted device. This gives anyone within earshot
 local profile administration rights. Other commands act on the active profile.
+In future registered robot mode, disable these development profile tools.
+Enrollment and profile linking must follow the local identity checks below.
 
 | CLI equivalent | Tool | Example after activation | Ask first? |
 | --- | --- | --- | --- |
@@ -476,9 +502,9 @@ never trigger a paid summary.
   logs, SQLite content, commits or model-visible tool results. Log only the minimum
   operational details needed to diagnose failures; do not log raw audio, video or
   transcripts by default.
-- Keep raw audio, video and face references local by default. Send only the data needed
-  for an explicitly selected cloud feature; do not upload continuous audio/video or
-  retain raw media unless a feature specifically requires it and defines deletion.
+- Keep camera frames and biometric references local. Exclude them from chat,
+  history, prompts and logs. Never retain raw enrollment media. Send audio
+  only for an explicitly selected cloud speech feature outside identity checks.
 - Model output must never go directly to a shell, arbitrary network call or actuator.
   Tools and local actions use an allowlist, validated arguments and trusted application
   context. Arduino enforces movement bounds and safe link-loss behavior independently.
@@ -487,25 +513,36 @@ never trigger a paid summary.
 
 ## Recognition and conversation lifecycle
 
-Face detection answers whether/where a face is present. Recognition attempts to
-resolve a registered `user_id`. Neither alone proves that someone wants to converse
-or that a visible face is the person currently speaking.
+The following behavior is planned for registered robot mode. The Mac preview
+implements detection and tracking only.
 
-Once the later voice/vision stages exist:
-
-1. Observe presence and a stable identity candidate.
-2. Begin a session after deliberate activation; resolve ambiguity explicitly or
-   use guest mode without personal memory.
-3. Bind the session to that user. Brief tracking loss does not end it immediately.
-4. Do not reassign ownership when another person appears. An explicit handover ends
-   or pauses the old session and starts/selects a session for the new user.
-5. Goodbye or sustained inactivity/absence ends the interaction and returns to
-   standby. Keep final summaries explicit by default. A later encounter can start
-   a new session with the same user's long-term memory.
-
-Start with one active conversation. Keep face enrollment local and separate from
-general conversation history. Choose recognition thresholds and speech/vision models
-after hardware validation; do not assume every model runs on the Hailo accelerator.
+1. **Match locally (#139, #109).** Validate preprocessing, model versions and
+   thresholds on Mac and the Pi. Compare compatible templates only. Require
+   fresh enrollment if compatibility is unknown. Never enroll a passerby or
+   silently update a reference from camera observations.
+2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake, a
+   single stable unknown face can enter local setup. Ask for explicit consent
+   before enrollment, confirm the name and commit the profile and reference
+   together. Linking an existing profile requires separate local authorization.
+   A name or wake phrase cannot authorize a link.
+3. **Refuse locally.** On refusal, timeout, unavailable camera or unresolved
+   ambiguity, discard pending samples and speech. Explain once, for example
+   «Без підтвердження особи я не можу продовжити розмову», then return to
+   standby. No anonymous chat, transcript, draft, memory or provider request.
+4. **Bind one owner (#141, #142).** Only a verified match unlocks the owner's
+   session, history, tools and saved facts. Greet at most once per encounter.
+   Dispatch a request spoken with the wake word once if already verified.
+   Discard pre-enrollment requests. Sensitive actions need additional local
+   authorization beyond a face match.
+5. **Pause on uncertainty.** Another face never changes the owner. On lost
+   identity or unclear speech attribution, block disclosure and writes at once,
+   stop playback and invalidate approvals, replay, queued audio and late results.
+   Keep local stop available. Optional local voice verification (#143) requires separate
+   consent and may corroborate an active match. It cannot open a profile.
+6. **Resume or end.** Only the same reverified owner may resume within a short
+   grace period. After timeout, a different match or goodbye, clear interaction
+   state and require a fresh wake. Keep stored history with its original owner.
+   Final summaries remain explicit.
 
 ## Verification as features are implemented
 
@@ -513,5 +550,5 @@ Future behavior issues should cover user isolation, stable identity after restar
 session ownership, complete tool histories, summary coverage/failure, input/output
 limits, budget exhaustion, untrusted inputs, data deletion and local commands without
 OpenAI. Hardware issues add explicit device scenarios.
-Use fake API/model and hardware boundaries in automated tests; live API calls remain
-opt-in. This documentation change itself introduces no runtime behavior.
+Use fake API, model and hardware boundaries in automated tests. Live API calls
+remain opt-in. Record Mac camera checks separately from on-device Pi results.

@@ -1,0 +1,33 @@
+name: macOS camera smoke
+
+on:
+  pull_request:
+    paths:
+      - robot_agent/camera.py
+      - robot_agent/tracking.py
+      - requirements-camera.txt
+      - scripts/setup-camera.sh
+      - tests/test_camera.py
+      - tests/test_tracking.py
+      - .github/workflows/camera-macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  local-detector:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify the model and run YuNet on a synthetic image
+        run: bash scripts/setup-camera.sh
+      - name: Exercise the preview without camera access
+        run: |
+          .venv-camera/bin/python -m robot_agent.camera --help
+          .venv-camera/bin/python -m unittest tests.test_camera tests.test_tracking
