@@ -16,6 +16,7 @@ from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
+from robot_agent.objects_runtime import ObjectReader
 from robot_agent.spoken import STANDBY, approves
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.voice import UKRAINIAN_DIGITS, SpeechTooLong, TranscriptionError
@@ -202,6 +203,7 @@ class RegisteredVoice:
     camera_index: int
     usage_untrusted: bool = False
     _model: "SpeakerModel | None" = field(init=False, default=None, repr=False)
+    _objects: ObjectReader = field(init=False, default_factory=ObjectReader, repr=False)
 
     def run(self, aliases: str, idle: int) -> None:
         failures = 0
@@ -317,6 +319,7 @@ class RegisteredVoice:
         access.check()
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
+        dialog.look = partial(self._look, access)
         dialog.chat.usage_untrusted = self.usage_untrusted
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
@@ -333,6 +336,21 @@ class RegisteredVoice:
             self.usage_untrusted = dialog.chat.usage_untrusted
         return dialog.done
 
+    def _look(self, access: _Access, held: bool) -> str:
+        access.check()
+
+        def check_active():
+            # Right after the cue a short stop may still be classified as
+            # possible echo. Yield to the listener without consuming that clip.
+            capture = self.voice.capture
+            if capture.cancelled() or capture.doubtful or not capture.clips.empty():
+                raise Interrupted
+
+        def cue():
+            self.voice.speak("Повільно посунь руку разом із предметом.")
+
+        return self._objects.ask(access.watch, held, check_active, cue)
+
     def _active(
         self, access: _Access, loop: VoiceLoop, welcome: str, idle: int
     ) -> None:
@@ -347,6 +365,7 @@ class RegisteredVoice:
             except _Stop:
                 loop.pending = None
                 loop.dialog.verbs = ""
+                loop.dialog.object_followup = None
             except Interrupted:
                 if not access.watch.valid():
                     welcome = ""

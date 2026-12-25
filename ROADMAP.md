@@ -26,8 +26,10 @@ speaker, small screen and an Arduino for the head servo.
 with two consenting people, one at a time. Check refusal, enrollment, owner
 isolation, interruptions and returning greetings (#140–#142). With separate
 consent, [test speaker verification](docs/local-speaker.md) against a second
-voice, overlap and playback (#143). Keep measuring face matching and
-Ukrainian speech accuracy. Voice device checks (#103 and #104) can proceed
+voice, overlap and playback (#143). Capture live face calibration in #139
+and combined acceptance for #109, #141 and #143 in #145. Test the
+[Mac object questions](docs/local-objects.md) while tracking face continuity
+and Ukrainian speech accuracy. Voice device checks (#103 and #104) can proceed
 independently. The terminal, ordinary voice and Pi boot paths still start
 with the development profile.
 
@@ -277,18 +279,20 @@ unavailable. Always require a deliberate wake for a new encounter.
 
 ## 9. Answer a question about a presented or held object
 
-[Issue #110](https://github.com/iuriifaevskii/robot-agent/issues/110) can start on
-Mac after #141 without waiting for servos or displays. Use the shared
-[local vision path](ARCHITECTURE.md#on-demand-object-questions-110-planned).
-Validate on the 4 GB Pi alongside #144 and #145.
+The [Mac trial](docs/local-objects.md) runs inside registered voice after
+#141. It shares the [verified camera](ARCHITECTURE.md#on-demand-object-questions-110).
+Keep [#110](https://github.com/iuriifaevskii/robot-agent/issues/110) open
+for live evaluation, Hailo-8L parity and validation alongside #144 and #145
+on the 4 GB Pi.
 
-1. «Що це?» Ask for one object in clear view. Name a consistent supported
+1. #150 «Що це?» Ask for one object in clear view. Name a consistent supported
    category using a short, local YOLO observation on request.
-2. «Що в мене в руці?» Match the verified person to a pose and wrist.
+2. #151 «Що в мене в руці?» Match the verified person to a pose and wrist.
    Reject background objects and other people's hands. Ask for a clearer
    view or a small movement when contact is uncertain.
-3. «А зараз?» Reobserve the scene. Never reuse a stale detection, store a
-   personal fact automatically or start physical tracking. Only an explicit
+3. «А зараз?» Reobserve within 15 seconds using the previous question type.
+   Never reuse a stale detection, store a personal fact automatically or
+   start physical tracking. Only an explicit
    follow request (#111) can use the calibrated motion path from #108.
 
 **Done when** the robot can name supported objects or explain uncertainty

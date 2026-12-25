@@ -474,3 +474,40 @@ def test_barging_into_readback_keeps_decisions_out_of_chat(dialog, monkeypatch, 
     complete.assert_not_called()
     assert room.spoken == ["Зберегти факт «чай»?", "Продовжити?"]
     assert not facts(dialog)
+
+
+def test_only_explicit_paraphrase_can_offer_the_local_object_tool(dialog, monkeypatch):
+    _configure(monkeypatch)
+    dialog.chat.missing_config = ()
+    dialog.look = Mock(return_value="Схоже, це телефон.")
+    calls = []
+
+    def respond(_messages, info):
+        tools = {tool.name for tool in info.output_tools}
+        calls.append(tools)
+        if "identify_object" in tools:
+            return ModelResponse(parts=[ToolCallPart("identify_object", {}, "one")])
+        return ModelResponse(parts=[TextPart("ok")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(respond))
+    for phrase in ("Не визначай, що я тримаю", "Переклади «Що це?»", "А зараз?"):
+        assert dialog.respond(phrase) == "ok"
+    assert all("identify_object" not in names for names in calls)
+    dialog.look.assert_not_called()
+    assert dialog.respond("Визнач, який предмет я тримаю?") == "Схоже, це телефон."
+    assert calls[-1] == {"identify_object", "clarify_object"}
+    assert len(calls) == 4
+    dialog.look.assert_called_once_with(True)
+    assert "телефон" not in str(dialog.chat.history)
+
+
+def test_object_followup_expires_and_cannot_cross_sessions(dialog, monkeypatch):
+    monkeypatch.setattr("robot_agent.commands.OBJECT_SECONDS", 0)
+    dialog.look = Mock(return_value="чашка")
+    assert dialog.respond("Що я зараз тримаю в руці?") == "чашка"
+    assert "Уточни" in dialog.respond("А зараз?")
+    monkeypatch.setattr("robot_agent.commands.OBJECT_SECONDS", 15)
+    assert dialog.respond("Що це?") == "чашка"
+    dialog.respond("Почни нову розмову")
+    assert dialog.respond("А зараз?") != "чашка"
+    assert dialog.look.call_count == 2

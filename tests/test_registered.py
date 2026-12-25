@@ -8,10 +8,10 @@ from unittest.mock import Mock
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
-from robot_agent import chat, cli, onboarding, registered, speaker
+from robot_agent import chat, cli, objects_runtime, onboarding, registered, speaker
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
-from robot_agent.detection import Detection
+from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
@@ -426,4 +426,114 @@ def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled, reply
     owner, _ = enrolled
     devices.run((f"Робот, {reply}", b"owner"))
     assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()
+
+
+def test_registered_object_questions_are_local_and_never_replay(devices, monkeypatch):
+    _configure(monkeypatch)
+    owner = devices.known()
+    look = Mock(side_effect=["телефон", "чашка"])
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run(
+        "Що це?",
+        "Робот, скажи, будь ласка, що це?",
+        "А зараз?",
+        "Повтори",
+        "",
+    )
+    assert devices.spoken == ["телефон", "чашка", "Ще немає відповіді.", STANDBY]
+    assert [call.args[:2] for call in look.call_args_list] == [
+        (devices.watch, False),
+        (devices.watch, False),
+    ]
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 0
+    assert not devices.store.list_memories(owner)
+    assert devices.store.load_draft(owner, session) is None
+    devices.provider.assert_not_called()
+
+
+def test_hand_recheck_needs_verified_speech(devices, enrolled, monkeypatch):
+    look = Mock(return_value="відповідь")
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run(
+        ("Робот, що в мене в руці?", b"owner"),
+        ("А зараз подивись ще раз, будь ласка", b"owner"),
+        ("А зараз, що я показую?", b"owner"),
+        ("Що я зараз тримаю?", b"other"),
+    )
+    assert [call.args[1] for call in look.call_args_list] == [True, True, False]
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    devices.provider.assert_not_called()
+
+
+def test_no_visual_reply_after_loss_or_on_a_new_wake(devices, monkeypatch):
+    devices.known()
+
+    def lose_face(*_):
+        devices.watch.valid.return_value = False
+        return "телефон"
+
+    def resume(_seconds):
+        devices.watch.valid.return_value = True
+        return True
+
+    devices.watch.resume.side_effect = resume
+    look = Mock(side_effect=lose_face)
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, що в мене у руці?", "Повтори", "", "Робот, повтори", "")
+    assert devices.spoken == ["Ще немає відповіді.", STANDBY] * 2
+    look.assert_called_once()
+    devices.provider.assert_not_called()
+
+
+def test_model_guess_cannot_replace_a_local_observation(devices, monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setenv("AGENT_SESSION_MAX_REQUESTS", "5")
+    owner = devices.known()
+    devices.provider.side_effect = None
+    devices.provider.return_value = ModelReply("телефон", [], [], UsageCounts(1, 2, 3))
+    look = Mock()
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, можеш визначити, що я тримаю?", "Повтори", "")
+    assert "телефон" not in devices.spoken
+    look.assert_not_called()
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.session_usage(owner, session) == (1, 2, 3)
+    assert devices.store.turn_count(owner, session) == 0
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_short_stop_in_echo_tail_cancels_before_a_label(devices, monkeypatch, complete):
+    devices.known()
+    monkeypatch.setattr(objects_runtime, "ObjectModels", Mock())
+    capture = devices.voice.capture
+    capture.segmenter.score = lambda audio: float(audio.any())
+
+    def speak(text):
+        devices.spoken.append(text)
+        if "посунь" not in text:
+            return
+        end = time.monotonic()
+        capture.gate.audible_until = end
+        capture.gate.end()
+        sounds = [5000] * 8 + ([0] * 22 if complete else [])
+        for i, value in enumerate(sounds):
+            block = value.to_bytes(2, "little") * FRAME
+            capture.process(end + 0.05 + i * FRAME_MS / 1000, block)
+        assert not capture.cancelled()
+
+    def stop():
+        if complete:
+            pcm, doubtful = capture.take()
+            assert pcm and doubtful
+        else:
+            assert capture.doubtful
+        return "Стоп"
+
+    devices.voice.speak = speak
+    devices.run("Робот, подивись, що в моїй руці?", stop, "")
+    devices.watch.next_frame.assert_not_called()
+    assert len(devices.spoken) == 2
+    assert devices.spoken[-1] == STANDBY
     devices.provider.assert_not_called()

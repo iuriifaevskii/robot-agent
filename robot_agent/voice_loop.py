@@ -172,7 +172,9 @@ class VoiceLoop:
         if self.verify:
             self.verify()
         if reply:
-            self.dialog.last_reply = reply
+            # A new visual question always needs a fresh observation.
+            if self.dialog.object_followup is None:
+                self.dialog.last_reply = reply
             self._speak(reply)
 
     def manual(self, read: Callable[[], str | None]) -> None:
@@ -267,6 +269,7 @@ class VoiceLoop:
         if text is None:
             text = self._listen(idle)
         if text is None:
+            self.dialog.object_followup = None
             return
         if not text:
             self.reading_prompt = False
@@ -276,8 +279,10 @@ class VoiceLoop:
         try:
             self._handle_speech(text)
         except Interrupted:
+            self.dialog.object_followup = None
             self.show("Interrupted. Listening.")
         except VoiceError as exc:
+            self.dialog.object_followup = None
             # A simultaneous onset must still reach the next listen.
             # Permanent input failures surface there and close the device.
             self.report(f"{exc} Try an explicit replay or exit.")

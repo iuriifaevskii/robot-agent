@@ -1,4 +1,5 @@
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -6,6 +7,8 @@ from unittest.mock import Mock, patch
 from robot_agent import face_watch
 from robot_agent.camera import PreviewError
 from robot_agent.faces import DIMENSION, SAMPLES, normalize
+from robot_agent.interrupt import Interrupted
+from robot_agent.objects import Box
 
 _A = normalize([1, 0] + [0] * (DIMENSION - 2))
 _B = normalize([0, 1] + [0] * (DIMENSION - 2))
@@ -60,6 +63,8 @@ class FaceWatchTests(TestCase):
         self.watch = face_watch.FaceWatch(0, {"b": _B})
         with self.watch as current:
             self.assertIsNone(current.owner)
+            with self.assertRaises(Interrupted):
+                current.next_frame(0, lambda: False)
             start = face_watch.monotonic()
             self.assertEqual(current.samples(), [_A] * SAMPLES)
             self.assertGreaterEqual(current._recent[0][0], start)
@@ -137,14 +142,54 @@ class FaceWatchTests(TestCase):
 
     def test_stalled_capture_expires_without_a_worker_notification(self):
         unblock = Event()
-        with patch.object(face_watch, "_STALE", 0.1), self.watch as current:
+        with patch.object(face_watch, "FRAME_MAX_AGE", 0.1), self.watch as current:
             try:
                 self.camera.read.side_effect = lambda: (unblock.wait(1), self.frame)
-                self.assertFalse(unblock.wait(0.15))
+                with self.assertRaises(Interrupted):
+                    current.next_frame(face_watch.monotonic() + 1, lambda: False)
                 self.assertFalse(current.valid())
                 self.assertFalse(current.resume(0))
             finally:
                 unblock.set()
+
+    def test_object_query_receives_only_fresh_unmirrored_verified_frames(self):
+        image = Mock(shape=(320, 640, 3))
+        model = self.model.return_value
+        model.observe.side_effect = lambda _: (image, [[64, 32, 128, 80]])
+        with self.watch as current:
+            after = face_watch.monotonic() + 0.01
+            for _ in range(2):
+                stamp, frame, face = current.next_frame(after, lambda: False)
+                self.assertGreater(stamp, after)
+                self.assertIs(frame, image)
+                self.assertEqual(face, Box(0.1, 0.1, 0.3, 0.35))
+                after = stamp
+        self.cv.VideoCapture.assert_called_once_with(0)
+
+    def test_one_waiter_only_and_pending_query_ends_on_cancel_or_loss(self):
+        started = Event()
+        cancel = Event()
+
+        def cancelled():
+            started.set()
+            return cancel.is_set()
+
+        with self.watch as current, ThreadPoolExecutor(max_workers=1) as pool:
+            for lose_face in (False, True):
+                started.clear()
+                cancel.clear()
+                after = face_watch.monotonic() + 1
+                pending = pool.submit(current.next_frame, after, cancelled)
+                self.assertTrue(started.wait(1))
+                with self.assertRaises(Interrupted):
+                    current.next_frame(after, lambda: False)
+                if lose_face:
+                    self.rows = [1, 2]
+                else:
+                    cancel.set()
+                with self.assertRaises(Interrupted):
+                    pending.result(timeout=1)
+                self.assertEqual(current.valid(), not lose_face)
 
     def test_missing_model_fails_closed_before_opening_camera(self):
         self.model.side_effect = PreviewError("Model unavailable")

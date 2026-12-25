@@ -112,6 +112,9 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
+  objects_runtime.py  one cancellable visual question and lazy ONNX sessions
+  yolo.py       letterbox, COCO labels, box suppression and pose decoding
+  objects.py    decision rules for presented items and hand motion
   onboarding.py local consent, name confirmation and enrollment checks
   greeting.py   per-user greetings and a trusted terminal name preference
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
@@ -488,6 +491,7 @@ Enrollment and profile linking must follow the local identity checks below.
 | `/help` | `show_help` | Що ти вмієш? | No |
 | `/time` | `current_local_time` | Котра година? | No |
 | `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
+| Registered voice | `identify_object` | Що це? / Що в мене в руці? | No, one read-only check after verification |
 | Interrupt | `stop_speech` | Стоп | No |
 | Voice standby | `sleep` | До побачення | No |
 | `/exit` | `exit_agent` | Заверши програму | No |
@@ -618,14 +622,21 @@ A photo can fool the camera. Overlap can go undetected and recorded speech
 can match the owner. Neither check proves liveness. Keep sensitive operations
 behind independent authorization.
 
-## On-demand object questions (#110, planned)
+## On-demand object questions (#110)
 
-In the integrated robot, one camera owner supplies the latest **unmirrored**
-frame with a sequence number and monotonic timestamp. Mirror only the preview.
-Reuse that capture for faces, objects and pose. Keep a single pending question
-bound to the verified owner and turn. A clear local request can be answered
-without a provider round trip. A spoken paraphrase can use the same read-only
-tool. Neither path starts background object tracking or motor movement.
+The [Mac trial](docs/local-objects.md) uses the existing face worker.
+Only a verified owner can request a fresh, unmirrored frame. The worker
+supplies its resized BGR image, matching face box and monotonic timestamp
+to one waiter. Each sample must start after the previous processing step
+and finish within the same 750 ms freshness limit as face verification.
+No frame is queued between requests.
+
+Explicit questions run locally. A supported paraphrase can use a typed
+output tool with no arguments. Only the current transcript can select
+in-hand mode. The provider receives no frames or observation results.
+Keep the question type for one follow-up within 15 seconds. Never replay
+a visual answer or pass it to automatic memory. Stop, identity loss or a
+new utterance cancels the pending answer even during native inference.
 
 | Task | Mac, ONNX Runtime CPU | Pi 5, HailoRT on Hailo-8L |
 | --- | --- | --- |
@@ -637,29 +648,28 @@ tool. Neither path starts background object tracking or motor movement.
 [objects]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/docs/public_models/HAILO8L/HAILO8L_object_detection.rst
 [poses]: https://github.com/hailo-ai/hailo_model_zoo/blob/v2.20.0/docs/public_models/HAILO8L/HAILO8L_pose_estimation.rst
 
-These are candidate pairs from Model Zoo v2.20.0. Check HailoRT and firmware
-compatibility on the board. Pin artifacts and labels. Match the 640×640
-input contract of each artifact. Account for color order, normalization,
-letterboxing and any embedded decoding or non-maximum suppression exactly
-once. Return boxes and keypoints in original frame coordinates. Compare
-decisions on identical examples across runtimes, allowing for quantization.
+The Mac installer pins the full ONNX graphs from Model Zoo v2.20.0 by
+SHA-256. Use 640×640 RGB float input scaled by 1/255, with padding 114.
+Both graphs return decoded coordinates. Apply class-aware suppression once
+at IoU 0.70 and undo letterboxing to normalized camera coordinates.
 
-1. For a single presented item, check a guided region across a short burst.
-   For an in-hand question, associate one pose with the verified face before
-   considering objects near that person's visible wrist. Match results from
-   the same frame. Ignore background detections and bystanders.
-2. Require consistent evidence. A box near a wrist alone cannot prove contact.
-   If uncertain, ask the person to move the item slightly with their hand and
-   check for shared motion. Abstain on unresolved overlap or an unsupported class.
-3. Run one bounded inference at a time between identity checks. Keep speech,
-   interruption and fresh face observations responsive. On overload, stop the
-   query. Discard late results on cancellation, expiry or lost identity.
-   Keep images, keypoints and boxes local. A short-lived label can support a
-   follow-up in this encounter. A new visual question needs a fresh observation.
-4. Compare against voice plus faces alone on Mac and on the 4 GB Pi. Measure
-   wrong-person selections, abstentions, p95 answer latency, peak RAM, audio
-   drops and gaps in face checks. Compare the smaller YOLOv8n on both platforms
-   if the detector competes with voice or identity checks.
+1. #150 requires one supported central object in three consistent frames.
+   #151 additionally matches a unique pose nose to the verified face,
+   looks for a single item near a visible wrist and checks shared motion
+   relative to the face. Reject competing wrists and ambiguous items.
+   Keep these thresholds experimental until tested in the room.
+2. Run one burst at a time, with sequential CPU inference. Allow two
+   intra-op threads on Macs with at least three logical CPUs, one elsewhere.
+   Disable idle spinning. Keep the 750 ms limit on both paths.
+   Load pose only for a hand question. Start sampling after the movement
+   cue. The voice thread checks cancellation every 20 ms during inference.
+   A late native call can finish but blocks any new burst until it drains.
+   Identity checks continue independently.
+3. For the Pi, check HailoRT and firmware compatibility, pin the HEFs
+   and verify preprocessing, decoding and embedded suppression separately.
+   Compare the same scenes on both platforms. Measure attribution errors,
+   abstentions, p95 latency, peak RAM, audio drops and face-check gaps
+   against a voice-plus-face baseline. Keep detection off under overload.
 
 ## Verification as features are implemented
 
