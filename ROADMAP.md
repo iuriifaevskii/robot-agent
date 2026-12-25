@@ -20,7 +20,7 @@ The application runs on Raspberry Pi; conversational model inference uses OpenAI
 Develop on Mac for the [Raspberry Pi 5 (4 GB) deployment target](ARCHITECTURE.md#raspberry-pi-deployment-target).
 The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand.
 Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
-speaker, small screen and an Arduino for the head servo.
+speaker, two GC9A01 eye displays and an Arduino for the head servo.
 
 **Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
 with two consenting people, one at a time. Check refusal, enrollment, owner
@@ -144,7 +144,10 @@ memories. Recognition can later select a profile without changing the storage mo
   (#134). Validate cold boot without login, audio recovery, SQLite persistence
   and the optional USB mouth on the physical 4 GB board.
 - Add startup/restart handling, useful logs and basic health/error reporting.
-- Check camera, microphone, speaker and screen individually.
+- Check camera, microphone and speaker individually.
+- [Prepare the two GC9A01 eyes](docs/esp32-eyes.md) (#157). Verify the
+  display supply and the dedicated ESP32 USB connection separately, then
+  check the wiring with power off. Functional display tests belong to stage 7.
 - Verify the Hailo-8L runtime and run a compatible vision model on the Pi.
 - Measure local speech/vision latency and resource use before choosing implementations.
   Hailo acceleration is optional per workload, not assumed for every model.
@@ -264,8 +267,9 @@ connection without uncontrolled or repeated motion.
 
 ## 7. Physical eyes and visual feedback
 
-Keep #112 for the later GC9A01 displays on a separate ESP32. Verify state
-transitions on Mac before bench testing. Use application events for idle,
+After the [wiring checks](docs/esp32-eyes.md), use #112 for eye firmware
+and host integration. Verify state transitions on Mac before testing both
+displays over USB on Mac and then Pi 5. Use application events for idle,
 listening, processing, speaking, error and sleep. Blink locally. The display
 must recover from interruptions and stay independent of the LED mouth.
 No emotion inference or extra model calls.
@@ -300,7 +304,7 @@ without losing the speaker, leaking camera data or delaying local stop.
 
 ## 10. Integrated robot-head MVP
 
-- Assemble the stationary head, screen, camera, audio and servo into a usable unit.
+- Assemble the stationary head, eyes, mouth, camera, audio and servo into a usable unit.
 - Validate the full scenario: wake -> verify -> talk with personal memory ->
   local command -> identify a presented object -> goodbye -> save -> next encounter.
 - Check startup, restarts, network loss, API limits, audio feedback, identity ambiguity,
