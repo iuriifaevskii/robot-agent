@@ -99,6 +99,8 @@ class ModelLimits:
     style: ConversationStyle = field(default_factory=ConversationStyle)
     voice_profiles: bool = False
     object_question: bool = False
+    offer_objects: bool = False
+    recent_object: str | None = None
     runner: asyncio.Runner | None = None
     cancelled: Callable[[], bool] | None = None
     # Called repeatedly on the main thread while a cancellable request runs.
@@ -118,6 +120,19 @@ def _run(model_agent: Agent, limits: ModelLimits, prompt: str, **kwargs):
             model_agent.run(prompt, **kwargs), limits.cancelled, limits.on_wait
         )
     )
+
+
+def _instructions(limits: ModelLimits) -> str:
+    instructions = limits.style.instructions
+    if limits.recent_object:
+        # Only a local, fixed-vocabulary category. Never insert user corrections.
+        instructions += (
+            "\n\nThe last local check tentatively suggested the category "
+            f"«{limits.recent_object}». Use it only to interpret a reference to "
+            "the previous item. Prefer the person's correction. This is not a "
+            "current view or a fact to save. Do not infer a brand or ownership."
+        )
+    return instructions
 
 
 def run_model(
@@ -149,11 +164,15 @@ def run_model(
         f"openai:{model_name}",
         tools=[] if limits.object_question else [current_local_time],
         output_type=(
-            voice_outputs(limits.voice_profiles, objects=limits.object_question)
+            voice_outputs(
+                limits.voice_profiles,
+                objects=limits.offer_objects,
+                visual_only=limits.object_question,
+            )
             if limits.style.voice
             else str
         ),
-        instructions=limits.style.instructions,
+        instructions=_instructions(limits),
     )
     result, sent = _run_chat(model_agent, request, outgoing, limits)
     reported = _reported(result)

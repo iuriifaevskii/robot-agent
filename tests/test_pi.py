@@ -102,10 +102,19 @@ class PiLauncherTests(unittest.TestCase):
             self.assertEqual(result.stdout + result.stderr, "")
         calls = self.log.read_text()
         self.assertIn(f"{self.repo} 1", calls)
-        self.assertEqual(calls.count("-m robot_agent --voice"), 2)
+        self.assertEqual(calls.count("-m robot_agent --pi"), 2)
         self.assertNotIn("sudo", calls)
         self.assertNotIn("curl", calls)
         unit = (SCRIPTS / "robot-agent.service").read_text()
         self.assertIn("Restart=on-failure", unit)
         self.assertIn("RestartSec=15s", unit)
         self.assertIn("WantedBy=default.target", unit)
+
+    def test_foreground_leaves_mode_selection_to_python(self):
+        runtime = self.repo / ".venv/bin"
+        runtime.mkdir(parents=True)
+        shutil.copy(self.bin / "fake-python", runtime / "python")
+        (self.repo / ".env").write_text("AGENT_MODE=robot\nexit 10\n")
+        result = self.launch("run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("-m robot_agent --pi", self.log.read_text())

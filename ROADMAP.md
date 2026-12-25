@@ -30,8 +30,9 @@ voice, overlap and playback (#143). Capture live face calibration in #139
 and combined acceptance for #109, #141 and #143 in #145. Test the
 [Mac object questions](docs/local-objects.md) while tracking face continuity
 and Ukrainian speech accuracy. Voice device checks (#103 and #104) can proceed
-independently. The terminal, ordinary voice and Pi boot paths still start
-with the development profile.
+independently. Set `AGENT_MODE=robot` once and launch with
+`python -m robot_agent`. The Pi service honors the same setting. It defaults
+to ordinary voice until the local camera stack is ready and configured.
 
 ## 1. Usable text agent on a computer
 
@@ -215,7 +216,7 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 ## 5. Mac camera and registered conversations
 
 The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
-run independently of voice. Try steps 4–6 with `python -m robot_agent --registered`
+run independently of voice. Try steps 4–8 in robot mode
 and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
 Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
 when testing loss and recovery. Step 7 adds an optional voice check to the
@@ -230,8 +231,9 @@ same command. Real-person calibration and Pi measurements remain open.
 | 5 | [#141](https://github.com/iuriifaevskii/robot-agent/issues/141) | Open only the verified owner's session. Pause personal actions on uncertainty and prevent a bystander from inheriting a turn. |
 | 6 | [#142](https://github.com/iuriifaevskii/robot-agent/issues/142) | Greet by preferred name once per encounter after wake. Respect a request spoken in the same breath. |
 | 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Check each utterance against the face-selected owner's optional voice reference. Reject uncertain approvals and keep local stop available. |
-| 8 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
-| 9 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
+| 8 | [#153](https://github.com/iuriifaevskii/robot-agent/issues/153) | Configure registered hands-free startup once. Wake and continue by voice without entering a mode or a command per turn. |
+| 9 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
+| 10 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
 
 For #143, [measure false accepts and rejects](docs/local-speaker.md#measure-accuracy-and-cost)
 with two consenting participants. Record overlap, short wake and playback
@@ -290,10 +292,15 @@ on the 4 GB Pi.
 2. #151 «Що в мене в руці?» Match the verified person to a pose and wrist.
    Reject background objects and other people's hands. Ask for a clearer
    view or a small movement when contact is uncertain.
-3. «А зараз?» Reobserve within 15 seconds using the previous question type.
-   Never reuse a stale detection, store a personal fact automatically or
-   start physical tracking. Only an explicit
-   follow request (#111) can use the calibrated motion path from #108.
+3. [#154](https://github.com/iuriifaevskii/robot-agent/issues/154) Let
+   the agent choose a local check, another enabled tool or ordinary chat
+   from speech. Try «Дивись, що я купив сьогодні» followed by a memory
+   question. Only the first turn should run YOLO.
+4. [#155](https://github.com/iuriifaevskii/robot-agent/issues/155) Discuss
+   the previous item briefly. Within 15 seconds «Як ним користуватися?»
+   can refer to its category and «А зараз?» always requests a fresh look.
+   Verify that a correction alone saves nothing and that changing speakers
+   clears the reference. Physical tracking stays separate under #111.
 
 **Done when** the robot can name supported objects or explain uncertainty
 without losing the speaker, leaking camera data or delaying local stop.

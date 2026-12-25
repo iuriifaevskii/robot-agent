@@ -126,12 +126,12 @@ case "${1:-}" in
         systemctl --user is-active "$service"
         ;;
     run)
-        exec "$python" -m robot_agent --voice
+        exec "$python" -m robot_agent --pi
         ;;
     service)
         check_audio
         # Normal CLI output includes private transcripts. Keep it out of journald.
-        exec "$python" -m robot_agent --voice >/dev/null 2>&1
+        exec "$python" -m robot_agent --pi >/dev/null 2>&1
         ;;
     *) fail "Usage: scripts/pi.sh {setup|check|run}" ;;
 esac

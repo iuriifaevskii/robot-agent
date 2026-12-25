@@ -175,13 +175,27 @@ def _report(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def main(*, voice: bool = False, registered: bool = False) -> None:
+def _mode(*, voice: bool, registered: bool, pi: bool) -> str:
+    if registered:
+        return "robot"
+    if voice:
+        return "voice"
+    mode = os.getenv("AGENT_MODE", "voice" if pi else "text").strip().lower()
+    allowed = ("voice", "robot") if pi else ("text", "voice", "robot")
+    if mode not in allowed:
+        _report(f"Invalid AGENT_MODE. Choose one of {', '.join(allowed)}.")
+        raise SystemExit(1)
+    return mode
+
+
+def main(*, voice: bool = False, registered: bool = False, pi: bool = False) -> None:
     load_dotenv()
     # pydantic-ai prints a startup banner on the first request; hide it unless
     # the operator already set the variable.
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
-    limits = _request_limits(voice=voice or registered)
-    if registered:
+    mode = _mode(voice=voice, registered=registered, pi=pi)
+    limits = _request_limits(voice=mode != "text")
+    if mode == "robot":
         _registered_voice(limits)
         return
     settings = _chat_settings()
@@ -190,7 +204,7 @@ def main(*, voice: bool = False, registered: bool = False) -> None:
         chat = _open_chat(profile, limits.max_history_turns, settings)
         chat.missing_config = _missing_env()
         model_name = os.getenv("OPENAI_MODEL", "")
-        if voice:
+        if mode == "voice":
             _voice_chat(model_name, limits, chat)
         else:
             run_chat(model_name, limits, chat)
@@ -709,8 +723,8 @@ def _show(message: str) -> None:
     print(message, flush=True)
 
 
-def _flag(name: str) -> bool:
-    return bool(_parse_limit(_LimitSpec(name, 0, 0, 1, "0 or 1")))
+def _flag(name: str, *, default: int = 0) -> bool:
+    return bool(_parse_limit(_LimitSpec(name, default, 0, 1, "0 or 1")))
 
 
 def _voice_models():
@@ -799,12 +813,17 @@ def _hands_free(engine, device, dialog):
 
 
 def _registered_voice(limits: ModelLimits) -> None:
-    from robot_agent.registered import RegisteredVoice
+    from robot_agent.camera import PreviewError
+    from robot_agent.registered import RegisteredVoice, check_face_setup
 
+    _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
+    speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
+    objects = _flag("AGENT_OBJECT_RECOGNITION", default=1)
     index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     settings = _chat_settings()
     try:
+        check_face_setup()
         engine = LocalVoice(*_voice_models())
         engine.check()
         with (
@@ -830,8 +849,15 @@ def _registered_voice(limits: ModelLimits) -> None:
                 return Conversation(chat, guarded, os.getenv("OPENAI_MODEL", ""))
 
             _show("Registered standby. Local microphone on. Camera opens on wake.")
-            RegisteredVoice(voice, store, open_dialog, index).run(aliases, idle)
-    except (VoiceError, StorageError) as exc:
+            RegisteredVoice(
+                voice,
+                store,
+                open_dialog,
+                index,
+                speaker_verification=speaker,
+                object_recognition=objects,
+            ).run(aliases, idle)
+    except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))
         raise SystemExit(1) from exc
     except KeyboardInterrupt:

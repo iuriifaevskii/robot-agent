@@ -3,11 +3,12 @@
 Start with [working registered voice](registered-voice.md). Use an enrolled
 profile, good light and a single visible face. Close the preview. From the
 repository root, use the same Python environment as the voice agent.
+Set `AGENT_MODE=robot` in `.env` and leave `AGENT_OBJECT_RECOGNITION=1`.
 
 ```bash
 source .venv/bin/activate
 bash scripts/setup-objects.sh
-python -m robot_agent --registered
+python -m robot_agent
 ```
 
 The setup command needs internet access once for the two ONNX files. It
@@ -45,27 +46,51 @@ toothbrush. See the [COCO label map](../robot_agent/yolo.py). The output is
 a category guess. An unsupported item may be missed or misclassified. The
 robot cannot prove a grasp or tell a brand, model or owner from these boxes.
 
+## Try a conversation
+
+With the chat provider configured, wake once and try these turns. They
+exercise tool choice, a follow-up and an explicit request to save a fact.
+
+1. Say «Робот, дивись, що я купив сьогодні» while showing a phone in the
+   center. Wait for the tentative category or a request for a clearer view.
+2. Ask «А як ним користуватися?» within 15 seconds. The agent can use the
+   tentative category without running the detector again.
+3. Say «Так, це iPhone. Запам’ятай, що я його купив». Listen to the proposed
+   fact before you agree. If enrolled for speaker verification, say the
+   fresh confirmation code aloud. Declining leaves memory unchanged.
+
+Also try «Вгадай, що я тобі приніс» with one item, then «А зараз?» with a
+different one. Ordinary news like «Я сьогодні купив телефон» should not
+start a check. Quoting an example or saying «Не дивись» should not start
+one either. When the agent suggests looking but the invitation is unclear,
+the robot asks «Подивитися на предмет зараз?» and waits for a spoken reply.
+A speaker with an enrolled voice approves using the fresh code.
+
 ## What runs
 
 - The examples in the table run locally. Nothing runs in standby. The first
   question loads the detector into memory. Only a hand question loads the
   pose model. The same models can be reused while the process runs.
-- A supported paraphrase such as «Можеш визначити, що я тримаю?» can use
-  an ordinary paid text request with conversation context when configured.
-  The provider may propose a single check or ask for clarification. The app
-  chooses the question type from the original speech. With no provider
-  configuration this phrase is handled locally. Unrecognized phrases still
-  follow normal chat routing.
+- The usual budgeted text request can select vision alongside other
+  enabled voice tools. Some clear requests work offline. A supported
+  paraphrase like «Можеш визначити, що я тримаю?» can only propose a
+  check or clarification. The application chooses the observation type
+  from the original speech. A generated description cannot supply a local
+  detection.
 - Each observation uses three fresh, unmirrored frames from the existing
   face camera. Each frame must finish processing within 750 ms. A single
   worker gets 3.5 seconds, with a fresh window after the spoken motion cue.
   Slow work can cause a refusal. No second camera, frame backlog, automatic
   retry or movement command is involved.
-- Only the previous question type survives briefly. Another turn, loss of
-  identity, interruption or a new session clears it. «Повтори» cannot replay
-  a visual answer. A second question always needs new images. Images,
-  coordinates and the local answer stay out of prompts, logs, chat history
-  and saved facts. A successful text tool proposal can appear in history.
+- For 15 seconds, the question type and one tentative category can stay
+  in RAM for the same speaker and session. A related question may send
+  the category as text to OpenAI with the usual conversation context.
+  Text replies using this temporary context stay out of history, summaries
+  and replay. The original detector reply, frames and positions stay local.
+  Another observation replaces the earlier category. Uncertainty, an
+  interruption, an unrelated turn or a change of owner clears it.
+  No detection saves a fact. The usual proposal and confirmation rules
+  still apply to explicit memory requests.
 
 ## Validation
 

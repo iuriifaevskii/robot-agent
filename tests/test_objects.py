@@ -1,9 +1,9 @@
 from unittest import TestCase
 
-from robot_agent.objects import Box, Item, Pose, Scene, decide
+from robot_agent.objects import Box, Item, Observation, Pose, Scene, decide
 
 FACE = Box(0.4, 0.1, 0.6, 0.3)
-PHONE = "Схоже, це телефон."
+PHONE = Observation("Схоже, це телефон.", "телефон")
 LAPTOP = Item(Box(0.05, 0.6, 0.35, 0.95), "")
 CUP = Item(Box(0.78, 0.4, 0.88, 0.55), "чашка")
 OTHER_ARM = ((0.82, 0.75), (0.82, 0.57))
@@ -26,7 +26,7 @@ class PresentedTests(TestCase):
     def test_one_stable_central_item_needs_no_pose(self):
         scenes = [Scene(FACE, [LAPTOP, phone(x)], []) for x in (0.5, 0.51, 0.49)]
         self.assertEqual(decide(scenes, held=False), PHONE)
-        self.assertIn("зап'ясток", decide(scenes, held=True))
+        self.assertIn("зап'ясток", decide(scenes, held=True).reply)
 
     def test_one_uncertain_frame_blocks_even_two_consistent_frames(self):
         for items in (
@@ -44,7 +44,9 @@ class PresentedTests(TestCase):
             with self.subTest(items=items):
                 scenes = [Scene(FACE, [phone()], []) for _ in STEPS]
                 scenes[1].items[:] = items
-                self.assertIn("по центру", decide(scenes, held=False))
+                answer = decide(scenes, held=False)
+                self.assertIn("по центру", answer.reply)
+                self.assertIsNone(answer.label)
 
 
 class HeldTests(TestCase):
@@ -54,7 +56,7 @@ class HeldTests(TestCase):
             scene.items[:] = [LAPTOP, CUP, *scene.items]
             scene.poses.insert(index % 2, Pose((0.82, 0.3), (None, OTHER_ARM)))
         self.assertEqual(decide(scenes, held=True), PHONE)
-        self.assertIn("зап'ясток", decide(scenes[:-1], held=True))
+        self.assertIn("зап'ясток", decide(scenes[:-1], held=True).reply)
 
     def test_uncertain_owner_missing_wrist_or_changed_hand_cannot_claim_an_item(self):
         arm = owner().arms[0]
@@ -71,7 +73,7 @@ class HeldTests(TestCase):
             with self.subTest(poses=poses):
                 scenes = held()
                 scenes[0].poses[:] = poses
-                self.assertIn("зап'ясток", decide(scenes, held=True))
+                self.assertIn("зап'ясток", decide(scenes, held=True).reply)
 
     def test_two_hands_or_unsupported_cropped_or_conflicting_item(self):
         scenes = held()
@@ -85,7 +87,7 @@ class HeldTests(TestCase):
         ):
             with self.subTest(items=items):
                 scenes[0].items[:] = items
-                self.assertIn("зап'ясток", decide(scenes, held=True))
+                self.assertIn("зап'ясток", decide(scenes, held=True).reply)
 
     def test_stationary_item_hand_or_different_direction_requires_new_motion(self):
         for hand, item in ((0, 0), (1, 0), (0, 1), (1, -1)):
@@ -93,7 +95,7 @@ class HeldTests(TestCase):
             for d in STEPS:
                 cup = Item(phone(0.53 + item * d).box, "чашка")
                 scenes.append(Scene(FACE, [cup], [owner(0.53 + hand * d)]))
-            self.assertIn("посунути", decide(scenes, held=True))
+            self.assertIn("посунути", decide(scenes, held=True).reply)
 
     def test_shift_of_the_whole_scene_is_not_evidence_of_a_grasp(self):
         scenes = []
@@ -101,4 +103,4 @@ class HeldTests(TestCase):
             face = Box(0.4 + d, 0.1, 0.6 + d, 0.3)
             pose = Pose(face.center, (((0.44 + d, 0.78), (0.5 + d, 0.57)), None))
             scenes.append(Scene(face, [phone(0.5 + d)], [pose]))
-        self.assertIn("посунути", decide(scenes, held=True))
+        self.assertIn("посунути", decide(scenes, held=True).reply)

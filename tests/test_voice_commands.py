@@ -15,6 +15,7 @@ from robot_agent.commands import Conversation
 from robot_agent.context import summary_transcript
 from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories, save_memory, update_memory
+from robot_agent.objects import Observation
 from robot_agent.storage import StorageError
 from robot_agent.usage import SessionBudget, UsageCounts
 from robot_agent.voice import VoiceError
@@ -476,10 +477,10 @@ def test_barging_into_readback_keeps_decisions_out_of_chat(dialog, monkeypatch, 
     assert not facts(dialog)
 
 
-def test_only_explicit_paraphrase_can_offer_the_local_object_tool(dialog, monkeypatch):
+def test_explicit_visual_questions_and_excluded_phrases(dialog, monkeypatch):
     _configure(monkeypatch)
     dialog.chat.missing_config = ()
-    dialog.look = Mock(return_value="Схоже, це телефон.")
+    dialog.look = Mock(return_value=Observation("Схоже, це телефон.", "телефон"))
     calls = []
 
     def respond(_messages, info):
@@ -503,7 +504,7 @@ def test_only_explicit_paraphrase_can_offer_the_local_object_tool(dialog, monkey
 
 def test_object_followup_expires_and_cannot_cross_sessions(dialog, monkeypatch):
     monkeypatch.setattr("robot_agent.commands.OBJECT_SECONDS", 0)
-    dialog.look = Mock(return_value="чашка")
+    dialog.look = Mock(return_value=Observation("чашка", "чашка"))
     assert dialog.respond("Що я зараз тримаю в руці?") == "чашка"
     assert "Уточни" in dialog.respond("А зараз?")
     monkeypatch.setattr("robot_agent.commands.OBJECT_SECONDS", 15)
@@ -511,3 +512,217 @@ def test_object_followup_expires_and_cannot_cross_sessions(dialog, monkeypatch):
     dialog.respond("Почни нову розмову")
     assert dialog.respond("А зараз?") != "чашка"
     assert dialog.look.call_count == 2
+
+
+@pytest.fixture
+def robot(dialog, monkeypatch):
+    _configure(monkeypatch)
+    dialog.chat.missing_config = ()
+    dialog.registered = True
+    dialog.look = Mock(return_value=Observation("Схоже, це телефон.", "телефон"))
+    return dialog
+
+
+@pytest.mark.parametrize(
+    ("phrase", "held"),
+    [
+        ("Дивись, що я купив сьогодні!", False),
+        ("Вгадай, що я тобі приніс", False),
+        ("Заціни мою нову знахідку", False),
+        ("Бачиш цю річ у моїй руці?", True),
+    ],
+)
+def test_choose_one_local_check_from_the_normal_tool_set(
+    robot, monkeypatch, phrase, held
+):
+    calls = []
+
+    def propose(_messages, info):
+        calls.append({tool.name for tool in info.output_tools})
+        return ModelResponse(parts=[ToolCallPart("identify_object", {}, "look")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    assert robot.respond(phrase) == "Схоже, це телефон."
+    assert len(calls) == 1
+    assert {"identify_object", "list_sessions", "propose_memory_save"} <= calls[0]
+    assert "switch_profile" not in calls[0]
+    assert robot.respond("Повтори") == "Ще немає відповіді."
+    robot.look.assert_called_once_with(held)
+    assert not facts(robot)
+    assert "телефон" not in str(robot.chat.store.load_recent(*robot.owner, 6))
+
+
+def test_chat_or_propose_a_confirmed_action_without_looking(robot, monkeypatch):
+    parts = iter(
+        [
+            TextPart("Розкажи про фільм."),
+            ToolCallPart("propose_memory_save", {"text": "я люблю чай"}, "save"),
+        ]
+    )
+    _use_model(
+        monkeypatch,
+        _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[next(parts)])),
+    )
+    assert robot.respond("Вгадай, що я думаю про фільм") == "Розкажи про фільм."
+    robot.ask.return_value = "Ні"
+    robot.respond("Занотуй на майбутнє, що я люблю чай")
+    robot.ask.assert_called_once_with("Зберегти факт «я люблю чай»?")
+    assert not facts(robot)
+    robot.look.assert_not_called()
+
+
+def test_unrelated_or_denied_proposal_and_draft_cannot_look(robot, monkeypatch):
+    offered = []
+
+    def propose(_messages, info):
+        available = any(tool.name == "identify_object" for tool in info.output_tools)
+        offered.append(available)
+        call = ToolCallPart("identify_object", {}, "look")
+        return ModelResponse(parts=[call if available else TextPart("ok")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    robot.ask.return_value = "Ні"
+    robot.respond("Будь ласка, не дивись, що я купив")
+    robot.respond("Мені потрібна порада щодо камери")
+    robot.respond("Вчора я дивився кіно")
+    robot.chat.store.save_draft(*robot.owner, "Вгадай, що я тобі приніс")
+    robot.respond("Спробуй ще раз")
+    robot.look.assert_not_called()
+    robot.look = None
+    robot.respond("Розкажи про космос")
+    assert offered == [False, True, True, False]
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Дивись, що я купив сьогодні",
+        "Заціни мою нову знахідку",
+        "Бачиш цю річ у моїй руці?",
+        "What is in my hand?",
+    ],
+)
+def test_visual_guess_is_neither_spoken_nor_saved(robot, monkeypatch, request_text):
+    _use_model(
+        monkeypatch,
+        _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("пес")])),
+    )
+    assert robot.respond(request_text) == spoken.UNCLEAR_REQUEST
+    assert robot.chat.store.turn_count(*robot.owner) == 0
+    robot.look.assert_not_called()
+
+
+def test_recent_label_answers_a_follow_up_without_persistence(robot, monkeypatch):
+    requests = []
+
+    def reply(messages, info):
+        requests.append(messages[-1].instructions)
+        assert all(tool.name != "identify_object" for tool in info.output_tools)
+        return ModelResponse(parts=[TextPart("Це телефон для дзвінків.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(reply))
+    robot.chat.session_budget = SessionBudget(max_requests=5)
+    loop = VoiceLoop(FakeAudio([]), robot, Mock())
+    loop._turn("Що це?")
+    loop._turn("А як ним користуватися?")
+    assert len(requests) == 1 and "category «телефон»" in requests[0]
+    assert "Схоже, це" not in requests[0]
+    robot.look.assert_called_once_with(False)
+    assert "телефон" not in robot.respond("Повтори")
+    assert robot.chat.store.session_usage(*robot.owner)[0] == 1
+    assert not robot.chat.history and not facts(robot)
+    assert not summary_transcript(robot.chat.store.load_recent(*robot.owner, 6))
+
+
+def test_fresh_or_ambiguous_check_replaces_the_previous_item(robot):
+    robot.look.side_effect = [
+        Observation("телефон", "телефон"),
+        Observation("чашка", "чашка"),
+        Observation("Покажи ще раз."),
+    ]
+    robot.chat.missing_config = ("OPENAI_MODEL",)
+    assert robot.respond("Що це?") == "телефон"
+    assert robot.respond("А зараз?") == "чашка"
+    assert "чашка" in robot.respond("Що ти щойно бачив?")
+    assert robot.respond("А зараз?") == "Покажи ще раз."
+    assert "чашка" not in robot.respond("Що ти щойно бачив?")
+    assert robot.look.call_count == 3
+
+
+@pytest.mark.parametrize("reason", ["timeout", "owner", "session", "stop", "interrupt"])
+def test_sighting_does_not_survive_a_boundary(robot, monkeypatch, reason):
+    if reason == "timeout":
+        monkeypatch.setattr("robot_agent.commands.OBJECT_SECONDS", 0)
+    robot.respond("Що це?")
+    if reason == "owner":
+        robot.chat.user_id = "different"
+    if reason == "session":
+        robot.chat.session_id = "another"
+    if reason == "stop":
+        robot.respond("Стоп")
+    if reason == "interrupt":
+        robot.look.side_effect = Interrupted
+        with pytest.raises(Interrupted):
+            robot.respond("Що це?")
+    assert "телефон" not in robot.respond("Що ти щойно бачив?")
+
+
+def test_explicit_correction_and_save_read_back_only_the_speakers_words(robot):
+    robot.chat.missing_config = ("OPENAI_MODEL",)
+    robot.respond("Що це?")
+    robot.respond("Ні, це iPhone.")
+    assert not facts(robot)
+    robot.ask.assert_not_called()
+    request = "Так, це iPhone. Запам’ятай, що я його купив."
+    for answer in ("Ні", "Так"):
+        robot.respond("Що це?")
+        robot.ask.return_value = answer
+        robot.respond(request)
+        robot.ask.assert_called_with("Зберегти факт «iPhone — я його купив»?")
+        assert facts(robot) == ([] if answer == "Ні" else ["iPhone — я його купив"])
+
+
+def test_unfamiliar_invitation_needs_spoken_clarification(robot, monkeypatch):
+    def propose(_messages, _info):
+        return ModelResponse(parts=[ToolCallPart("identify_object", {}, "look")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    assert robot.respond("Упізнаєш мій сюрприз?") == "Схоже, це телефон."
+    robot.ask.assert_called_once_with("Подивитися на предмет зараз?")
+    robot.look.assert_called_once_with(False)
+
+
+def test_no_offline_activation_for_reported_or_past_speech(robot):
+    robot.chat.missing_config = ("OPENAI_MODEL",)
+    for phrase in (
+        "Він питав, що в мене в руці",
+        "Ти пам'ятаєш, що я тримаю слово?",
+        "У мене болить у руці",
+        "Do you remember what I bought yesterday?",
+        "What I bought yesterday was a book.",
+    ):
+        robot.respond(phrase)
+    robot.look.assert_not_called()
+    robot.respond("Вгадай, що я тобі приніс")
+    robot.look.assert_called_once_with(False)
+
+
+def test_unrelated_questions_and_denials_do_not_receive_a_sighting(robot, monkeypatch):
+    def answer(messages, _info):
+        assert "телефон" not in str(messages)
+        return ModelResponse(parts=[TextPart("Гаразд.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(answer))
+    for text in (
+        "Я щойно повернувся з роботи",
+        "Мій кіт хворіє, як йому допомогти?",
+        "Не говори більше про нього",
+        "Переклади «Як ним користуватися?»",
+        "Це приклад запам'ятай, що я його купив",
+        "Це iPhone не запам'ятай що я його купив",
+    ):
+        robot.respond("Що це?")
+        assert robot.respond(text) == "Гаразд."
+        assert "телефон" not in robot.respond("Що ти щойно бачив?")
+    assert not facts(robot)
+    robot.ask.assert_not_called()

@@ -58,18 +58,25 @@ def _edit(text: str, target: str = "") -> Command:
     return Command("propose_memory_update", target.strip(), text.strip())
 
 
-def voice_outputs(profiles: bool, *, objects: bool = False) -> list:
-    if objects:
-        return [
+def voice_outputs(
+    profiles: bool, *, objects: bool = False, visual_only: bool = False
+) -> list:
+    visual = []
+    if objects or visual_only:
+        visual = [
             _simple("clarify_object", "Ask for a clearer request if uncertain."),
             _simple(
                 "identify_object",
-                "For a request to identify the item being shown or held, ask the "
-                "local camera to check it once. Never guess the result.",
+                "Request one fresh local check when the person shows something "
+                "or invites you to look or guess what they have brought. "
+                "Never guess the result or use this for a past sighting.",
             ),
         ]
+    if visual_only:
+        return visual
     outputs = [
         str,
+        *visual,
         *(_simple(name, desc) for name, desc in _CONTROLS.items()),
         _text("propose_memory_save", "Ask to save the user's explicit fact verbatim."),
         _text("search_memories", "Find facts by a short literal search term."),
@@ -135,6 +142,79 @@ def object_question(text: str) -> ObjectQuestion | None:
     return None
 
 
+def allow_visual_proposal(text: str) -> bool:
+    """Exclude denials, examples and reported speech even mid-sentence."""
+    return direct_request(text) and not re.search(
+        r"""["«“/]|\b(?:не|ні|no|not|don't|never|без|without|приклад|"""
+        r"фраза|фразу|попросив|попросила|казав|казала|цитую|питав|питала|"
+        r"згадай|пам'ятаєш|remember|asked|told)\b",
+        normalize(text),
+    )
+
+
+def hand_request(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:тримаю|руці|руках|долоні|holding|hand|hands)\b", normalize(text)
+        )
+    )
+
+
+def showing_now(text: str) -> bool:
+    """Unambiguous invitations need local evidence, including when offline."""
+    return bool(
+        re.match(
+            r"^(?:а |ну )?(?:будь ласка[, ]+|please[, ]+)?"
+            r"(?:(?:можеш (?:сказати|вгадати)|скажи|підкажи)[, ]+)?"
+            r"(?:(?:подиви(?:сь|ся)|диви(?:сь|ся)|глянь|поглянь|заціни|"
+            r"вгадай|відгадай)[, ]+(?:на це|сюди|мою (?:нову )?знахідку|"
+            r"що я (?:тобі )?(?:купив|купила|приніс|принесла|придбав|придбала))|"
+            r"(?:що|бачиш .{1,32}) (?:[ву] мене )?[ву] (?:моїй )?(?:руці|руках|долоні)|"
+            r"що я (?:тобі )?(?:зараз )?(?:показую|тримаю)(?:$| [ву] ру(?:ці|ках))|"
+            r"look at this|guess what i (?:brought|bought)|what am i holding|"
+            r"what(?:'s| is) in my hand)\b",
+            normalize(text),
+        )
+    )
+
+
+def refers_to_object(text: str) -> bool:
+    """Limit a reference to a direct follow-up question about the last item."""
+    phrase = normalize(text)
+    denied = r"""["«“/]|\b(?:не|ні|no|not|якщо|if|переклади|translate)\b"""
+    if re.search(denied, phrase):
+        return False
+    return bool(
+        re.match(
+            r"^(?:а |і |and )?(?:як|що|скільки|навіщо|для чого|чи|де|чому|"
+            r"розкажи|what|how|can|where|why|tell me)"
+            r"\b(?: \w+){0,3} (?:він|вона|воно|його|нього|неї|її|ним|нею|"
+            r"цим|цього|цьому|такий|таку|таким|це|it|this)\b",
+            phrase,
+        )
+    )
+
+
+def named_object_fact(text: str) -> Command | None:
+    """Join an explicit name and a request to save it, using only spoken words."""
+    parts = re.fullmatch(
+        r"(?:(?:так|ні)[, ]+)?це (?P<name>[\w-]+(?: [\w-]+){0,4}?)"
+        r"[.!…, ]+(?P<request>запам['’ʼ]?ятай[, ].+)",
+        text.strip(),
+        re.IGNORECASE,
+    )
+    if (
+        parts
+        and (action := shortcut(parts["request"]))
+        and action.name == "propose_memory_save"
+        and direct_request(re.sub(r"^ні[, ]+", "", normalize(text)))
+        and not re.search(r"\b(?:не|ні|no|not)\b", normalize(parts["name"]))
+        and re.search(r"\b(?:його|її|ним|нею)\b", normalize(action.text))
+    ):
+        return Command(action.name, text=f"{parts['name']} — {action.text}")
+    return None
+
+
 def direct_request(text: str) -> bool:
     """Do not turn examples, quoted commands or denials into actions."""
     phrase = normalize(text)
@@ -145,7 +225,8 @@ def direct_request(text: str) -> bool:
         r"\b(?:поясни|уяви|explain|imagine|якщо|if)\b|"
         r"\b(?:не треба|не хочу|приклад|означає|процитуй|переклади|"
         r"цитата|сказав|сказала|translate|quote|example|means?|said|"
-        r"не виходь|не видаляй|не зберігай|не запам'ятовуй)\b",
+        r"не виходь|не видаляй|не зберігай|не запам'?ятай|"
+        r"не запам'?ятовуй)\b",
         phrase,
     )
 

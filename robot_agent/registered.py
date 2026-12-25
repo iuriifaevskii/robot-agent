@@ -6,10 +6,11 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import partial
+from importlib import import_module
 from secrets import randbelow
 from typing import TYPE_CHECKING
 
-from robot_agent import onboarding
+from robot_agent import camera, faces, onboarding
 from robot_agent.camera import PreviewError
 from robot_agent.commands import CONFIRM_SECONDS, Conversation
 from robot_agent.face_watch import FaceWatch
@@ -30,6 +31,7 @@ from robot_agent.voice_tools import normalize, shortcut
 
 if TYPE_CHECKING:
     from robot_agent.duplex import DuplexVoice
+    from robot_agent.objects import Observation
     from robot_agent.speaker import SpeakerModel
 
 REFUSAL = "Без підтвердження особи я не можу продовжити розмову."
@@ -43,11 +45,21 @@ _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
 
 
-def _known(rows: References):
+def check_face_setup() -> None:
+    """Fail before listening if the local face pipeline cannot run."""
     try:
-        from robot_agent.face_store import FaceVault
-    except ImportError as exc:
+        import_module("robot_agent.face_store")
+        import_module("cv2")
+    except (ImportError, OSError) as exc:
         raise PreviewError("Install requirements-camera.txt.") from exc
+    # Check the same pinned files without allocating a second inference engine.
+    camera.verify_model(camera._MODEL, camera._DIGEST, "YuNet")
+    camera.verify_model(faces._MODEL, faces._DIGEST, "SFace")
+
+
+def _known(rows: References):
+    from robot_agent.face_store import FaceVault
+
     if not rows:
         return {}
     vault = FaceVault(onboarding.key_directory())
@@ -202,6 +214,8 @@ class RegisteredVoice:
     open_dialog: Callable[[UserProfile], Conversation]
     camera_index: int
     usage_untrusted: bool = False
+    speaker_verification: bool = field(default=True, kw_only=True)
+    object_recognition: bool = field(default=True, kw_only=True)
     _model: "SpeakerModel | None" = field(init=False, default=None, repr=False)
     _objects: ObjectReader = field(init=False, default_factory=ObjectReader, repr=False)
 
@@ -277,6 +291,9 @@ class RegisteredVoice:
     def _speaker(self, access: _Access, aliases: str) -> _SpeakerCheck | None:
         if access.speaker is None:
             return None
+        if not self.speaker_verification:
+            self.voice.report("This profile requires AGENT_SPEAKER_VERIFICATION=1.")
+            raise _VoiceRejected
         try:
             from robot_agent.speaker import PIPELINE, SpeakerModel
             from robot_agent.speaker_store import SpeakerVault
@@ -319,7 +336,9 @@ class RegisteredVoice:
         access.check()
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
-        dialog.look = partial(self._look, access)
+        dialog.registered = True
+        if self.object_recognition and self._objects.available():
+            dialog.look = partial(self._look, access)
         dialog.chat.usage_untrusted = self.usage_untrusted
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
@@ -332,11 +351,12 @@ class RegisteredVoice:
         try:
             self._active(access, loop, welcome, idle)
         finally:
+            dialog.reset()
             # A failed usage write must block paid calls until process restart.
             self.usage_untrusted = dialog.chat.usage_untrusted
         return dialog.done
 
-    def _look(self, access: _Access, held: bool) -> str:
+    def _look(self, access: _Access, held: bool) -> "Observation":
         access.check()
 
         def check_active():
