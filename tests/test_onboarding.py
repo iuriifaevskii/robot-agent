@@ -73,6 +73,7 @@ class OnboardingTests(TestCase):
         )
         prompts = [call.args[0] for call in self.ask.call_args_list]
         self.assertEqual(len(prompts), 6)
+        self.assertIn("Стоп, стоп, стоп", prompts[1])
         self.assertIn("Юрій", prompts[4])
         self.assertIn("Юрій", prompts[5])
         self.assertNotEqual(prompts[4], prompts[5])
@@ -97,6 +98,7 @@ class OnboardingTests(TestCase):
     def test_no_samples_without_both_confirmations_and_a_valid_name(self):
         cases = (
             ("Ні",),
+            ("Стоп, стоп, стоп!",),
             ("Так?", "Так?"),
             ("так, але не зараз",),
             ("Так, не погоджуюся.",),

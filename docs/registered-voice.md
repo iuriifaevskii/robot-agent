@@ -128,9 +128,10 @@ must meet the stricter [speech checks](robot-agent-voice-pi5.md#6-hands-free-mod
 Keep one face in view. After each question, wait about half a second or
 watch for `Face setup: listening.` in the terminal. Say «Так, погоджуюся»,
 give one name when asked, then repeat «Так, погоджуюся» only if the robot
-reads it back correctly. A clear «Так» also works. A missed or unclear
-answer gets one more attempt at that step. Say «Скасуй реєстрацію» to
-decline, especially if Whisper struggles with a short «Ні».
+reads it back correctly. «Так, я згоден», «Так, я згодна» and a clearly
+recognized «Так» also work. A missed or unclear answer gets one more
+attempt at that step. Say «Стоп, стоп, стоп» to decline if Whisper
+struggles with a short «Ні».
 
 | What you see or hear | What to try |
 | --- | --- |
