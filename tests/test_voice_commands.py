@@ -581,6 +581,7 @@ def test_unrelated_or_denied_proposal_and_draft_cannot_look(robot, monkeypatch):
         return ModelResponse(parts=[call if available else TextPart("ok")])
 
     _use_model(monkeypatch, _LocalFunctionModel(propose))
+    robot.ask.return_value = "Ні"
     robot.respond("Будь ласка, не дивись, що я купив")
     robot.respond("Мені потрібна порада щодо камери")
     robot.respond("Вчора я дивився кіно")
@@ -592,12 +593,21 @@ def test_unrelated_or_denied_proposal_and_draft_cannot_look(robot, monkeypatch):
     assert offered == [False, True, True, False]
 
 
-def test_visual_guess_is_neither_spoken_nor_saved(robot, monkeypatch):
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Дивись, що я купив сьогодні",
+        "Заціни мою нову знахідку",
+        "Бачиш цю річ у моїй руці?",
+        "What is in my hand?",
+    ],
+)
+def test_visual_guess_is_neither_spoken_nor_saved(robot, monkeypatch, request_text):
     _use_model(
         monkeypatch,
         _LocalFunctionModel(lambda _m, _i: ModelResponse(parts=[TextPart("пес")])),
     )
-    assert robot.respond("Дивись, що я купив сьогодні") == spoken.UNCLEAR_REQUEST
+    assert robot.respond(request_text) == spoken.UNCLEAR_REQUEST
     assert robot.chat.store.turn_count(*robot.owner) == 0
     robot.look.assert_not_called()
 
@@ -615,7 +625,7 @@ def test_recent_label_answers_a_follow_up_without_persistence(robot, monkeypatch
     loop = VoiceLoop(FakeAudio([]), robot, Mock())
     loop._turn("Що це?")
     loop._turn("А як ним користуватися?")
-    assert len(requests) == 1 and "телефон" in requests[0]
+    assert len(requests) == 1 and "category «телефон»" in requests[0]
     assert "Схоже, це" not in requests[0]
     robot.look.assert_called_once_with(False)
     assert "телефон" not in robot.respond("Повтори")
@@ -654,7 +664,6 @@ def test_sighting_does_not_survive_a_boundary(robot, monkeypatch, reason):
         robot.look.side_effect = Interrupted
         with pytest.raises(Interrupted):
             robot.respond("Що це?")
-    robot.chat.missing_config = ("OPENAI_MODEL",)
     assert "телефон" not in robot.respond("Що ти щойно бачив?")
 
 
@@ -671,3 +680,49 @@ def test_explicit_correction_and_save_read_back_only_the_speakers_words(robot):
         robot.respond(request)
         robot.ask.assert_called_with("Зберегти факт «iPhone — я його купив»?")
         assert facts(robot) == ([] if answer == "Ні" else ["iPhone — я його купив"])
+
+
+def test_unfamiliar_invitation_needs_spoken_clarification(robot, monkeypatch):
+    def propose(_messages, _info):
+        return ModelResponse(parts=[ToolCallPart("identify_object", {}, "look")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    assert robot.respond("Упізнаєш мій сюрприз?") == "Схоже, це телефон."
+    robot.ask.assert_called_once_with("Подивитися на предмет зараз?")
+    robot.look.assert_called_once_with(False)
+
+
+def test_no_offline_activation_for_reported_or_past_speech(robot):
+    robot.chat.missing_config = ("OPENAI_MODEL",)
+    for phrase in (
+        "Він питав, що в мене в руці",
+        "Ти пам'ятаєш, що я тримаю слово?",
+        "У мене болить у руці",
+        "Do you remember what I bought yesterday?",
+        "What I bought yesterday was a book.",
+    ):
+        robot.respond(phrase)
+    robot.look.assert_not_called()
+    robot.respond("Вгадай, що я тобі приніс")
+    robot.look.assert_called_once_with(False)
+
+
+def test_unrelated_questions_and_denials_do_not_receive_a_sighting(robot, monkeypatch):
+    def answer(messages, _info):
+        assert "телефон" not in str(messages)
+        return ModelResponse(parts=[TextPart("Гаразд.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(answer))
+    for text in (
+        "Я щойно повернувся з роботи",
+        "Мій кіт хворіє, як йому допомогти?",
+        "Не говори більше про нього",
+        "Переклади «Як ним користуватися?»",
+        "Це приклад запам'ятай, що я його купив",
+        "Це iPhone не запам'ятай що я його купив",
+    ):
+        robot.respond("Що це?")
+        assert robot.respond(text) == "Гаразд."
+        assert "телефон" not in robot.respond("Що ти щойно бачив?")
+    assert not facts(robot)
+    robot.ask.assert_not_called()

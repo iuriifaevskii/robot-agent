@@ -614,3 +614,24 @@ def test_short_stop_in_echo_tail_cancels_before_a_label(devices, monkeypatch, co
     assert len(devices.spoken) == 2
     assert devices.spoken[-1] == STANDBY
     devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["371", "372"])
+def test_named_item_needs_owner_approval(devices, enrolled, monkeypatch, code):
+    owner, _ = enrolled
+    monkeypatch.setenv("AGENT_MODE", "robot")
+    look = Mock(return_value=Observation("Схоже, це телефон.", "телефон"))
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run(
+        ("Робот, дивись, що я купив сьогодні", b"owner"),
+        ("Так, це iPhone. Запам’ятай, що я його купив.", b"owner"),
+        (f"Підтверджую код {code}", b"owner"),
+        "",
+        registered=False,
+    )
+    assert "iPhone — я його купив" in devices.spoken[1]
+    assert "Підтверджую код 372" in devices.spoken[1]
+    look.assert_called_once()
+    expected = ["iPhone — я його купив"] if code == "372" else []
+    assert [row[1] for row in devices.store.list_memories(owner)] == expected
+    devices.provider.assert_not_called()

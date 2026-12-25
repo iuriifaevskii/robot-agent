@@ -48,7 +48,6 @@ from robot_agent.voice_tools import (
     refers_to_object,
     shortcut,
     showing_now,
-    visual_evidence,
 )
 
 CHOICE_SECONDS = 60
@@ -227,8 +226,10 @@ class Conversation:
         return self._finish(self._converse(text), text)
 
     def _registered_turn(self, text: str, previous: RecentObject | None) -> str | None:
-        if previous and previous.owner != self.owner:
+        if previous and (previous.owner != self.owner or not self.look):
             previous = None
+        if normalize(text) in {"що ти щойно бачив", "що ти щойно побачив"}:
+            return self._recap(previous)
         allowed = allow_visual_proposal(text)
         question = object_question(text) if allowed else None
         if question and (previous or question.held is not None):
@@ -236,28 +237,38 @@ class Conversation:
         offline = self.look is None or bool(self.chat.missing_config)
         if allowed and offline and showing_now(text):
             return self._observe(hand_request(text))
-        if previous and previous.available() and self.look:
+        if previous and previous.available():
             if fact := named_object_fact(text):
                 return self._dispatch(fact)
-            if refers_to_object(text) and not visual_evidence(text):
+            if refers_to_object(text) and not showing_now(text):
                 return self._discuss(text, previous)
         offer = self.look is not None and allowed and question is None
         return self._choose_tool(text, offer)
+
+    def _recap(self, previous: RecentObject | None) -> str:
+        if previous and previous.available():
+            self.object_followup = previous
+            return f"Мені здалося, що це {previous.label}."
+        return "Не маю свіжого спостереження. Покажи предмет ще раз."
 
     def _choose_tool(self, text: str, offer: bool) -> str | None:
         owner = self.owner
         result = self._converse(text, offer_objects=offer)
         if owner != self.owner:
             raise Interrupted
-        if result == Command("identify_object") and offer and visual_evidence(text):
-            return self._observe(hand_request(text))
-        return self._finish(result, text)
+        if result != Command("identify_object") or not offer:
+            return self._finish(result, text)
+        if not showing_now(text):
+            # A novel invitation can still work without a phrase dictionary.
+            # A model guess alone must not initiate a camera burst.
+            try:
+                self._confirm("Подивитися на предмет зараз?", "подивись|поглянь|look")
+            except Cancelled:
+                return "Гаразд, не дивлюся."
+        return self._observe(hand_request(text))
 
     def _discuss(self, text: str, previous: RecentObject) -> str | None:
         """Use an existing sighting without asking the camera for another one."""
-        if normalize(text) in {"що ти щойно бачив", "що ти щойно побачив"}:
-            self.object_followup = previous
-            return f"Мені здалося, що це {previous.label}."
         result = self._converse(text, recent_object=previous.label)
         if isinstance(result, str) and not self.chat.problem:
             # A plain reply can repeat the label. Keep it out of replay.

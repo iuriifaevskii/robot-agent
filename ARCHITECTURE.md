@@ -500,7 +500,7 @@ Enrollment and profile linking must follow the local identity checks below.
 | `/help` | `show_help` | Що ти вмієш? | No |
 | `/time` | `current_local_time` | Котра година? | No |
 | `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
-| Registered voice | `identify_object` | Що це? / Що в мене в руці? / Дивись, що я купив | No, one read-only check after verification |
+| Registered voice | `identify_object` | Що це? / Що в мене в руці? / Дивись, що я купив | Only for ambiguous intent, one check after verification |
 | Interrupt | `stop_speech` | Стоп | No |
 | Voice standby | `sleep` | До побачення | No |
 | `/exit` | `exit_agent` | Заверши програму | No |
@@ -653,7 +653,9 @@ rest of the conversation available.
   the application checks the original utterance, access and cancellation.
   The transcript selects the stricter hand check. A strong invitation
   like «Дивись, що я купив» requires a local observation or clarification.
-  A replay or draft retry cannot trigger another observation.
+  If the agent proposes a look without a clear visual cue, ask aloud
+  before collecting images. A replay or draft retry cannot trigger another
+  observation.
 - For 15 seconds the conversation can hold the owner, session, question
   type and one tentative category from the detector vocabulary. «А зараз?»
   always takes new samples. An uncertain result clears the category.

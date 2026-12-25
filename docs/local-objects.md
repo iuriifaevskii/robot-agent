@@ -61,7 +61,10 @@ exercise tool choice, a follow-up and an explicit request to save a fact.
 
 Also try «Вгадай, що я тобі приніс» with one item, then «А зараз?» with a
 different one. Ordinary news like «Я сьогодні купив телефон» should not
-start a check. Quoting an example or saying «Не дивись» should do nothing.
+start a check. Quoting an example or saying «Не дивись» should not start
+one either. When the agent suggests looking but the invitation is unclear,
+the robot asks «Подивитися на предмет зараз?» and waits for a spoken reply.
+A speaker with an enrolled voice approves using the fresh code.
 
 ## What runs
 

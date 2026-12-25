@@ -165,6 +165,8 @@ removal](local-faces.md#what-stays-on-the-device). Chats, facts and greeting
 preferences in SQLite do not share the template encryption.
 
 Wake, enrollment, refusal and greetings run locally. Ordinary chat can send
-transcribed text and selected context to OpenAI. Registered voice skips
+transcribed text and selected context to OpenAI. For a related follow-up,
+this can include the [recent object category](local-objects.md#what-runs)
+during a 15-second window. Registered voice skips
 background summaries. Existing summaries and an explicitly confirmed final
 summary remain available when enabled.

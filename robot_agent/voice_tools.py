@@ -146,7 +146,8 @@ def allow_visual_proposal(text: str) -> bool:
     """Exclude denials, examples and reported speech even mid-sentence."""
     return direct_request(text) and not re.search(
         r"""["«“/]|\b(?:не|ні|no|not|don't|never|без|without|приклад|"""
-        r"фраза|фразу|попросив|попросила|казав|казала|цитую|asked|told)\b",
+        r"фраза|фразу|попросив|попросила|казав|казала|цитую|питав|питала|"
+        r"згадай|пам'ятаєш|remember|asked|told)\b",
         normalize(text),
     )
 
@@ -160,40 +161,36 @@ def hand_request(text: str) -> bool:
 
 
 def showing_now(text: str) -> bool:
-    """Strong invitations require a local result even if the model returns prose."""
+    """Unambiguous invitations need local evidence, including when offline."""
     return bool(
-        re.search(
-            r"\b(?:що (?:[ву] мене )?[ву] (?:моїй )?(?:руці|руках|долоні)|"
-            r"що я (?:тобі )?(?:зараз )?(?:показую|тримаю)|"
-            r"(?:подиви(?:сь|ся)|диви(?:сь|ся)|глянь|поглянь|заціни|"
-            r"вгадай|відгадай)[, ]+(?:на це|сюди|що я (?:тобі )?"
-            r"(?:купив|купила|приніс|принесла|придбав|придбала))|"
-            r"look at this|what (?:am i holding|i (?:brought|bought)))\b",
-            normalize(text),
-        )
-    )
-
-
-def visual_evidence(text: str) -> bool:
-    """Check for a present visual cue before carrying out a proposal."""
-    return hand_request(text) or showing_now(text) or bool(
-        re.search(
-            r"\b(?:(?:по|роз)?диви(?:ся|сь)|глянь|поглянь|заціни|показую|"
-            r"демонструю|бачиш|перед тобою|перед камерою|у кадрі|в кадрі|"
-            r"look|showing|in front of you|check this out)\b",
+        re.match(
+            r"^(?:а |ну )?(?:будь ласка[, ]+|please[, ]+)?"
+            r"(?:(?:можеш (?:сказати|вгадати)|скажи|підкажи)[, ]+)?"
+            r"(?:(?:подиви(?:сь|ся)|диви(?:сь|ся)|глянь|поглянь|заціни|"
+            r"вгадай|відгадай)[, ]+(?:на це|сюди|мою (?:нову )?знахідку|"
+            r"що я (?:тобі )?(?:купив|купила|приніс|принесла|придбав|придбала))|"
+            r"(?:що|бачиш .{1,32}) (?:[ву] мене )?[ву] (?:моїй )?(?:руці|руках|долоні)|"
+            r"що я (?:тобі )?(?:зараз )?(?:показую|тримаю)(?:$| [ву] ру(?:ці|ках))|"
+            r"look at this|guess what i (?:brought|bought)|what am i holding|"
+            r"what(?:'s| is) in my hand)\b",
             normalize(text),
         )
     )
 
 
 def refers_to_object(text: str) -> bool:
-    """Limit the category to short-lived references, never a new observation."""
+    """Limit a reference to a direct follow-up question about the last item."""
+    phrase = normalize(text)
+    denied = r"""["«“/]|\b(?:не|ні|no|not|якщо|if|переклади|translate)\b"""
+    if re.search(denied, phrase):
+        return False
     return bool(
-        re.search(
-            r"\b(?:він|вона|воно|його|нього|неї|її|ним|нею|йому|ній|"
-            r"цим|цього|цьому|такий|таку|таким|щойно|що це|як це|"
-            r"it|that|this|just saw)\b",
-            normalize(text),
+        re.match(
+            r"^(?:а |і |and )?(?:як|що|скільки|навіщо|для чого|чи|де|чому|"
+            r"розкажи|what|how|can|where|why|tell me)"
+            r"\b(?: \w+){0,3} (?:він|вона|воно|його|нього|неї|її|ним|нею|"
+            r"цим|цього|цьому|такий|таку|таким|це|it|this)\b",
+            phrase,
         )
     )
 
@@ -210,7 +207,9 @@ def named_object_fact(text: str) -> Command | None:
         parts
         and (action := shortcut(parts["request"]))
         and action.name == "propose_memory_save"
-        and refers_to_object(action.text)
+        and direct_request(re.sub(r"^ні[, ]+", "", normalize(text)))
+        and not re.search(r"\b(?:не|ні|no|not)\b", normalize(parts["name"]))
+        and re.search(r"\b(?:його|її|ним|нею)\b", normalize(action.text))
     ):
         return Command(action.name, text=f"{parts['name']} — {action.text}")
     return None
@@ -226,7 +225,8 @@ def direct_request(text: str) -> bool:
         r"\b(?:поясни|уяви|explain|imagine|якщо|if)\b|"
         r"\b(?:не треба|не хочу|приклад|означає|процитуй|переклади|"
         r"цитата|сказав|сказала|translate|quote|example|means?|said|"
-        r"не виходь|не видаляй|не зберігай|не запам'ятовуй)\b",
+        r"не виходь|не видаляй|не зберігай|не запам'?ятай|"
+        r"не запам'?ятовуй)\b",
         phrase,
     )
 
