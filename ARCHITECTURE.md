@@ -85,12 +85,12 @@ its API use before enabling speech or vision.
 | Responsibility | First implementation | Later evolution |
 | --- | --- | --- |
 | Identity resolution | Return one fixed profile | Manual selection, then face recognition |
-| Input/output | Terminal text | Microphone, speaker and screen |
+| Input/output | Terminal text | Microphone, speaker and two round eye displays |
 | Conversation control | User/session context, turn routing | Activation, inactivity and presence events |
 | Agent | PydanticAI calling OpenAI | Same agent on Pi with bounded allowed tools |
 | Storage | SQLite when persistence is added | Same ownership model for more users |
 | Memory/context | Explicit facts, summaries, recent turns | Select relevant facts as volume grows |
-| Device control | None during the agent milestone | Validated commands to Arduino and local display |
+| Device control | None during the agent milestone | Bounded servo commands and independent mouth and eye controllers |
 | Perception | None during the agent milestone | Local face/object observations, Hailo where compatible |
 
 Hardware events and terminal commands should feed the same conversation operations.
@@ -459,7 +459,21 @@ Movement must not depend on a successful cloud response.
 
 Display and motion controllers react to application states without extra model calls.
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
-Use local eyes/blinking/idle animations and a small set of allowed expressions.
+
+### Two GC9A01 eyes (planned)
+
+The [eye wiring guide](docs/esp32-eyes.md) covers hardware preparation (#157).
+One dedicated ESP32-WROOM-32 connects over USB to the Mac during development
+or to the Pi 5 on the robot. It shares one SPI bus between the two 240×240
+displays, with independent chip selects and a common reset. USB powers the
+controller. A separate 3.3 V regulator supplies both compatible displays in
+parallel. The two circuits share ground.
+
+In [#112](https://github.com/iuriifaevskii/robot-agent/issues/112), the host
+will send only allowed application states. The ESP32 will render both eyes
+and blink locally. Losing the eye link must leave voice and the separate
+[LED mouth](docs/led-mouth.md) working. There is no eye firmware or host
+integration yet.
 
 ### Voice tool policy
 
