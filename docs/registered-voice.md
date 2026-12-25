@@ -72,6 +72,10 @@ name can serve as the default. The robot skips generic names like `Local user`.
 automatically checks requests and approvals for profiles with a voice
 reference. Other profiles keep the existing face checks.
 
+**Optional object questions.** Install [YOLOv8s and pose](local-objects.md)
+to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
+camera stays under the face worker's control. Local stop remains available.
+
 ## Start
 
 ```bash

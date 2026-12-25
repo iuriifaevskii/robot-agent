@@ -2,6 +2,7 @@
 
 import hashlib
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -34,16 +35,27 @@ def verified_bytes(path: Path, expected: str) -> bytes:
     return data
 
 
+@contextmanager
+def _native_call():
+    # Native wheels have different exception classes. Keep their diagnostic
+    # payload out of logs and never wrap a cancellation or a decision.
+    try:
+        yield
+    except Exception:
+        raise ValueError("Local object model unavailable.") from None
+
+
 def _load(root: Path, model: tuple[str, str]):
     import onnxruntime as ort
 
     name, expected = model
     data = verified_bytes(root / name, expected)
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    options.log_severity_level = 4
-    return ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+    with _native_call():
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        options.log_severity_level = 4
+        return ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
 
 class ObjectModels:
@@ -58,21 +70,21 @@ class ObjectModels:
         if self.pose is None:
             self.pose = _load(self.root, POSE)
 
-    def observe(
-        self, image, face: Box, held: bool, check: Callable[[], None]
-    ) -> Scene:
+    def observe(self, image, face: Box, held: bool, check: Callable[[], None]) -> Scene:
         import cv2
 
         from robot_agent.yolo import decode_items, decode_poses, preprocess
 
-        tensor, transform = preprocess(cv2, image)
-        inputs = {"images": tensor}
-        check()
-        items = decode_items(self.detector.run(["output0"], inputs)[0], transform)
-        poses = []
-        if held:
+        with _native_call():
+            tensor, transform = preprocess(cv2, image)
+
+        def infer(model):
             check()
-            poses = decode_poses(self.pose.run(["output0"], inputs)[0], transform)
+            with _native_call():
+                return model.run(["output0"], {"images": tensor})[0]
+
+        items = decode_items(infer(self.detector), transform)
+        poses = decode_poses(infer(self.pose), transform) if held else []
         return Scene(face, items, poses)
 
 
@@ -160,8 +172,7 @@ class ObjectReader:
             pass
         except TimeoutError:
             request.answer = _TOO_SLOW
-        except Exception:
-            # Never propagate native runtime diagnostics, paths or images to voice.
+        except (ImportError, OSError, ValueError):
             request.answer = UNAVAILABLE
         finally:
             self._busy.release()
