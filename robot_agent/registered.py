@@ -335,7 +335,7 @@ class RegisteredVoice:
         if access.speaker is not None:
             return "Твій голос уже зареєстровано."
         if not self.speaker_verification or not speaker_enrollment.installed():
-            return "Перевірку голосу вимкнено або моделі ще не встановлено."
+            return "Перевірка голосу недоступна. Перевір налаштування."
         if access.owner is None or access.owner != loop.dialog.chat.user_id:
             raise Interrupted
         setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS)
@@ -348,7 +348,7 @@ class RegisteredVoice:
         except (ImportError, OSError, PreviewError, StorageError):
             # A changed identity or reference must still end this encounter.
             access.check()
-            return "Не вдалося зберегти голос. Перевір локальні налаштування."
+            return "Голос зберегти не вдалося. Перевір локальні налаштування."
         finally:
             self.voice.discard()
             loop.after_enrollment = True
