@@ -1,4 +1,4 @@
-name: macOS camera smoke
+name: Local camera smoke
 
 on:
   pull_request:
@@ -16,7 +16,11 @@ permissions:
 
 jobs:
   local-detector:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +35,23 @@ jobs:
         run: |
           .venv-camera/bin/python -m robot_agent.camera --help
           .venv-camera/bin/python -m unittest tests.test_camera tests.test_tracking
+          .venv-camera/bin/python - <<'PYTHON'
+          from unittest.mock import patch
+
+          import cv2
+          import numpy as np
+
+          from robot_agent.camera import run
+
+          frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+          with (
+              patch.object(cv2, "VideoCapture") as capture,
+              patch.object(cv2, "imshow") as display,
+              patch.object(cv2, "waitKey", return_value=27),
+              patch.object(cv2, "destroyAllWindows"),
+          ):
+              capture.return_value.read.return_value = True, frame
+              run(cv2, 0)
+              assert display.call_args.args[1].shape == (424, 640, 3)
+              capture.return_value.release.assert_called_once()
+          PYTHON
