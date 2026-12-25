@@ -44,10 +44,11 @@ export OPENAI_API_KEY='' OPENAI_MODEL=''
 
 ## Choose the profile
 
-**New person.** Skip to [Start](#start). The spoken setup creates a new
-profile and face reference with consent. Saying an existing name cannot
-restore or link an account. Storing a voice template requires a separate
-step from a trusted terminal.
+**New person.** For optional voice enrollment, run
+`bash scripts/setup-speaker.sh` once before [starting the agent](#start).
+The spoken setup creates a new profile and face reference with consent.
+Saying an existing name cannot restore or link an account. Voice enrollment
+has its own consent prompt.
 
 **Existing profile.** To keep history from the development account, use its
 original database. In a trusted terminal, check the exact ID and enrollment
@@ -67,10 +68,10 @@ sound, such as `Юро`, check the name and ID, then type `YES`. This leaves the
 profile unchanged. Add `--clear` to remove the preference. A simple profile
 name can serve as the default. The robot skips generic names like `Local user`.
 
-**Optional voice check.** Once the face is linked, follow the
-[speaker enrollment steps](local-speaker.md#set-up-and-enroll). The agent
-automatically checks requests and approvals for profiles with a voice
-reference. Other profiles keep the existing face checks.
+**Optional voice check.** Install the speaker models once as described
+above. Say «Робот, запам’ятай мій голос» and follow the
+[spoken enrollment steps](local-speaker.md#enroll-during-a-conversation).
+The robot checks requests and approvals immediately after enrollment.
 
 **Optional object questions.** Install [YOLOv8s and pose](local-objects.md)
 to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
@@ -94,8 +95,9 @@ python -m robot_agent
 
 Say «Робот, привіт, давай поговоримо». Once identified, speak normally
 until goodbye or the idle timeout. A new person can give consent and a
-name aloud. No terminal registration is needed for a new face. Linking an
-existing account and enrolling a voice remain separate trusted operations.
+name aloud. With both speaker models installed and verification enabled,
+the robot then offers to enroll the voice. Linking a development account
+or removing a voice still requires a trusted terminal.
 
 The face check is required. Turning off speaker verification blocks people
 who enrolled a voice. Turning off object recognition or omitting the detector
@@ -124,9 +126,10 @@ The examples below assume face checks alone. With an enrolled voice,
 2. **New enrollment.** Say «Робот, котра година?» with a single unknown face.
    Wait for each prompt to finish. Answer «Так», give one name, then confirm
    the spoken name with «Так». If it sounds wrong, say «Ні» and start over
-   with a fresh wake. Stay in view for five new samples. The robot greets
-   the new user and discards the question from before enrollment. Ask it
-   again without the wake word.
+   with a fresh wake. Stay in view for five new face samples. If offered
+   voice enrollment, say «Ні» to continue this face-only trial. The
+   original question is discarded. Ask it again without the wake word.
+   On the next wake, expect no repeated offer.
 3. **Return.** Say «До побачення», then wake the robot with «Робот» alone.
    Expect one local greeting or a short «Слухаю.» on a quick return.
    The first wake with the preference above gives «Привіт, Юро!». The time

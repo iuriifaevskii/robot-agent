@@ -6,6 +6,7 @@ from collections.abc import Callable
 
 from robot_agent.commands import CONFIRM_SECONDS, Conversation, prompt_reply
 from robot_agent.interrupt import Interrupted
+from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.spoken import (
     LISTENING,
     MANUAL_STANDBY,
@@ -98,6 +99,7 @@ class VoiceLoop:
         self.aliases = DEFAULT_WAKE
         self.pending = None
         self.reading_prompt = False
+        self.after_enrollment = False
         self.dialog = conversation
         self.dialog.ask = self.ask
         self.show = show
@@ -165,6 +167,9 @@ class VoiceLoop:
         self.voice.speak(reply)
 
     def _turn(self, text: str) -> None:
+        if self.after_enrollment and setup_reply(text):
+            return
+        self.after_enrollment = False
         self.show(f"You: {text}")
         if self.verify:
             self.verify()
@@ -172,8 +177,8 @@ class VoiceLoop:
         if self.verify:
             self.verify()
         if reply:
-            # A new visual question always needs a fresh observation.
-            if self.dialog.object_followup is None:
+            # Never replay visual answers or private enrollment feedback.
+            if self.dialog.object_followup is None and not self.dialog.enrollment_reply:
                 self.dialog.last_reply = reply
             self._speak(reply)
 

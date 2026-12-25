@@ -126,7 +126,8 @@ robot_agent/
   faces.py      YuNet alignment, SFace features and match decisions
   face_store.py local template encryption and owner binding
   detection.py  local Silero VAD, segmentation and playback echo reference
-  speaker_cli.py  separate voice consent, enrollment and removal
+  speaker_cli.py  optional operator enrollment and removal
+  speaker_enrollment.py  local consent, prompted voice samples and challenge
   speaker.py    local speaker segmentation and one-to-one verification
   speaker_store.py  encrypted, versioned per-owner voice references
   spoken.py     fixed spoken phrases and parsing of short spoken answers
@@ -334,7 +335,7 @@ or final SQL schema; use explicit keys/relationships and add indexes when needed
 | Usage | Session/user usage plus device-wide daily counters | API limits |
 | Face reference | Removable, versioned local template linked to a stable `user_id` | Explicit enrollment (#109) |
 | Voice encounter | Latest verified wake time and optional greeting name per `user_id` | Registered greetings (#142) |
-| Speaker reference | Encrypted template and pipeline version for one linked face | Separate terminal enrollment and removal (#143) |
+| Speaker reference | Encrypted template and pipeline version for one linked face | Spoken enrollment (#159), operator enrollment and removal (#143) |
 
 Preserve PydanticAI's supported serialization, including tool requests and results.
 Session message order must be explicit and deterministic. Summaries need a coverage
@@ -501,6 +502,7 @@ Enrollment and profile linking must follow the local identity checks below.
 | `/time` | `current_local_time` | Котра година? | No |
 | `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
 | Registered voice | `identify_object` | Що це? / Що в мене в руці? / Дивись, що я купив | Only for ambiguous intent, one check after verification |
+| Registered voice | `request_voice_enrollment` | Запам’ятай мій голос | Separate consent, three samples and a fresh spoken code |
 | Interrupt | `stop_speech` | Стоп | No |
 | Voice standby | `sleep` | До побачення | No |
 | `/exit` | `exit_agent` | Заверши програму | No |
@@ -579,10 +581,11 @@ owns the verified user, SQLite and conversation state.
    face can enter local setup. Ask for consent, read back a single name and
    require a second confirmation. Collect fresh samples and commit the new
    profile and encrypted reference together. A name never links an account.
-3. **Refuse locally.** On refusal, timeout, unavailable camera or unresolved
-   ambiguity, discard pending samples and speech. Explain once, for example
-   «Без підтвердження особи я не можу продовжити розмову», then return to
-   standby. No anonymous chat, transcript, draft, memory or provider request.
+3. **Refuse locally.** If face setup is declined or the camera cannot
+   verify one identity in time, discard pending samples and speech. Explain
+   once, for example «Без підтвердження особи я не можу продовжити розмову»,
+   then return to standby. No anonymous chat, transcript, draft, memory or
+   provider request.
 4. **Bind one owner (#141–#143).** For an enrolled voice, require a
    [speaker match](#local-speaker-verification) before opening the selected
    session or greeting by name. For these profiles, a wake word alone
@@ -603,12 +606,27 @@ owns the verified user, SQLite and conversation state.
 
 ### Local speaker verification
 
-[Voice enrollment](docs/local-speaker.md) is a separate opt-in action.
-A trusted operator specifies an exact profile ID and confirms the speaker's
-consent. Require the linked face throughout capture. Combine three consistent
-samples into one normalized reference. AES-GCM binds it to the speaker
-template format, owner and model pipeline under the local key. Removing the
-voice preserves the face. Removing the face cascades to its voice reference.
+[Voice enrollment](docs/local-speaker.md#enroll-during-a-conversation)
+is optional and separate from face consent. With speaker checks enabled
+and both models installed, offer it once after enrolling a new face.
+A verified user can also request it at wake or mid-conversation.
+A local phrase or a model proposal can open only the consent dialogue.
+The face match supplies the owner. Declining leaves the
+face-only profile usable.
+
+Reuse the active camera and microphone. After consent, collect three fresh
+samples and check a new spoken confirmation code against the resulting
+speaker reference. Keep setup answers and samples out of provider requests,
+history, drafts and replay. Interruptions or loss of the linked face cancel
+enrollment. Recheck access through commit and insert only if the original
+face link is still current and no voice reference exists. Apply the new
+check before the next turn in the same session.
+
+AES-GCM binds the encrypted reference to its format, owner and model
+pipeline under the local key. The trusted terminal still supports enrollment
+by ID and removal. Replacing a reference requires removal and fresh consent.
+Removing the voice preserves the face. Removing the face cascades to its
+voice reference.
 
 After a face match, read only that person's optional voice reference. Use the
 same 16 kHz mono clip for local transcription and verification. Run checks

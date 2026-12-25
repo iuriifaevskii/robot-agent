@@ -24,8 +24,9 @@ speaker, small screen and an Arduino for the head servo.
 
 **Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
 with two consenting people, one at a time. Check refusal, enrollment, owner
-isolation, interruptions and returning greetings (#140–#142). With separate
-consent, [test speaker verification](docs/local-speaker.md) against a second
+isolation, interruptions and returning greetings (#140–#142). Try
+[spoken enrollment](docs/local-speaker.md#enroll-during-a-conversation)
+with separate consent (#159). Test speaker verification against a second
 voice, overlap and playback (#143). Capture live face calibration in #139
 and combined acceptance for #109, #141 and #143 in #145. Test the
 [Mac object questions](docs/local-objects.md) while tracking face continuity
@@ -216,7 +217,7 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 ## 5. Mac camera and registered conversations
 
 The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
-run independently of voice. Try steps 4–8 in robot mode
+run independently of voice. Try steps 4–9 in robot mode
 and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
 Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
 when testing loss and recovery. Step 7 adds an optional voice check to the
@@ -232,8 +233,9 @@ same command. Real-person calibration and Pi measurements remain open.
 | 6 | [#142](https://github.com/iuriifaevskii/robot-agent/issues/142) | Greet by preferred name once per encounter after wake. Respect a request spoken in the same breath. |
 | 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Check each utterance against the face-selected owner's optional voice reference. Reject uncertain approvals and keep local stop available. |
 | 8 | [#153](https://github.com/iuriifaevskii/robot-agent/issues/153) | Configure registered hands-free startup once. Wake and continue by voice without entering a mode or a command per turn. |
-| 9 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
-| 10 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
+| 9 | [#159](https://github.com/iuriifaevskii/robot-agent/issues/159) | Enroll a voice after face setup or during conversation. Verify the next utterance without restarting. |
+| 10 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
+| 11 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
 
 For #143, [measure false accepts and rejects](docs/local-speaker.md#measure-accuracy-and-cost)
 with two consenting participants. Record overlap, short wake and playback
@@ -248,9 +250,10 @@ remains available. There is no guest session or fallback to the development user
 
 **Done when** two enrolled people can return separately, resume their own
 conversations and never see each other's facts, drafts, replay or approvals.
-A refusal leaves no new profile or chat. Losing the speaker pauses access
-immediately. Recovery requires the same verified person within a short grace
-period or a new wake after the interaction ends.
+Declining face setup leaves no new profile or chat. Declining optional voice
+enrollment preserves the face-only profile. Losing the speaker pauses
+access immediately. Recovery requires the same verified person within a
+short grace period or a new wake after the interaction ends.
 
 ## 6. Head movement through Arduino
 

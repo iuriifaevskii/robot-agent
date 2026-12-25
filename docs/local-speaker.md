@@ -1,36 +1,76 @@
 # Verify a speaker locally on Mac
 
 A face selects one profile. If that profile has a voice reference,
-`--registered` checks the speaker before opening a chat and on each new
+robot mode checks the speaker before opening a chat and on each new
 request or confirmation. There is no search through other people's voices.
 A profile without a voice reference keeps the existing face checks.
 
-**Use test data in a private room.** The checks can reject the owner or
-accept someone else. A recording of the owner can pass. Local echo detection
-helps with the robot's own output. It cannot establish liveness or reliably
-detect external playback. Keep sensitive actions behind separate authorization.
+**Enroll alone in a quiet room.** Before the first voice check, someone
+outside the frame could speak while your face is visible. A single camera
+and microphone cannot prove who is speaking. Recordings can pass the
+check. Keep sensitive actions behind separate authorization.
 
 ## Set up and enroll
 
 Complete the [registered voice setup](registered-voice.md#set-up) in Python
-3.12 and [link a face](registered-voice.md#choose-the-profile) first. Stop the
-agent and camera preview. From the repository root, use the same environment
-and `AGENT_DB_PATH` as the agent.
+3.12. Set `AGENT_MODE=robot` in `.env` and keep
+`AGENT_SPEAKER_VERIFICATION=1` (the default). From the repository root,
+install the speaker models once in the same environment as the voice agent.
+Skip the setup script if the models are already installed.
 
 ```bash
 source .venv/bin/activate
 bash scripts/setup-speaker.sh
-python -m robot_agent.face_cli profiles
+python -m robot_agent
 ```
 
-Setup installs the pinned sherpa-onnx package and downloads two ONNX models
-into `.voice-models`. It checks their SHA-256 digests and opens the models
-without recording audio. Subsequent verification runs locally.
+Setup installs sherpa-onnx, downloads two ONNX models to `.voice-models`
+and checks their SHA-256 digests. It opens the models without recording
+audio. A missing model leaves face-only profiles usable. Disabling speaker
+verification blocks profiles that already require a voice match.
 
-In a trusted terminal, replace `local-user` below with the exact ID from
-`profiles`. Use `local-user` only for an explicitly linked development account.
+### Enroll during a conversation
+
+- **New face.** Complete the [spoken face setup](registered-voice.md#manual-checks).
+  With speaker checks enabled and both models installed, the robot offers
+  voice enrollment once. Answer «Ні» to keep using face checks alone.
+  You can ask again later.
+- **Returning user.** Say «Робот, запам’ятай мій голос» at wake or
+  «Зареєструй мій голос» during a conversation. The robot uses the active
+  face profile. You never have to say an ID.
+
+1. Listen to the explanation and say «Так» only if you agree to store
+   an encrypted voice template on this device.
+2. Repeat each of the three Ukrainian sentences aloud. Wait for the
+   robot to finish each prompt, then pause half a second before speaking
+   to avoid the echo window. Keep your face in view.
+3. Repeat «Підтверджую код» and the three fresh digits you hear. The
+   voice must match the samples. After success, the very next request
+   in this conversation requires a voice match.
+
+Try «Стоп» partway through setup, let a prompt time out or give a wrong
+code. No voice reference should be saved. Losing the face match or
+capturing inconsistent samples also cancels enrollment. After a successful
+attempt, try the [checks below](#talk-to-the-robot) in the same session
+and again after a fresh wake.
+
+The phrases above work locally without a paid request. A less direct
+request may send its text to the configured chat model to select a tool.
+The model can only propose opening the consent dialogue. Consent, samples
+and code stay local. Whisper uses temporary files during transcription.
+The agent keeps no audio recordings or enrollment transcripts in history,
+drafts, memory or replay. SQLite stores one encrypted reference using the
+[existing local key](local-faces.md#what-stays-on-the-device). Ordinary
+conversation never retrains or replaces it.
+
+### Optional terminal enrollment
+
+An operator can still enroll a consenting person with the agent and camera
+preview stopped. Use the same `AGENT_DB_PATH`. Replace `local-user` with
+the exact profile ID from the first command.
 
 ```bash
+python -m robot_agent.face_cli profiles
 python -m robot_agent.speaker_cli enroll --user-id local-user
 ```
 
@@ -43,18 +83,12 @@ python -m robot_agent.speaker_cli enroll --user-id local-user
    naturally and pause between prompts. A timeout, inconsistent samples or
    loss of the verified face cancels enrollment. Retry in a quiet room.
 
-The three samples stay in memory. SQLite stores one encrypted, versioned
-reference using the [existing local key](local-faces.md#what-stays-on-the-device).
-The agent never updates it from conversations. Enrollment opens no session.
-Voice references and match scores stay out of prompts and transcripts.
+The terminal tool opens no chat session.
 
 ## Talk to the robot
 
-```bash
-python -m robot_agent --registered
-```
-
-No extra flag is needed. For a local trial without paid chat, export
+Continue in the same conversation or start robot mode with
+`python -m robot_agent`. For a local trial without paid chat, export
 `OPENAI_API_KEY=''` and `OPENAI_MODEL=''` in the same shell before starting.
 
 | Try | Expected behavior for an enrolled voice |
@@ -79,6 +113,9 @@ unreadable template or incompatible version blocks access for an enrolled
 profile. Check the model installation and the local key before trying again.
 
 ## Remove or replace a reference
+
+Removal requires a trusted terminal. Stop the agent and confirm the exact
+profile ID with `python -m robot_agent.face_cli profiles` first.
 
 ```bash
 python -m robot_agent.speaker_cli forget --user-id local-user

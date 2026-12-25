@@ -726,3 +726,94 @@ def test_unrelated_questions_and_denials_do_not_receive_a_sighting(robot, monkey
         assert "телефон" not in robot.respond("Що ти щойно бачив?")
     assert not facts(robot)
     robot.ask.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "Запам’ятай мій голос",
+        "Запамятай, будь ласка, мій голос.",
+        "Запам’ятай, як звучить мій голос.",
+        "Зареєструй мій голос",
+        "Хочу зареєструвати голос",
+        "Запам’ятай мій голос на майбутнє",
+        "Хочу, щоб ти впізнавав мене за голосом",
+        "Please remember my voice",
+        "Can you register my voice?",
+        "I want you to recognize me by my voice.",
+    ],
+)
+def test_spoken_enrollment_is_local_and_never_a_memory_or_replay(dialog, phrase):
+    dialog.enroll_voice = Mock(return_value="Готово.")
+    assert "режим робота" in dialog.respond(phrase)
+    dialog.enroll_voice.assert_not_called()
+    dialog.registered = True
+    audio = FakeAudio([])
+    loop = VoiceLoop(audio, dialog, Mock())
+    loop._turn(phrase)
+    loop._turn("Повтори")
+    dialog.enroll_voice.assert_called_once_with()
+    assert audio.events == [("speak", "Готово."), ("speak", "Ще немає відповіді.")]
+    assert not facts(dialog)
+    assert not dialog.chat.history
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    ["Запам’ятай, що мій голос змінився.", "Remember that my voice gets tired"],
+)
+def test_a_fact_about_voice_is_still_a_fact(dialog, phrase):
+    dialog.registered = True
+    dialog.enroll_voice = Mock()
+    dialog.respond(phrase)
+    dialog.enroll_voice.assert_not_called()
+    dialog.ask.assert_called_once()
+    assert len(facts(dialog)) == 1
+
+
+def test_only_an_eligible_live_request_can_open_spoken_consent(robot, monkeypatch):
+    calls = []
+    robot.enroll_voice = Mock(return_value="Відмову прийнято.")
+
+    def propose(_messages, info):
+        offered = any(
+            tool.name == "request_voice_enrollment" for tool in info.output_tools
+        )
+        calls.append(offered)
+        if offered:
+            return ModelResponse(
+                parts=[ToolCallPart("request_voice_enrollment", {}, "offer")]
+            )
+        return ModelResponse(parts=[TextPart("Гаразд.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    text = "Давай налаштуємо перевірку за моїм голосом"
+    assert robot.respond(text) == "Гаразд."
+    assert calls == [False]
+    robot.offer_voice_enrollment = True
+    for phrase in (
+        "Будь ласка, не реєструй мій голос.",
+        "Переклади «Зареєструй мій голос»",
+        "Він попросив зареєструвати мій голос",
+        "Я люблю чай",
+    ):
+        assert robot.respond(phrase) == spoken.UNCLEAR_REQUEST
+    robot.chat.store.save_draft(*robot.owner, text)
+    robot.respond("Спробуй ще раз")
+    robot.enroll_voice.assert_not_called()
+    assert robot.respond(text) == "Відмову прийнято."
+    robot.enroll_voice.assert_called_once_with()
+    assert calls == [False, True, True, True, True, True]
+    assert "Відмову прийнято." not in str(robot.chat.store.load_recent(*robot.owner, 6))
+    assert not facts(robot)
+
+
+def test_voice_setup_cannot_be_redirected_to_a_memory_proposal(robot, monkeypatch):
+    def propose(_messages, _info):
+        call = ToolCallPart("propose_memory_save", {"text": "мій голос"}, "save")
+        return ModelResponse(parts=[call])
+
+    _use_model(monkeypatch, _LocalFunctionModel(propose))
+    assert robot.respond("Навчися впізнавати мій голос") == spoken.UNCLEAR_REQUEST
+    robot.ask.assert_not_called()
+    assert not facts(robot)

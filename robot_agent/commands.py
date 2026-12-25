@@ -40,6 +40,7 @@ from robot_agent.voice_tools import (
     ObjectQuestion,
     allow_visual_proposal,
     direct_request,
+    enrollment_request,
     hand_request,
     named_object_fact,
     normalize,
@@ -92,6 +93,8 @@ def _grounded(command: Command, request: str) -> bool:
                 normalize(request),
             )
         )
+    if command.name.startswith("propose_memory_") and enrollment_request(request):
+        return False
     writes = {"propose_memory_save", "propose_memory_update", "create_profile"}
     if command.name in writes and not re.search(
         rf"(?<!\w){re.escape(normalize(command.text))}(?!\w)", normalize(request)
@@ -195,6 +198,9 @@ class Conversation:
     choice_context: tuple = ()
     expires: float = 0
     registered: bool = False
+    enroll_voice: Callable[[], str] | None = field(default=None, repr=False)
+    offer_voice_enrollment: bool = False
+    enrollment_reply: bool = field(default=False, init=False)
     look: Callable[[bool], Observation] | None = field(default=None, repr=False)
     object_followup: RecentObject | None = field(default=None, repr=False)
 
@@ -210,6 +216,7 @@ class Conversation:
 
     def respond(self, text: str) -> str | None:
         """Resolve the current request once. Model text is never parsed as a tool."""
+        self.enrollment_reply = False
         previous, self.object_followup = self.object_followup, None
         if text.lstrip().startswith("/"):
             self.chat.report("Spoken slash commands are ignored.")
@@ -220,10 +227,19 @@ class Conversation:
             return None
         direct = not short_answer and direct_request(text)
         if direct and (result := shortcut(text)):
+            if result.name == "request_voice_enrollment":
+                return self._enroll()
             return self._finish(result, text)
         if self.registered or self.look:
             return self._registered_turn(text, previous)
         return self._finish(self._converse(text), text)
+
+    def _enroll(self) -> str:
+        self.reset()
+        self.enrollment_reply = True
+        if not self.registered or self.enroll_voice is None:
+            return "Для реєстрації голосу потрібен режим робота й перевірка обличчя."
+        return self.enroll_voice()
 
     def _registered_turn(self, text: str, previous: RecentObject | None) -> str | None:
         if previous and (previous.owner != self.owner or not self.look):
@@ -253,9 +269,20 @@ class Conversation:
 
     def _choose_tool(self, text: str, offer: bool) -> str | None:
         owner = self.owner
-        result = self._converse(text, offer_objects=offer)
+        enroll = (
+            self.registered
+            and self.offer_voice_enrollment
+            and self.enroll_voice is not None
+        )
+        result = self._converse(
+            text, offer_objects=offer, offer_voice_enrollment=enroll
+        )
         if owner != self.owner:
             raise Interrupted
+        if enroll and result == Command("request_voice_enrollment"):
+            if enrollment_request(text):
+                return self._enroll()
+            return spoken.UNCLEAR_REQUEST
         if result != Command("identify_object") or not offer:
             return self._finish(result, text)
         if not showing_now(text):
@@ -307,7 +334,11 @@ class Conversation:
     def _finish(self, result: str | Command, text: str) -> str | None:
         if not isinstance(result, Command):
             return result
-        if result.name in {"identify_object", "clarify_object"}:
+        if result.name in {
+            "identify_object",
+            "clarify_object",
+            "request_voice_enrollment",
+        }:
             return spoken.UNCLEAR_REQUEST
         if not direct_request(text) or not _grounded(result, text):
             return spoken.UNCLEAR_REQUEST
@@ -319,6 +350,7 @@ class Conversation:
         *,
         object_question: bool = False,
         offer_objects: bool = False,
+        offer_voice_enrollment: bool = False,
         recent_object: str | None = None,
     ) -> str | Command:
         """Return the model's reply or action, or a spoken reason for having none."""
@@ -326,6 +358,7 @@ class Conversation:
             self.limits,
             object_question=object_question,
             offer_objects=offer_objects,
+            offer_voice_enrollment=offer_voice_enrollment,
             recent_object=recent_object,
         )
         if self.cue:
@@ -617,6 +650,8 @@ class Conversation:
         draft = self.chat.store.load_draft(*self.owner)
         if not draft:
             return f"{spoken.NO_DRAFT} Повтори, будь ласка, свій запит."
+        if enrollment_request(draft):
+            return "Для реєстрації голосу попроси мене про це ще раз."
         if self.registered and (object_question(draft) or showing_now(draft)):
             return "Покажи предмет і запитай ще раз, будь ласка."
         result = self._converse(draft)

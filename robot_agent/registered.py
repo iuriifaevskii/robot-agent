@@ -1,6 +1,5 @@
 """One locally verified hands-free encounter per wake, with no default user."""
 
-import re
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -10,7 +9,7 @@ from importlib import import_module
 from secrets import randbelow
 from typing import TYPE_CHECKING
 
-from robot_agent import camera, faces, onboarding
+from robot_agent import camera, faces, onboarding, speaker_enrollment
 from robot_agent.camera import PreviewError
 from robot_agent.commands import CONFIRM_SECONDS, Conversation
 from robot_agent.face_watch import FaceWatch
@@ -18,9 +17,10 @@ from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
 from robot_agent.objects_runtime import ObjectReader
+from robot_agent.speaker_enrollment import CODE_REPLY, Enrollment, confirms
 from robot_agent.spoken import STANDBY, approves
 from robot_agent.storage import ConversationStore, StorageError
-from robot_agent.voice import UKRAINIAN_DIGITS, SpeechTooLong, TranscriptionError
+from robot_agent.voice import SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import (
     MAX_TRANSCRIPTION_FAILURES,
     VoiceLoop,
@@ -37,9 +37,6 @@ if TYPE_CHECKING:
 REFUSAL = "Без підтвердження особи я не можу продовжити розмову."
 _ASK_LONGER = "Слухаю. Скажи свій запит повним реченням."
 _VOICE_REFUSAL = "Голос не підтверджено. Поклич мене ще раз."
-_CODE_PREFIX = "підтверджую код"
-# Catch delayed STT variants broadly. Only an exact answer can approve.
-_CODE_REPLY = re.compile(r"\b" + _CODE_PREFIX.replace(" ", r"[\W_]+") + r"\b")
 _GRACE = 3.0
 _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
@@ -73,18 +70,23 @@ class _Access:
     rows: References
     next_check: float = 0.0
     speaker: tuple[str, bytes] | None = field(init=False, repr=False, default=None)
+    pending: tuple[str, bytes] | None = field(init=False, repr=False, default=None)
+    owner: str | None = field(init=False, repr=False)
 
     def __post_init__(self):
-        if self.watch.owner is not None:
-            self.speaker = self.store.speaker_reference(self.watch.owner)
+        self.owner = self.watch.owner
+        if self.owner is not None:
+            self.speaker = self.store.speaker_reference(self.owner)
 
     def check(self) -> None:
         """Check the binding again inside each transaction before commit."""
-        if self.store.face_references() != self.rows:
+        if self.watch.owner != self.owner or self.store.face_references() != self.rows:
             raise PreviewError("Face references changed.")
-        owner = self.watch.owner
-        if owner is not None and self.store.speaker_reference(owner) != self.speaker:
-            raise PreviewError("Voice reference changed.")
+        if self.owner is not None:
+            actual = self.store.speaker_reference(self.owner)
+            inserting = self.pending is not None and actual == self.pending
+            if actual != self.speaker and not inserting:
+                raise PreviewError("Voice reference changed.")
         self.require_face()
         self.next_check = time.monotonic() + _RECHECK
 
@@ -100,7 +102,24 @@ class _Access:
         if vector is None:
             raise Interrupted
         self.watch.bind_enrolled(owner, vector)
+        self.owner = owner
         self.rows = rows
+
+    def add_speaker(self, record: tuple[str, bytes], check: Callable[[], None]) -> None:
+        """Permit only this insert during the transaction's final access check."""
+        check()
+        if self.owner is None or self.speaker is not None:
+            raise Interrupted
+        face = next(row for row in self.rows if row[0] == self.owner)
+        previous = self.store.check_access
+        self.pending = record
+        self.store.check_access = check
+        try:
+            self.store.enroll_speaker(self.owner, face, *record)
+            self.speaker = record
+        finally:
+            self.store.check_access = previous
+            self.pending = None
 
     def poll(self) -> None:
         # Only the main thread polls SQLite, including during long replies.
@@ -116,15 +135,6 @@ class _Stop(Exception):
     """A local stop, regardless of who is speaking."""
 
 
-def _confirms(phrase: str, code: str) -> bool:
-    """Accept only the requested digits, written as numbers or spoken singly."""
-    words = " ".join(UKRAINIAN_DIGITS[int(digit)] for digit in code)
-    phrase = phrase.removeprefix("так ")
-    return any(
-        phrase == f"{_CODE_PREFIX} {form}" for form in (code, " ".join(code), words)
-    )
-
-
 @dataclass
 class _SpeakerCheck:
     voice: "DuplexVoice"
@@ -134,6 +144,11 @@ class _SpeakerCheck:
     aliases: str
     code: str = field(default="", init=False, repr=False)
     verbs: str = field(default="", init=False, repr=False)
+
+    def attach(self, loop: VoiceLoop) -> None:
+        loop.listen = self.listen
+        loop.dialog.ask = partial(self.ask, loop)
+        loop.dialog.offer_voice_enrollment = False
 
     def ask(self, loop: VoiceLoop, question: str) -> str:
         """A recorded fixed approval must not authorize a later proposal."""
@@ -174,8 +189,8 @@ class _SpeakerCheck:
         if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
         self.verify()
-        if _CODE_REPLY.search(phrase):
-            if self.code and "?" not in text and _confirms(phrase, self.code):
+        if CODE_REPLY.search(phrase):
+            if self.code and "?" not in text and confirms(phrase, self.code):
                 return "так"
             raise _VoiceRejected
         if self.code and approves(text, self.verbs):
@@ -288,6 +303,13 @@ class RegisteredVoice:
             raise Interrupted
         return answer
 
+    def _speaker_model(self) -> "SpeakerModel":
+        from robot_agent.speaker import SpeakerModel
+
+        if self._model is None:
+            self._model = SpeakerModel()
+        return self._model
+
     def _speaker(self, access: _Access, aliases: str) -> _SpeakerCheck | None:
         if access.speaker is None:
             return None
@@ -295,7 +317,7 @@ class RegisteredVoice:
             self.voice.report("This profile requires AGENT_SPEAKER_VERIFICATION=1.")
             raise _VoiceRejected
         try:
-            from robot_agent.speaker import PIPELINE, SpeakerModel
+            from robot_agent.speaker import PIPELINE
             from robot_agent.speaker_store import SpeakerVault
 
             pipeline, payload = access.speaker
@@ -303,12 +325,55 @@ class RegisteredVoice:
                 raise _VoiceRejected
             vault = SpeakerVault(onboarding.key_directory())
             vector = vault.open(access.watch.owner, pipeline, payload)
-            if self._model is None:
-                self._model = SpeakerModel()
+            model = self._speaker_model()
         except (ImportError, OSError, PreviewError):
             self.voice.report("Check the local speaker installation and reference.")
             raise _VoiceRejected from None
-        return _SpeakerCheck(self.voice, access, self._model, vector, aliases)
+        return _SpeakerCheck(self.voice, access, model, vector, aliases)
+
+    def _enroll_voice(self, access: _Access, loop: VoiceLoop) -> str:
+        if access.speaker is not None:
+            return "Твій голос уже зареєстровано."
+        if not self.speaker_verification or not speaker_enrollment.installed():
+            return "Перевірку голосу вимкнено або моделі ще не встановлено."
+        if access.owner is None or access.owner != loop.dialog.chat.user_id:
+            raise Interrupted
+        setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS)
+        try:
+            if not setup.consents():
+                return "Добре, голос не зберігаю. Можемо далі розмовляти."
+            self._record_voice(access, loop, setup)
+        except (speaker_enrollment.Cancelled, SpeechTooLong, TranscriptionError):
+            return "Голос не збережено. Можеш попросити мене ще раз."
+        except (ImportError, OSError, PreviewError, StorageError):
+            # A changed identity or reference must still end this encounter.
+            access.check()
+            return "Не вдалося зберегти голос. Перевір локальні налаштування."
+        finally:
+            self.voice.discard()
+            loop.after_enrollment = True
+        return "Голос збережено. Тепер я перевірятиму його під час розмови."
+
+    def _record_voice(
+        self, access: _Access, loop: VoiceLoop, setup: Enrollment
+    ) -> None:
+        from robot_agent.speaker import PIPELINE, UnclearSpeech
+        from robot_agent.speaker_store import SpeakerVault
+
+        vault = SpeakerVault(onboarding.key_directory())
+        model = self._speaker_model()
+        try:
+            vector = setup.collect(model)
+            setup.confirm(model, vector, f"{randbelow(1000):03d}")
+        except UnclearSpeech:
+            raise speaker_enrollment.Cancelled from None
+        owner = loop.dialog.chat.user_id
+        if owner != access.owner:
+            raise Interrupted
+        payload = vault.seal(owner, PIPELINE, vector)
+        speaker = _SpeakerCheck(self.voice, access, model, vector, loop.aliases)
+        access.add_speaker((PIPELINE, payload), setup.check)
+        speaker.attach(loop)
 
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
         speaker = self._speaker(access, aliases)
@@ -343,14 +408,20 @@ class RegisteredVoice:
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
         loop.verify = access.check
+        dialog.enroll_voice = partial(self._enroll_voice, access, loop)
         if speaker:
-            loop.listen = speaker.listen
-            dialog.ask = partial(speaker.ask, loop)
+            speaker.attach(loop)
+        else:
+            dialog.offer_voice_enrollment = (
+                self.speaker_verification and speaker_enrollment.installed()
+            )
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         try:
-            self._active(access, loop, welcome, idle)
+            offer = owner is None and dialog.offer_voice_enrollment
+            self._active(access, loop, welcome, idle, offer=offer)
         finally:
+            dialog.enroll_voice = None
             dialog.reset()
             # A failed usage write must block paid calls until process restart.
             self.usage_untrusted = dialog.chat.usage_untrusted
@@ -372,7 +443,7 @@ class RegisteredVoice:
         return self._objects.ask(access.watch, held, check_active, cue)
 
     def _active(
-        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int
+        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, offer: bool
     ) -> None:
         while not (loop.dialog.sleeping or loop.dialog.done):
             try:
@@ -380,6 +451,9 @@ class RegisteredVoice:
                 if welcome:
                     message, welcome = welcome, ""
                     self.voice.speak(message)
+                elif offer:
+                    offer = False
+                    welcome = self._enroll_voice(access, loop)
                 else:
                     loop.step(idle)
             except _Stop:
