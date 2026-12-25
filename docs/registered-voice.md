@@ -112,27 +112,28 @@ the same index before the action, e.g. `python -m robot_agent.face_cli --camera 
 
 ## If the robot misses «Так»
 
-Older copies of `.env.example` required 256 ms of continuous speech before
-recording a reply. This can miss a short word entirely. Try the current
-96 ms setting for one run from the project root.
+Keep `AGENT_VAD_MIN_SPEECH_MS=256` for normal listening. Try this from
+the project root if you previously changed it to 96.
 
 ```bash
-AGENT_VAD_MIN_SPEECH_MS=96 .venv/bin/python -m robot_agent --registered
+AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent --registered
 ```
 
-If this helps, set `AGENT_VAD_MIN_SPEECH_MS=96` in your existing `.env`.
-Leave `AGENT_VAD_PRE_ROLL_MS=256` alone. It keeps audio from just before
-the detected start of a word.
+Only the first reply to each face setup question can start after three
+speech frames (96 ms at the defaults). An answer that overlaps the prompt
+or its echo cannot approve anything. During playback, a possible interruption
+must meet the stricter [speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
 
 Keep one face in view. After each question, wait about half a second or
-watch for `Face setup: listening.` in the terminal. Say «Так» or «Так,
-погоджуюся», give one name when asked, then say «Так» or «Підтверджую»
-only if the robot reads it back correctly. A missed or unclear answer
-gets one more attempt at that step. «Ні» or «Стоп» cancels immediately.
+watch for `Face setup: listening.` in the terminal. Say «Так, погоджуюся»,
+give one name when asked, then repeat «Так, погоджуюся» only if the robot
+reads it back correctly. A clear «Так» also works. A missed or unclear
+answer gets one more attempt at that step. Say «Скасуй реєстрацію» to
+decline, especially if Whisper struggles with a short «Ні».
 
 | What you see or hear | What to try |
 | --- | --- |
-| `no speech detected` | Check the microphone input and the minimum speech duration above. |
+| `no speech detected` | Check microphone input and try the longer phrase. |
 | `possible speaker echo` or `speech started before the prompt ended` | Wait for the listening cue and answer again. Lower speaker volume if this keeps happening. |
 | `no words recognized` or `reply timed out` | Use a longer, clear confirmation as soon as listening starts. |
 | `local transcription failed` | Check the local Whisper setup with `python -m eval.voice_smoke --duplex`. |
@@ -142,7 +143,7 @@ These diagnostics omit the transcript, name and audio. The optional
 speaker check after face enrollment has its own consent and sample rules.
 
 For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
-It generates four Ukrainian replies with Piper and reports what the default
+It generates five Ukrainian replies with Piper and reports what the default
 Silero, Whisper and enrollment parser did with each. A missed phrase is
 reported separately from a refusal. If the synthetic «Ні» is interpreted
 as consent, the check fails. This uses the default models and cannot measure

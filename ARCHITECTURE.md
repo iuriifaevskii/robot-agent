@@ -241,6 +241,14 @@ This prevents a truncated instruction or its tail becoming a separate action.
 An awake robot asks for a shorter request. Three failed transcriptions in a row
 end the program.
 
+One Silero session scores each microphone frame once. Normal speech onset
+defaults to 256 ms. While playing audio, require at least 256 ms of continuous
+speech at a score of 0.75 or higher before pausing or invoking Whisper.
+Respect stricter user settings. Only after a completed face setup prompt can
+one short reply trigger detection in three frames. The first onset, timeout,
+discard or interruption ends this exception. Keep the original onset time
+for echo and freshness checks.
+
 The playback callback copies the actual outgoing samples into a short history.
 Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
 subtracts matched sound and suppresses near-pure echo. This is a local reference

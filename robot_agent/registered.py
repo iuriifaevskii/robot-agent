@@ -302,10 +302,11 @@ class RegisteredVoice:
         self.voice.speak(question)
         after = time.monotonic()
         capture = self.voice.capture
-        capture.gate.wait_for_tail()
-        self.voice.report("Face setup: listening.")
         try:
-            reply = self.voice.listen_once(CONFIRM_SECONDS)
+            with capture.short_reply(after):
+                capture.gate.wait_for_tail()
+                self.voice.report("Face setup: listening.")
+                reply = self.voice.listen_once(CONFIRM_SECONDS)
         except TranscriptionError:
             self.voice.report("Face setup: local transcription failed.")
             raise

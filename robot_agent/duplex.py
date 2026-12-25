@@ -91,6 +91,7 @@ class Capture:
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
+        self._reply_after = float("inf")
         self.discard_before = float("-inf")
         self._input_boundary = self.discard_before
         self.permitted: Callable[[], bool] | None = None
@@ -98,7 +99,17 @@ class Capture:
         self.doubtful = False
         self.evidence = 0
 
+    @contextmanager
+    def short_reply(self, after: float):
+        """Enable one brief answer after a completed question on the same mic."""
+        self._reply_after = after
+        try:
+            yield
+        finally:
+            self._reply_after = float("inf")
+
     def _onset(self, timestamp: float) -> None:
+        self._reply_after = float("inf")
         self.started = timestamp
         self.evidence = 0
         self.doubtful = self.gate.may_be_echo(timestamp)
@@ -169,7 +180,12 @@ class Capture:
             # of ongoing speech so it still gets discarded when it ends.
             self.segmenter.pre.clear()
         cleaned = self.reference.clean(pcm_samples(data))
-        clip = self.segmenter.feed(cleaned, timestamp)
+        clip = self.segmenter.feed(
+            cleaned,
+            timestamp,
+            playing=self.gate.playing,
+            reply_after=self._reply_after,
+        )
         if self.doubtful:
             self._weigh(timestamp)
         if clip is None:
@@ -180,6 +196,7 @@ class Capture:
 
     def discard(self) -> None:
         """Drop queued and in-flight speech from an earlier context."""
+        self._reply_after = float("inf")
         self.discard_before = time.monotonic()
         self.active = self.latest
         while not self.clips.empty():

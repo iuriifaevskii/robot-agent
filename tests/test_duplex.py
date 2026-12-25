@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+from contextlib import nullcontext
 from queue import Empty
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -27,6 +28,38 @@ def _detector():
         Detection(pre_roll_ms=64, minimum_ms=96),
         lambda a: float(np.max(np.abs(a)) > 0.05),
     )
+
+
+def test_only_one_fresh_reply_can_use_the_shorter_onset():
+    capture = Capture(Detection(), lambda audio: float(audio.any()))
+
+    def burst(start):
+        for i, value in enumerate([5000] * 6 + [0] * 20):
+            capture.process(start + i * FRAME / voice.SAMPLE_RATE, _block(value))
+
+    with capture.short_reply(1.0):
+        burst(0.95)  # Began before the question ended.
+        assert not capture.cancelled() and capture.clips.empty()
+        burst(2.0)
+        assert capture.cancelled()
+        pcm, doubtful = capture.take()
+        assert pcm and not doubtful and capture.received == 2.0
+        burst(3.0)  # The first answer is still being transcribed.
+        assert not capture.cancelled() and capture.clips.empty()
+    burst(4.0)
+    assert not capture.cancelled() and capture.clips.empty()
+
+
+@pytest.mark.parametrize("error", [None, Interrupted, voice.TranscriptionError])
+def test_unanswered_or_interrupted_question_restores_normal_onset(error):
+    capture = Capture(Detection(), lambda audio: float(audio.any()))
+    expected = pytest.raises(error) if error else nullcontext()
+    with expected, capture.short_reply(1.0):
+        if error:
+            raise error
+    for value in [5000] * 6 + [0] * 20:
+        capture.process(2.0, _block(value))
+    assert not capture.cancelled() and capture.clips.empty()
 
 
 def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():

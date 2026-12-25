@@ -18,6 +18,8 @@ _EXPLANATION = (
 )
 _CONSENT = "Погоджуєшся створити профіль?"
 _NAME = "Як тебе називати? Скажи лише ім'я."
+_RETRY_CHOICE = "Після паузи скажи «Так, погоджуюся» або «Скасуй реєстрацію»."
+_RETRY_NAME = "Повтори, будь ласка, через пів секунди після запитання."
 INTERRUPTED = "Реєстрацію перервано. Поклич мене ще раз і дочекайся кінця запитання."
 _DECLINED = "Enrollment not confirmed."
 _NAME_PREFIX = re.compile(r"^(?:мене звати|я|my name is)\s+", re.IGNORECASE)
@@ -81,7 +83,7 @@ def _question(
     ask: Callable[[str], str], prompt: str, *, intro: str = "", name: bool = False
 ) -> str:
     """Retry only this step, never a refusal or an interrupted encounter."""
-    retry = f"Повтори, будь ласка, через пів секунди після запитання. {prompt}"
+    retry = f"{_RETRY_NAME if name else _RETRY_CHOICE} {prompt}"
     for question in (intro + prompt, retry):
         try:
             answer = ask(question).strip()

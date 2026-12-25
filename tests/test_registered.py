@@ -175,7 +175,9 @@ def test_only_wake_activates_camera_and_ambiguity_refuses_once(devices):
     assert devices.store.list_users() == []
 
 
-@pytest.mark.parametrize("answer", ["Ні", "Стоп!", "Так, але не зараз"])
+@pytest.mark.parametrize(
+    "answer", ["Ні", "Стоп!", "Так, але не зараз", "Скасуй реєстрацію."]
+)
 def test_no_guest_session_or_transcript_on_refusal(devices, answer, capsys):
     _request = "розкажи секрет"
     devices.run(f"Робот, {_request}", answer, "Як справи?")
@@ -247,7 +249,7 @@ def test_interrupted_prompt_discards_the_queued_yes(devices):
             capture = devices.voice.capture
             capture.segmenter.score = lambda audio: float(audio.any())
             start = time.monotonic()
-            for i, value in enumerate([5000] * 6 + [0] * 20):
+            for i, value in enumerate([5000] * 10 + [0] * 20):
                 block = value.to_bytes(2, "little") * FRAME
                 capture.process(start + i * FRAME_MS / 1000, block)
             assert capture.cancelled() and not capture.clips.empty()
@@ -316,6 +318,7 @@ def test_short_reply_needs_a_fresh_clip_outside_echo(devices, monkeypatch, early
     )
     assert len(prompts) == len(listening) == 4
     assert prompts[1][0] - prompts[0][0] < 2
+    assert "Так, погоджуюся" in prompts[1][1]
     assert "профіль" in prompts[1][1] and "ім'я" in prompts[2][1]
     for (end, _), cue in zip(prompts, listening, strict=True):
         assert cue >= end + ECHO_SECONDS

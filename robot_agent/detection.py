@@ -15,13 +15,17 @@ FRAME = 512
 FRAME_MS = FRAME * 1000 // SAMPLE_RATE
 MAX_FRAMES = MAX_RECORD_SECONDS * SAMPLE_RATE // FRAME
 DEFAULT_VAD = Path(".voice-models/silero_vad.onnx")
+DEFAULT_MIN_SPEECH_MS = 256
+_REPLY_FRAMES = 3
+_INTERRUPT_FRAMES = math.ceil(DEFAULT_MIN_SPEECH_MS / FRAME_MS)
+_INTERRUPT_THRESHOLD = 0.75
 
 
 @dataclass(frozen=True)
 class Detection:
     threshold: float = 0.5
     silence_ms: int = 600
-    minimum_ms: int = 96
+    minimum_ms: int = DEFAULT_MIN_SPEECH_MS
     pre_roll_ms: int = 256
 
     def __post_init__(self) -> None:
@@ -115,14 +119,28 @@ class Segmenter:
         self.score = score
         self.onset = onset
         self.minimum = math.ceil(config.minimum_ms / FRAME_MS)
-        self.pre = deque(maxlen=math.ceil(config.pre_roll_ms / FRAME_MS) + self.minimum)
+        self.interrupt = max(self.minimum, _INTERRUPT_FRAMES)
+        self.pre_roll = math.ceil(config.pre_roll_ms / FRAME_MS)
+        self.pre = deque(maxlen=self.pre_roll + self.interrupt)
         self.speech = []
         self.voiced = self.quiet = 0
         self.started = 0.0
         self.draining = False
 
-    def feed(self, audio: np.ndarray, timestamp: float) -> bytes | None:
-        voiced = self.score(audio) >= self.config.threshold
+    def feed(
+        self,
+        audio: np.ndarray,
+        timestamp: float,
+        *,
+        playing: bool = False,
+        reply_after: float = math.inf,
+    ) -> bytes | None:
+        # Reject short or weak playback noise before it can pause the speaker.
+        # Once a clip starts, keep normal sensitivity for quieter syllables.
+        threshold = self.config.threshold
+        if playing and not self.speech and not self.draining:
+            threshold = max(threshold, _INTERRUPT_THRESHOLD)
+        voiced = self.score(audio) >= threshold
         if self.draining:
             self.quiet = 0 if voiced else self.quiet + 1
             if self.quiet * FRAME_MS >= self.config.silence_ms:
@@ -135,9 +153,12 @@ class Segmenter:
             if voiced and not self.voiced:
                 self.started = timestamp
             self.voiced = self.voiced + 1 if voiced else 0
-            if self.voiced >= self.minimum:
+            minimum = self.interrupt if playing else self.minimum
+            if not playing and self.started >= reply_after:
+                minimum = min(minimum, _REPLY_FRAMES)
+            if self.voiced >= minimum:
                 self.onset(self.started)
-                self.speech = list(self.pre)
+                self.speech = list(self.pre)[-(self.pre_roll + self.voiced) :]
                 self.pre.clear()
             return None
         self.speech.append(pcm)
