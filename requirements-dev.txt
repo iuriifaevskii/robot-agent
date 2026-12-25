@@ -1,3 +1,4 @@
 pytest
 ruff
 numpy>=1.26
+cryptography>=42

@@ -5,6 +5,7 @@ import hashlib
 import sys
 import time
 from collections import deque
+from contextlib import contextmanager
 from pathlib import Path
 
 from robot_agent.tracking import Box, FaceTracker
@@ -24,24 +25,28 @@ class PreviewError(RuntimeError):
     """An actionable preview failure."""
 
 
-def load_detector(cv, path: Path = _MODEL):
+def verify_model(path: Path, expected: str, name: str) -> None:
     try:
         with path.open("rb") as model:
             digest = hashlib.file_digest(model, "sha256").hexdigest()
     except OSError as exc:
-        raise PreviewError(f"Cannot read the YuNet model. {_SETUP}") from exc
-    if digest != _DIGEST:
-        raise PreviewError(f"Unexpected YuNet model checksum. {_SETUP}")
+        raise PreviewError(f"Cannot read the {name} model. {_SETUP}") from exc
+    if digest != expected:
+        raise PreviewError(f"Unexpected {name} model checksum. {_SETUP}")
+
+
+def load_detector(cv, path: Path = _MODEL):
+    verify_model(path, _DIGEST, "YuNet")
     return cv.FaceDetectorYN.create(str(path), "", (320, 320), 0.8)
 
 
-def _prepare(cv, frame):
+def resize_frame(cv, frame):
     height, width = frame.shape[:2]
     scale = _LIMIT / max(width, height)
     if scale < 1:
         size = (round(width * scale), round(height * scale))
         frame = cv.resize(frame, size, interpolation=cv.INTER_AREA)
-    return cv.flip(frame, 1)
+    return frame
 
 
 def _detect(detector, frame) -> list[Box]:
@@ -82,7 +87,7 @@ def _preview(cv, camera, detector):
         if not times or now - times[-1] >= 1 / _MAX_FPS:
             times.append(now)
             fps = (len(times) - 1) / (now - times[0]) if len(times) > 1 else 0
-            frame = _prepare(cv, frame)
+            frame = cv.flip(resize_frame(cv, frame), 1)
             visible = tracker.update(_detect(detector, frame), now)
             _draw(cv, frame, tracker, visible, fps)
         key = cv.waitKey(1) & 0xFF
@@ -94,8 +99,8 @@ def _preview(cv, camera, detector):
             tracker.reset()
 
 
-def run(cv, index: int) -> None:
-    detector = load_detector(cv)
+@contextmanager
+def camera_stream(cv, index: int):
     camera = cv.VideoCapture(index)
     try:
         if not camera.isOpened():
@@ -104,11 +109,17 @@ def run(cv, index: int) -> None:
                 "Privacy & Security > Camera, close other apps or try --camera 1."
             )
         try:
-            _preview(cv, camera, detector)
+            yield camera
         finally:
             cv.destroyAllWindows()
     finally:
         camera.release()
+
+
+def run(cv, index: int) -> None:
+    detector = load_detector(cv)
+    with camera_stream(cv, index) as camera:
+        _preview(cv, camera, detector)
 
 
 def main(argv=None) -> int:

@@ -4,15 +4,17 @@ SQL stays in this module. It does not read the environment, print, or call
 the model.
 """
 
+from __future__ import annotations
+
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
-from pydantic import ValidationError
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+if TYPE_CHECKING:
+    from pydantic_ai.messages import ModelMessage
 
 OPEN_FAILED = "Could not open the conversation database"
 READ_FAILED = "Could not read the saved conversation."
@@ -33,6 +35,9 @@ SESSION_USAGE_READ_FAILED = "Could not read the session usage."
 SESSION_USAGE_SAVE_FAILED = "Could not save the session usage."
 USER_CREATE_FAILED = "Could not create the profile."
 USER_READ_FAILED = "Could not read the profiles."
+FACE_READ_FAILED = "Could not read the local face references."
+FACE_SAVE_FAILED = "Could not save the face reference."
+FACE_DELETE_FAILED = "Could not remove the face reference."
 DRAFT_READ_FAILED = "Could not read the saved draft."
 DRAFT_SAVE_FAILED = "Could not save the draft."
 DRAFT_DELETE_FAILED = "Could not delete the saved draft."
@@ -46,6 +51,12 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     user_id TEXT PRIMARY KEY,
     display_name TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS face_references (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES users (user_id),
+    pipeline TEXT NOT NULL CHECK (length(pipeline) > 0),
+    payload BLOB NOT NULL CHECK (typeof(payload) = 'blob' AND length(payload) > 0)
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -126,6 +137,10 @@ class ConversationStore:
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
 
+    def close(self) -> None:
+        """Release the SQLite connection."""
+        self._connection.close()
+
     def ensure_session(self, user_id: str, display_name: str) -> str:
         """Return this user's oldest session, creating the user and one session.
 
@@ -142,16 +157,68 @@ class ConversationStore:
 
         No session is created and no selection is saved.
         """
-        user_id = str(uuid4())
         try:
             with self._connection:
-                self._connection.execute(
-                    "INSERT INTO users (user_id, display_name) VALUES (?, ?)",
-                    (user_id, display_name),
-                )
+                return self._insert_user(display_name)
         except sqlite3.Error as exc:
             raise StorageError(USER_CREATE_FAILED) from exc
-        return user_id
+
+    def face_references(self) -> list[tuple[str, str, bytes]]:
+        """Return an ordered snapshot of owner IDs, pipelines and sealed templates."""
+        try:
+            rows = self._connection.execute(
+                "SELECT user_id, pipeline, payload FROM face_references "
+                "ORDER BY user_id"
+            )
+            return [(owner, pipeline, payload) for owner, pipeline, payload in rows]
+        except sqlite3.Error as exc:
+            raise StorageError(FACE_READ_FAILED) from exc
+
+    def enroll_face(
+        self,
+        *,
+        user_id: str | None,
+        display_name: str | None,
+        pipeline: str,
+        seal: Callable[[str], bytes],
+        expected: list[tuple[str, str, bytes]],
+    ) -> str:
+        """Commit a confirmed link or new profile without opening a session."""
+        if (user_id is None) == (display_name is None):
+            raise StorageError("Choose one existing profile or a new display name.")
+        try:
+            with self._connection:
+                # Serialize the comparison and insert across enrollment processes.
+                self._connection.execute("BEGIN IMMEDIATE")
+                if self.face_references() != expected:
+                    raise StorageError("Face references changed. Restart enrollment.")
+                if display_name is not None:
+                    user_id = self._insert_user(display_name)
+                elif user_id is None or self.user_display_name(user_id) is None:
+                    raise StorageError("Unknown profile.")
+                elif any(owner == user_id for owner, _, _ in expected):
+                    raise StorageError("This profile already has a face reference.")
+                self._connection.execute(
+                    "INSERT INTO face_references (user_id, pipeline, payload) "
+                    "VALUES (?, ?, ?)",
+                    (user_id, pipeline, seal(user_id)),
+                )
+                return user_id
+        except sqlite3.Error as exc:
+            raise StorageError(FACE_SAVE_FAILED) from exc
+
+    def remove_face(self, expected: tuple[str, str, bytes]) -> bool:
+        """Unlink only this user's face, preserving the profile and its history."""
+        try:
+            with self._connection:
+                cursor = self._connection.execute(
+                    "DELETE FROM face_references WHERE user_id = ? "
+                    "AND pipeline = ? AND payload = ?",
+                    expected,
+                )
+                return cursor.rowcount == 1
+        except sqlite3.Error as exc:
+            raise StorageError(FACE_DELETE_FAILED) from exc
 
     def list_users(self) -> list[tuple[str, str]]:
         """Return (user_id, display_name) for every user, oldest first."""
@@ -649,6 +716,14 @@ class ConversationStore:
             self._insert_session(session_id, user_id, _timestamp())
             return session_id
 
+    def _insert_user(self, display_name: str) -> str:
+        user_id = str(uuid4())
+        self._connection.execute(
+            "INSERT INTO users (user_id, display_name) VALUES (?, ?)",
+            (user_id, display_name),
+        )
+        return user_id
+
     def _ensure_user(self, user_id: str, display_name: str) -> None:
         self._connection.execute(
             """
@@ -785,11 +860,16 @@ def _prepare(connection: sqlite3.Connection) -> None:
 
 
 def _serialize(messages: Sequence[ModelMessage]) -> str:
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
     payload = ModelMessagesTypeAdapter.dump_json(list(messages))
     return payload.decode()
 
 
 def _deserialize(payload: str) -> list[ModelMessage]:
+    from pydantic import ValidationError
+    from pydantic_ai.messages import ModelMessagesTypeAdapter
+
     try:
         return list(ModelMessagesTypeAdapter.validate_json(payload))
     except ValidationError as exc:

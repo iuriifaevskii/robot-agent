@@ -26,6 +26,21 @@ nor who is speaking. The preview runs independently of text and voice, even
 when both processes are open. It never starts the microphone, selects a user,
 stores images or templates, opens a chat database or contacts OpenAI.
 
+### Local face diagnostics (#139 and #109)
+
+The separate [local face tool](docs/local-faces.md) uses the agent database
+for profiles and versioned references only. A trusted operator selects the
+target ID before enrollment. Explicit consent and a single stable face are
+required. The unmirrored YuNet landmarks drive SFace alignment. Compare
+five normalized samples and reject conflicting matches. The preview alone
+never performs identity matching.
+
+SQLite stores the encrypted centroid. AES-GCM binds each reference to the
+owner and pipeline. The key stays in the local account outside the database.
+Enrollment checks the reference snapshot under a write lock. Removal checks
+the exact link confirmed by the operator. No face operation opens a session,
+loads a memory or sends a provider request. Device calibration is outstanding.
+
 ### Planned local vision path on Pi
 
 ```mermaid
@@ -97,6 +112,10 @@ robot_agent/
   commands.py   application-owned choices, confirmation and action handlers
   camera.py     standalone Mac camera, local face detection and debug preview
   tracking.py   geometric association and temporary visual focus
+  face_cli.py   local operator actions, separate from chat and voice
+  face_capture.py  one-person capture with cancellation
+  faces.py      YuNet alignment, SFace features and match decisions
+  face_store.py local template encryption and owner binding
   detection.py  local Silero VAD, segmentation and speaker reference
   spoken.py     fixed spoken phrases and parsing of short spoken answers
   background.py one blocking provider call off the main thread (summaries)
@@ -127,8 +146,8 @@ Planned modules not created yet. Create each only with the roadmap step that nee
 
 The text and voice modes in `cli` call the same conversation operation in
 `chat`. It calls `agent`, `memory`, `sessions` and `storage`. Lower modules
-never import `cli` or print. Only `cli` reads the chat environment. The camera
-entry point handles its own arguments and diagnostics.
+never import `cli` or print. The preview handles its own arguments. The face
+CLI shares `AGENT_DB_PATH` and can override it with `--db` for isolated trials.
 Split a module into a subpackage only when it no longer fits one clear responsibility.
 
 ## Voice on a computer and on Raspberry Pi
@@ -210,8 +229,7 @@ candidates the rest of that reply plays without voice interruption.
 
 ## Current implementation notes
 
-A snapshot as of PR #68, for the places where the code differs from the intent
-below. See [ROADMAP.md](ROADMAP.md) for per-step status.
+See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
 
 - Storage has `users`, `sessions`, `messages`, `summaries`, `memories`, `active_sessions`,
   `daily_usage`, `session_usage` and `drafts` (one failed-input draft per session).
@@ -219,7 +237,7 @@ below. See [ROADMAP.md](ROADMAP.md) for per-step status.
   session (set by `/new` and `/resume`) so a restart reopens it. `daily_usage` holds
   device-wide daily counters; `session_usage` holds one row of counters per session,
   read and written only for a session the current user owns. Per-user usage is not
-  stored. No face reference table exists.
+  stored. The optional face CLI uses `face_references` for encrypted templates.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
@@ -513,8 +531,8 @@ never trigger a paid summary.
 
 ## Recognition and conversation lifecycle
 
-The following behavior is planned for registered robot mode. The Mac preview
-implements detection and tracking only.
+The Mac face tool tests matching in isolation. The following voice and access
+behavior is planned for registered robot mode.
 
 1. **Match locally (#139, #109).** Validate preprocessing, model versions and
    thresholds on Mac and the Pi. Compare compatible templates only. Require
