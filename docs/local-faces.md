@@ -58,12 +58,14 @@ The one-time installer downloads OpenCV, Python dependencies and model files.
 The checks use local CPU inference. The camera stores no images or recordings.
 It retains one encrypted, versioned reference per enrolled profile in SQLite
 until removal. Enrollment creates the profile and link in a single transaction.
-Removal leaves the profile, chats and memories intact. Older database backups
+Removing a face also removes its optional [voice reference](local-speaker.md).
+The profile, chats and memories stay intact. Older database backups
 may still contain the previous encrypted records.
 
 The local account owns `~/.robot-agent/faces.key` (file mode 600, directory
 mode 700). Keep it private and separate from the database. Never commit or
-upload either one. Encryption covers the face template only. Anyone able to
+upload either one. Encryption covers both biometric templates, with distinct associated data.
+Anyone able to
 run commands as this OS user can access both the key and the database.
 Losing the key, changing the model pipeline or moving the database to a new
 machine without the key prevents matching. From a trusted terminal, remove

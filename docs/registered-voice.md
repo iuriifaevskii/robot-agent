@@ -5,10 +5,12 @@ Say «Робот» to open the camera and check one face locally. No profile is
 selected before verification. Ordinary `--voice`, the text CLI and the Pi
 service still start with the development profile.
 
-**Limits.** A photo or video can fool the camera. Someone outside the frame
-can speak or confirm a change while your face is visible. Speaker verification
-(#143), liveness detection, device calibration and Pi 5 validation remain open.
-Keep sensitive actions behind separate authorization.
+**Limits.** A photo or video can fool the camera. With face checks alone,
+someone outside the frame can speak or confirm a change while your face is
+visible. [Optional local speaker verification](local-speaker.md) compares each
+request with the visible person's voice reference. A recording can still
+fool it. Keep sensitive actions behind separate authorization. Device
+calibration and Pi 5 validation remain open.
 
 ## Set up
 
@@ -29,8 +31,8 @@ Skip the last command if you already installed both YuNet and SFace for
 `.venv` for registered voice. Grant your terminal app microphone and
 [camera access](mac-camera.md). Close any running preview or voice agent.
 
-The agent, `face_cli` and `greeting` use the same `AGENT_DB_PATH` from your
-environment or project `.env`, defaulting to `robot-agent.sqlite3`. For an
+The agent, `face_cli`, `speaker_cli` and `greeting` share `AGENT_DB_PATH` from
+your environment or project `.env`, defaulting to `robot-agent.sqlite3`. For an
 isolated test without paid requests, run these exports in a new terminal
 with the venv active. Use a fresh filename and keep this terminal for all
 commands in the trial.
@@ -42,8 +44,10 @@ export OPENAI_API_KEY='' OPENAI_MODEL=''
 
 ## Choose the profile
 
-**New person.** Skip to [Start](#start). Voice enrollment creates a new
-profile. Saying an existing name cannot restore or link an account.
+**New person.** Skip to [Start](#start). The spoken setup creates a new
+profile and face reference with consent. Saying an existing name cannot
+restore or link an account. Storing a voice template requires a separate
+step from a trusted terminal.
 
 **Existing profile.** To keep history from the development account, use its
 original database. In a trusted terminal, check the exact ID and enrollment
@@ -63,6 +67,11 @@ sound, such as `Юро`, check the name and ID, then type `YES`. This leaves the
 profile unchanged. Add `--clear` to remove the preference. A simple profile
 name can serve as the default. The robot skips generic names like `Local user`.
 
+**Optional voice check.** Once the face is linked, follow the
+[speaker enrollment steps](local-speaker.md#set-up-and-enroll). The agent
+automatically checks requests and approvals for profiles with a voice
+reference. Other profiles keep the existing face checks.
+
 ## Start
 
 ```bash
@@ -76,6 +85,12 @@ to a nonnegative index (default `0`). For the standalone face tool, pass
 the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
 
 ## Manual checks
+
+The examples below assume face checks alone. With an enrolled voice,
+«Робот» prompts for a longer phrase before personal access. Try «Робот,
+привіт, давай поговоримо» for a greeting. Use a full approval such as
+«Так, підтверджую, будь ласка» after a prompt. See the
+[speaker test cases](local-speaker.md#talk-to-the-robot).
 
 1. **Standby and refusal.** Look at the camera in silence. Expect no greeting.
    Say «Робот» with the camera covered or two faces in view. Expect one
@@ -112,13 +127,16 @@ the same index before the action, e.g. `python -m robot_agent.face_cli --camera 
 
 Press **Ctrl+C** to quit. To remove a reference from the selected database,
 use `python -m robot_agent.face_cli forget --user-id local-user` with the exact
-ID from `profiles`. The profile and conversation history remain.
+ID from `profiles`. This removes both face and voice references. The profile
+and conversation history remain. To keep the face and remove only the voice,
+use [speaker_cli forget](local-speaker.md#remove-or-replace-a-reference).
 
 ## Data and summaries
 
 Face frames stay in memory. Local speech processing cleans up temporary audio
 files. The device stores an encrypted face reference, a profile, the latest
-verified wake time and an optional greeting name. See [key storage and
+verified wake time and an optional greeting name. A separately enrolled
+voice reference is encrypted too. See [key storage and
 removal](local-faces.md#what-stays-on-the-device). Chats, facts and greeting
 preferences in SQLite do not share the template encryption.
 

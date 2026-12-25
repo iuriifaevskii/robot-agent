@@ -60,6 +60,13 @@ CREATE TABLE IF NOT EXISTS face_references (
     payload BLOB NOT NULL CHECK (typeof(payload) = 'blob' AND length(payload) > 0)
 );
 
+CREATE TABLE IF NOT EXISTS speaker_references (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES face_references (user_id)
+        ON DELETE CASCADE,
+    pipeline TEXT NOT NULL CHECK (length(pipeline) > 0),
+    payload BLOB NOT NULL CHECK (typeof(payload) = 'blob' AND length(payload) > 0)
+);
+
 CREATE TABLE IF NOT EXISTS voice_encounters (
     user_id TEXT NOT NULL PRIMARY KEY REFERENCES users (user_id),
     last_wake TEXT,
@@ -226,7 +233,7 @@ class ConversationStore:
             raise StorageError(FACE_SAVE_FAILED) from exc
 
     def remove_face(self, expected: tuple[str, str, bytes]) -> bool:
-        """Unlink only this user's face, preserving the profile and its history."""
+        """Unlink this face and any dependent voice, preserving profile and history."""
         try:
             with self._connection:
                 cursor = self._connection.execute(
@@ -237,6 +244,49 @@ class ConversationStore:
                 return cursor.rowcount == 1
         except sqlite3.Error as exc:
             raise StorageError(FACE_DELETE_FAILED) from exc
+
+    def speaker_reference(self, owner: str) -> tuple[str, bytes] | None:
+        """Read only the face-verified owner's optional speaker reference."""
+        try:
+            row = self._connection.execute(
+                "SELECT pipeline, payload FROM speaker_references WHERE user_id = ?",
+                (owner,),
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise StorageError("Could not read the speaker reference.") from exc
+        return None if row is None else (row["pipeline"], row["payload"])
+
+    def enroll_speaker(
+        self, owner: str, face: tuple[str, str, bytes], pipeline: str, payload: bytes
+    ) -> None:
+        """Insert once, only while the verified face link is still current."""
+        if owner != face[0]:
+            raise StorageError("The face reference belongs to another profile.")
+        try:
+            with self._protected_write():
+                cursor = self._connection.execute(
+                    "INSERT INTO speaker_references (user_id, pipeline, payload) "
+                    "SELECT user_id, ?, ? FROM face_references "
+                    "WHERE user_id = ? AND pipeline = ? AND payload = ?",
+                    (pipeline, payload, *face),
+                )
+                if cursor.rowcount != 1:
+                    raise StorageError("Face reference changed. Restart enrollment.")
+        except sqlite3.Error as exc:
+            raise StorageError("Could not add the speaker reference.") from exc
+
+    def remove_speaker(self, owner: str, expected: tuple[str, bytes]) -> bool:
+        """Delete only the exact voice reference confirmed for this profile."""
+        try:
+            with self._protected_write():
+                cursor = self._connection.execute(
+                    "DELETE FROM speaker_references WHERE user_id = ? "
+                    "AND pipeline = ? AND payload = ?",
+                    (owner, *expected),
+                )
+                return cursor.rowcount == 1
+        except sqlite3.Error as exc:
+            raise StorageError("Could not remove the speaker reference.") from exc
 
     def list_users(self) -> list[tuple[str, str]]:
         """Return (user_id, display_name) for every user, oldest first."""

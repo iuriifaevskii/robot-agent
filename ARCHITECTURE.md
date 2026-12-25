@@ -122,7 +122,10 @@ robot_agent/
   face_capture.py  one-person capture with cancellation
   faces.py      YuNet alignment, SFace features and match decisions
   face_store.py local template encryption and owner binding
-  detection.py  local Silero VAD, segmentation and speaker reference
+  detection.py  local Silero VAD, segmentation and playback echo reference
+  speaker_cli.py  separate voice consent, enrollment and removal
+  speaker.py    local speaker segmentation and one-to-one verification
+  speaker_store.py  encrypted, versioned per-owner voice references
   spoken.py     fixed spoken phrases and parsing of short spoken answers
   background.py one blocking provider call off the main thread (summaries)
   duplex.py     concurrent capture and interruptible playback
@@ -247,8 +250,9 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
   device-wide daily counters; `session_usage` holds one row of counters per session,
   read and written only for a session the current user owns. Per-user usage is not
   stored. The face CLI and registered voice share `face_references` for
-  encrypted templates. `voice_encounters` holds each user's last verified wake
-  time and optional greeting name.
+  encrypted templates. `speaker_references` optionally links one encrypted
+  voice template to each face. `voice_encounters` holds each user's last
+  verified wake time and optional greeting name.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
@@ -290,9 +294,10 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
 - `user_id` is a stable internal identifier, independent of the person's name,
   face embedding, camera tracking ID and current session.
 - Text, `--voice` and the Pi service start with the development profile
-  `local-user`. In `--registered`, only a verified face or completed new
-  enrollment can open a chat. Using `local-user` here requires an explicit
-  link from the trusted face CLI. There is no fallback.
+  `local-user`. In `--registered`, a verified face or completed new
+  enrollment is required to open a chat. A profile with an optional voice
+  reference also requires a matching utterance. Using `local-user` here
+  requires an explicit link from the trusted face CLI. There is no fallback.
 - Manual selection and recognition resolve identities before entering the agent.
   The model must not choose or override the ID used by data-access tools.
 - A session belongs to exactly one user. Messages and summaries belong to a session;
@@ -317,6 +322,7 @@ or final SQL schema; use explicit keys/relationships and add indexes when needed
 | Usage | Session/user usage plus device-wide daily counters | API limits |
 | Face reference | Removable, versioned local template linked to a stable `user_id` | Explicit enrollment (#109) |
 | Voice encounter | Latest verified wake time and optional greeting name per `user_id` | Registered greetings (#142) |
+| Speaker reference | Encrypted template and pipeline version for one linked face | Separate terminal enrollment and removal (#143) |
 
 Preserve PydanticAI's supported serialization, including tool requests and results.
 Session message order must be explicit and deterministic. Summaries need a coverage
@@ -564,11 +570,14 @@ owns the verified user, SQLite and conversation state.
    ambiguity, discard pending samples and speech. Explain once, for example
    «Без підтвердження особи я не можу продовжити розмову», then return to
    standby. No anonymous chat, transcript, draft, memory or provider request.
-4. **Bind one owner (#141, #142).** Open only that user's selected session.
-   On wake alone, greet locally once using the previous verified wake time
-   and an optional preferred name. For a known user, dispatch a request
-   spoken with the wake word once, skipping the greeting. Discard requests
-   that preceded enrollment.
+4. **Bind one owner (#141–#143).** For an enrolled voice, require a
+   [speaker match](#local-speaker-verification) before opening the selected
+   session or greeting by name. For these profiles, a wake word alone
+   triggers a neutral prompt for a full sentence. Profiles without a voice
+   reference keep their existing greeting on wake.
+   Use the previous verified wake time and preferred name for greetings.
+   Dispatch a known user's verified one-breath request once, skipping the
+   greeting. Discard requests that preceded enrollment.
 5. **Pause on uncertainty.** Check the face up to five times per second.
    Missing, multiple, inconsistent or stale observations invalidate access.
    A sample expires after 0.75 seconds. Stop playback, clear approvals,
@@ -579,11 +588,32 @@ owns the verified user, SQLite and conversation state.
    A different known person, timeout or goodbye requires a fresh wake.
    Stored history stays with its original owner.
 
-The trial has no liveness or speaker verification. A photo can fool the camera,
-and a person outside the frame can speak while a verified face is visible.
-Keep sensitive operations behind independent authorization. Optional local
-speaker verification (#143) would require separate consent and could only
-corroborate a current face match.
+### Local speaker verification
+
+[Voice enrollment](docs/local-speaker.md) is a separate opt-in action.
+A trusted operator specifies an exact profile ID and confirms the speaker's
+consent. Require the linked face throughout capture. Combine three consistent
+samples into one normalized reference. AES-GCM binds it to the speaker
+template format, owner and model pipeline under the local key. Removing the
+voice preserves the face. Removing the face cascades to its voice reference.
+
+After a face match, read only that person's optional voice reference. Use the
+same 16 kHz mono clip for local transcription and verification. Run checks
+on completed utterances outside the audio callback. Reject likely playback
+echo, clipping, insufficient speech, multiple speakers and suspected overlap.
+The pyannote model checks segmentation. WeSpeaker compares one speaker
+embedding with the stored reference by cosine similarity. Both run on CPU.
+[Trial thresholds](robot_agent/speaker.py) require calibration on each device.
+
+Check each request and approval before dispatch. A rejection ends the
+encounter and requires a fresh wake. Model failure, incompatible templates
+and changed references block access. Local stop stays available. Audio and
+embeddings stay out of the provider context. No voice can choose a profile,
+restore a missing face match or authorize a handover.
+
+A photo can fool the camera. Overlap can go undetected and recorded speech
+can match the owner. Neither check proves liveness. Keep sensitive operations
+behind independent authorization.
 
 ## On-demand object questions (#110, planned)
 

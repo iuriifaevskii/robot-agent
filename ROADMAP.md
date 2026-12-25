@@ -24,10 +24,12 @@ speaker, small screen and an Arduino for the head servo.
 
 **Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
 with two consenting people, one at a time. Check refusal, enrollment, owner
-isolation, interruptions and returning greetings (#140–#142). Keep measuring
-face matching and Ukrainian speech accuracy. Voice device checks (#103 and
-#104) can proceed independently. The terminal, ordinary voice and Pi boot
-paths still start with the development profile.
+isolation, interruptions and returning greetings (#140–#142). With separate
+consent, [test speaker verification](docs/local-speaker.md) against a second
+voice, overlap and playback (#143). Keep measuring face matching and
+Ukrainian speech accuracy. Voice device checks (#103 and #104) can proceed
+independently. The terminal, ordinary voice and Pi boot paths still start
+with the development profile.
 
 ## 1. Usable text agent on a computer
 
@@ -214,8 +216,8 @@ The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/loc
 run independently of voice. Try steps 4–6 with `python -m robot_agent --registered`
 and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
 Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
-when testing loss and recovery. Real-person calibration, off-camera speaker
-verification and Pi measurements remain open.
+when testing loss and recovery. Step 7 adds an optional voice check to the
+same command. Real-person calibration and Pi measurements remain open.
 
 | Order | Issue | Observable result |
 | --- | --- | --- |
@@ -225,9 +227,14 @@ verification and Pi measurements remain open.
 | 4 | [#140](https://github.com/iuriifaevskii/robot-agent/issues/140) | After wake, resolve identity or offer local setup. Decline or unresolved identity leads to one explanation and standby. |
 | 5 | [#141](https://github.com/iuriifaevskii/robot-agent/issues/141) | Open only the verified owner's session. Pause personal actions on uncertainty and prevent a bystander from inheriting a turn. |
 | 6 | [#142](https://github.com/iuriifaevskii/robot-agent/issues/142) | Greet by preferred name once per encounter after wake. Respect a request spoken in the same breath. |
-| 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Evaluate optional local speaker verification with separate consent. Voice alone cannot open a profile. |
+| 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Check each utterance against the face-selected owner's optional voice reference. Reject uncertain approvals and keep local stop available. |
 | 8 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
 | 9 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
+
+For #143, [measure false accepts and rejects](docs/local-speaker.md#measure-accuracy-and-cost)
+with two consenting participants. Record overlap, short wake and playback
+results separately, plus latency, CPU time and peak RSS on Mac. Repeat on
+Pi 5 and measure the combined voice and camera workload under #144 and #145.
 
 Use #107 to measure false confirmations and name errors in the Ukrainian
 setup dialogue before wider use. Confirm each name aloud. A trusted operator

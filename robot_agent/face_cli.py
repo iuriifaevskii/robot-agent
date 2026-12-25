@@ -110,7 +110,10 @@ def _command(store, args):
         selected = next((row for row in rows if row[0] == args.user_id), None)
         if selected is None:
             raise PreviewError("This profile has no face reference.")
-        _confirm(f"Remove the face reference for {name!r} ({args.user_id})?")
+        _confirm(
+            f"Remove the face and any linked voice reference for "
+            f"{name!r} ({args.user_id})?"
+        )
         if not store.remove_face(selected):
             raise PreviewError("Reference changed. Check the profile and retry.")
         sys.stdout.write("Face reference removed. Profile and history preserved.\n")
