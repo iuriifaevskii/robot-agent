@@ -26,6 +26,21 @@ nor who is speaking. The preview runs independently of text and voice, even
 when both processes are open. It never starts the microphone, selects a user,
 stores images or templates, opens a chat database or contacts OpenAI.
 
+### Local face diagnostics (#139 and #109)
+
+The separate [local face tool](docs/local-faces.md) uses the agent database
+for profiles and versioned references only. A trusted operator selects the
+target ID before enrollment. Explicit consent and a single stable face are
+required. The unmirrored YuNet landmarks drive SFace alignment. Compare
+five normalized samples and reject conflicting matches. The preview alone
+never performs identity matching.
+
+SQLite stores the encrypted centroid. AES-GCM binds each reference to the
+owner and pipeline. The key stays in the local account outside the database.
+Enrollment checks the reference snapshot under a write lock. Removal checks
+the exact link confirmed by the operator. No face operation opens a session,
+loads a memory or sends a provider request. Device calibration is outstanding.
+
 ### Planned local vision path on Pi
 
 ```mermaid
@@ -97,6 +112,10 @@ robot_agent/
   commands.py   application-owned choices, confirmation and action handlers
   camera.py     standalone Mac camera, local face detection and debug preview
   tracking.py   geometric association and temporary visual focus
+  face_cli.py   local operator actions, separate from chat and voice
+  face_capture.py  one-person capture with cancellation
+  faces.py      YuNet alignment, SFace features and match decisions
+  face_store.py local template encryption and owner binding
   detection.py  local Silero VAD, segmentation and speaker reference
   spoken.py     fixed spoken phrases and parsing of short spoken answers
   background.py one blocking provider call off the main thread (summaries)
@@ -513,8 +532,8 @@ never trigger a paid summary.
 
 ## Recognition and conversation lifecycle
 
-The following behavior is planned for registered robot mode. The Mac preview
-implements detection and tracking only.
+The Mac face tool tests matching in isolation. The following voice and access
+behavior is planned for registered robot mode.
 
 1. **Match locally (#139, #109).** Validate preprocessing, model versions and
    thresholds on Mac and the Pi. Compare compatible templates only. Require

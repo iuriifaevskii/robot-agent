@@ -41,8 +41,9 @@ class FaceStorageTests(TestCase):
         )
         for owner in owners:
             self.assertEqual(reopened.list_sessions(owner), [])
-        self.assertTrue(reopened.remove_face(first))
-        self.assertFalse(reopened.remove_face(first))
+        selected = next(r for r in reopened.face_references() if r[0] == first)
+        self.assertTrue(reopened.remove_face(selected))
+        self.assertFalse(reopened.remove_face(selected))
         self.assertEqual(
             self.open_store().face_references(), [(second, "model-v1", second.encode())]
         )
@@ -61,7 +62,7 @@ class FaceStorageTests(TestCase):
             expected=[],
         )
         self.assertEqual(linked, owner)
-        self.assertTrue(self.store.remove_face(owner))
+        self.assertTrue(self.store.remove_face(self.store.face_references()[0]))
         self.store.close()
         reopened = self.open_store()
         self.assertEqual(reopened.face_references(), [])

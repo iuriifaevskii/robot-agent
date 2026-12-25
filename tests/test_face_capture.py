@@ -30,7 +30,7 @@ class FaceCaptureTests(TestCase):
     def test_enrollment_waits_for_key_and_single_stable_face(self):
         self.cv.waitKey.side_effect = [-1] * 5 + [32] + [-1] * 5
         self.assertEqual(capture(self.cv, 0, enroll=True), [_VECTOR] * SAMPLES)
-        self.assertEqual(self.cv.waitKey.call_count, 10)
+        self.assertEqual(self.cv.imshow.call_count, 10)
         self.cv.VideoCapture.return_value.release.assert_called_once()
         self.cv.destroyAllWindows.assert_called_once()
 
@@ -57,3 +57,17 @@ class FaceCaptureTests(TestCase):
         self.model.return_value.observe.return_value = Mock(), []
         with self.assertRaisesRegex(PreviewError, "timed out"):
             capture(self.cv, 0, enroll=False)
+
+    def test_timeout_or_escape_during_last_inference_discards_samples(self):
+        def slow_feature(image, row):
+            if self.model.return_value.feature.call_count == SAMPLES:
+                self.clock += 31
+            return _VECTOR
+
+        self.model.return_value.feature.side_effect = slow_feature
+        with self.assertRaisesRegex(PreviewError, "timed out"):
+            capture(self.cv, 0, enroll=True)
+        self.model.return_value.feature.side_effect = None
+        self.cv.waitKey.side_effect = [32] * (2 + SAMPLES) + [27]
+        with self.assertRaisesRegex(PreviewError, "cancelled"):
+            capture(self.cv, 0, enroll=True)

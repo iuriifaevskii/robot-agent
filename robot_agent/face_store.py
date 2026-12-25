@@ -4,6 +4,7 @@ import os
 import stat
 import struct
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -20,6 +21,18 @@ def _private(info: os.stat_result) -> bool:
     return info.st_uid == os.getuid() and not info.st_mode & 0o077
 
 
+def _create_key(path: Path) -> None:
+    # Publish only a complete key. Concurrent first enrollments share the winner.
+    with NamedTemporaryFile(dir=path.parent) as output:
+        output.write(AESGCM.generate_key(bit_length=256))
+        output.flush()
+        os.fsync(output.fileno())
+        try:
+            os.link(output.name, path)
+        except FileExistsError:
+            pass
+
+
 def _load_key(directory: Path, create: bool) -> bytes:
     if create:
         directory.mkdir(mode=0o700, exist_ok=True)
@@ -27,16 +40,8 @@ def _load_key(directory: Path, create: bool) -> bytes:
     if not stat.S_ISDIR(info.st_mode) or not _private(info):
         raise PreviewError("The face key directory must be private (mode 700).")
     path = directory / "faces.key"
-    if create:
-        try:
-            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(fd, "wb") as output:
-                output.write(AESGCM.generate_key(bit_length=256))
-                output.flush()
-                os.fsync(output.fileno())
+    if create and not path.exists():
+        _create_key(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())

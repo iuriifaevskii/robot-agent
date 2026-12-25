@@ -207,12 +207,14 @@ class ConversationStore:
         except sqlite3.Error as exc:
             raise StorageError(FACE_SAVE_FAILED) from exc
 
-    def remove_face(self, user_id: str) -> bool:
+    def remove_face(self, expected: tuple[str, str, bytes]) -> bool:
         """Unlink only this user's face, preserving the profile and its history."""
         try:
             with self._connection:
                 cursor = self._connection.execute(
-                    "DELETE FROM face_references WHERE user_id = ?", (user_id,)
+                    "DELETE FROM face_references WHERE user_id = ? "
+                    "AND pipeline = ? AND payload = ?",
+                    expected,
                 )
                 return cursor.rowcount == 1
         except sqlite3.Error as exc:

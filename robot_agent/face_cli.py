@@ -1,9 +1,12 @@
 """Local face diagnostics for a trusted operator. Never opens a chat session."""
 
 import argparse
+import os
 import sys
 from contextlib import closing
 from pathlib import Path
+
+from dotenv import dotenv_values
 
 from robot_agent.camera import PreviewError
 from robot_agent.face_capture import capture
@@ -14,7 +17,7 @@ from robot_agent.storage import StorageError, connect
 
 def _arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--db", type=Path, default=Path("robot-agent.sqlite3"))
+    parser.add_argument("--db", type=Path, help="override AGENT_DB_PATH")
     parser.add_argument("--camera", type=int, default=0)
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("profiles", help="show local IDs and enrollment status")
@@ -31,6 +34,15 @@ def _arguments(argv):
     if args.camera < 0:
         parser.error("--camera must be zero or greater")
     return args
+
+
+def _database_path(override: Path | None) -> Path:
+    if override is not None:
+        return override.expanduser()
+    raw = os.getenv("AGENT_DB_PATH")
+    if raw is None:
+        raw = dotenv_values(".env").get("AGENT_DB_PATH")
+    return Path((raw or "").strip() or "robot-agent.sqlite3").expanduser()
 
 
 def _confirm(prompt):
@@ -61,7 +73,7 @@ def _enroll(store, args, cv, vault_type):
     vault = vault_type(_key_directory(), create=not rows)
     for row in rows:
         existing = vault.open(*row)
-        if any(similarity(sample, existing) >= MIN_SCORE for sample in samples):
+        if max(similarity(v, existing) for v in [*samples, vector]) >= MIN_SCORE:
             raise PreviewError("Possible duplicate face. Check existing profiles.")
     linked = store.enroll_face(
         user_id=owner,
@@ -100,9 +112,13 @@ def _command(store, args):
         return
     if args.action == "forget":
         name = _name(store, args.user_id)
-        _confirm(f"Remove the face reference for {name!r} ({args.user_id})?")
-        if not store.remove_face(args.user_id):
+        rows = store.face_references()
+        selected = next((row for row in rows if row[0] == args.user_id), None)
+        if selected is None:
             raise PreviewError("This profile has no face reference.")
+        _confirm(f"Remove the face reference for {name!r} ({args.user_id})?")
+        if not store.remove_face(selected):
+            raise PreviewError("Reference changed. Check the profile and retry.")
         sys.stdout.write("Face reference removed. Profile and history preserved.\n")
         return
     try:
@@ -123,7 +139,14 @@ def _command(store, args):
 def main(argv=None) -> int:
     args = _arguments(argv)
     try:
-        with closing(connect(args.db.expanduser())) as store:
+        path = _database_path(args.db)
+    except (OSError, ValueError, RuntimeError):
+        sys.stderr.write("Check the database path and local configuration.\n")
+        return 1
+    try:
+        if not path.is_file() and not getattr(args, "new", False):
+            raise PreviewError("Database missing. Check --db or use enroll --new.")
+        with closing(connect(path)) as store:
             _command(store, args)
     except (PreviewError, InvalidDisplayName, StorageError) as exc:
         sys.stderr.write(f"{exc}\n")

@@ -22,8 +22,9 @@ The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand
 Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
 speaker, small screen and an Arduino for the head servo.
 
-**Current priority.** Test the [Mac camera preview](docs/mac-camera.md) first.
-Then follow the registered conversation sequence in stage 5. Existing voice
+**Current priority.** After the [Mac camera preview](docs/mac-camera.md),
+test [local enrollment and matching](docs/local-faces.md) before connecting
+the voice agent to registered profiles. Existing voice
 device checks (#103 and #104) can proceed independently. Keep the working
 terminal, voice and Pi boot paths available while developing vision.
 
@@ -208,8 +209,9 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
 ## 5. Mac camera and registered conversations
 
-Start with the [standalone preview](docs/mac-camera.md). The first step is
-independent of the voice agent. Later steps add identity to robot mode.
+The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
+run independently of voice. Real-person calibration and Pi measurements for
+steps 2 and 3 remain open. Steps 4 and 5 will gate registered voice sessions.
 Use the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
 before opening any personal context.
 

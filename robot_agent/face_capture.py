@@ -21,6 +21,10 @@ def _show(cv, image, box, hint):
     font = cv.FONT_HERSHEY_SIMPLEX
     cv.putText(view, hint, (8, 27), font, 0.53, (240, 240, 240), 1, cv.LINE_AA)
     cv.imshow(_WINDOW, view)
+    return _poll(cv)
+
+
+def _poll(cv):
     key = cv.waitKey(1) & 0xFF
     if key in (27, ord("q"), ord("Q")):
         raise PreviewError("Capture cancelled.")
@@ -41,6 +45,14 @@ def _observe(camera, model, tracker):
     if tracker.focus_id not in visible:
         return image, None, None
     return image, visible[tracker.focus_id], rows[0]
+
+
+def _finished(cv, samples, deadline):
+    reference(samples)
+    _poll(cv)
+    if time.monotonic() >= deadline:
+        raise PreviewError("Capture timed out. Please retry.")
+    return samples
 
 
 def capture(cv, index: int, *, enroll: bool) -> list[Vector]:
@@ -70,6 +82,5 @@ def capture(cv, index: int, *, enroll: bool) -> list[Vector]:
             samples.append(vector)
             next_sample = now + _INTERVAL
             if len(samples) == SAMPLES:
-                reference(samples)
-                return samples
+                return _finished(cv, samples, deadline)
     raise PreviewError("Capture timed out. Please retry with one face in view.")

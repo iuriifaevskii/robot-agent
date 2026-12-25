@@ -98,3 +98,14 @@ class VaultTests(TestCase):
         with self.assertRaises(PreviewError):
             FaceVault(self.path)
         self.assertFalse(key.exists())
+
+    def test_interrupted_first_key_generation_can_be_retried(self):
+        path = self.path / "fresh"
+        with (
+            patch("robot_agent.face_store.os.fsync", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            FaceVault(path, create=True)
+        self.assertEqual(list(path.iterdir()), [])
+        vault = FaceVault(path, create=True)
+        self.assertEqual(vault.open("a", PIPELINE, vault.seal("a", A)), A)

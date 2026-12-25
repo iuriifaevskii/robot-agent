@@ -1,5 +1,7 @@
 # Local camera preview on macOS
 
+For opt-in enrollment and identification, see [local faces](local-faces.md).
+
 Try face detection and tracking without starting the agent. You need Python 3.12
 (`brew install python@3.12` if missing), a Mac desktop and a camera.
 Run these commands from the repository root.
@@ -11,8 +13,9 @@ bash scripts/setup-camera.sh
 
 Setup creates an isolated `.venv-camera`, installs desktop OpenCV and downloads
 [YuNet from OpenCV Zoo](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet).
-It verifies the model checksum and runs inference on a blank image before
-replacing the cached model. Only setup needs internet. On subsequent runs
+It also prepares SFace for the separate local matching tool. It verifies
+both model checksums and runs inference on a blank image before replacing
+the cached models. Only setup needs internet. On subsequent runs
 use the second command alone. No API key, microphone, Pi drivers or changes to
 your existing voice environment are needed.
 
