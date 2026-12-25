@@ -19,6 +19,7 @@ on:
       - tests/test_registered.py
       - requirements-camera.txt
       - robot_agent/mouth.py
+      - robot_agent/eyes.py
       - robot_agent/__main__.py
       - robot_agent/cli.py
       - robot_agent/chat.py
@@ -64,7 +65,7 @@ jobs:
         run: |
           python -m pip install -r requirements.txt -r requirements-duplex.txt -r requirements-mouth.txt -r requirements-camera.txt -r requirements-dev.txt
           python -m pip check
-          python -m pytest tests/test_registered.py tests/test_duplex.py tests/test_face_watch.py tests/test_onboarding.py tests/test_greeting.py
+          python -m pytest tests/test_eyes.py tests/test_mouth.py tests/test_registered.py tests/test_duplex.py tests/test_face_watch.py tests/test_onboarding.py tests/test_greeting.py
       - name: Download the local speech models
         run: |
           mkdir -p .voice-models

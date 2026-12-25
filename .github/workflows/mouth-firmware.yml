@@ -1,8 +1,9 @@
-name: Mouth firmware
+name: Mouth and eye firmware
 on:
   pull_request:
     paths:
       - firmware/robot_mouth/**
+      - firmware/robot_eyes/**
       - tests/firmware/**
       - .github/workflows/mouth-firmware.yml
 
@@ -23,6 +24,10 @@ jobs:
         run: |
           c++ -std=c++11 -Wall -Wextra -Werror -DARDUINO_ARCH_ESP32 -Itests/firmware tests/firmware/robot_mouth_test.cpp -o "$RUNNER_TEMP/robot-mouth-test-esp32"
           "$RUNNER_TEMP/robot-mouth-test-esp32"
+      - name: Check eye commands, timeouts and rendering
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror firmware/robot_eyes/test/eyes.cpp -o "$RUNNER_TEMP/eyes-test"
+          "$RUNNER_TEMP/eyes-test"
       - uses: arduino/setup-arduino-cli@v2
       - name: Compile the sketch for Uno R3 and ESP32
         run: |
@@ -32,3 +37,7 @@ jobs:
           arduino-cli core install esp32:esp32@3.3.13
           arduino-cli compile --fqbn arduino:avr:uno firmware/robot_mouth
           arduino-cli compile --fqbn esp32:esp32:esp32 firmware/robot_mouth
+      - name: Compile the dedicated ESP32 eye sketch
+        run: |
+          arduino-cli lib install "Adafruit GC9A01A@1.2.0"
+          arduino-cli compile --fqbn esp32:esp32:esp32 firmware/robot_eyes

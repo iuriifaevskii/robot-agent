@@ -12,6 +12,9 @@ The same sketch, [`firmware/robot_mouth`](../firmware/robot_mouth/robot_mouth.in
 | Pi 5 GPIO UART (Pi TX → board RX) | D0, shared with USB, **buffer required** | **GPIO16 (RX2)**, own UART, direct 3.3 V wire |
 | Both data sources connected | No, one at a time | **Yes**, the two ports are read independently |
 
+For a separate eye ESP32, keep this board on UART0 and follow the
+[dual UART diagram](esp32-eyes.md#7-connect-two-esp32-boards-to-pi-5).
+
 ## Signal path
 
 ```mermaid

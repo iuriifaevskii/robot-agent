@@ -16,8 +16,15 @@ from robot_agent.detection import (
     SpeakerReference,
     pcm_samples,
 )
+from robot_agent.eyes import Eye, ShowEyes, ignore_eyes
 from robot_agent.interrupt import Interrupted
-from robot_agent.mouth import STOP, _audio_callback, _read_clip, _send_on_playback_clock
+from robot_agent.mouth import (
+    STOP,
+    _audio_callback,
+    _read_clip,
+    _send_on_playback_clock,
+    playback_feedback,
+)
 from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
@@ -236,6 +243,7 @@ class DuplexVoice:
         # Fixed phrases are synthesized once and then start without a delay.
         self.fixed: tuple[str, ...] = ()
         self.clips = {}
+        self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
         self.capture = capture
         self.player = player
@@ -272,29 +280,38 @@ class DuplexVoice:
         if self.capture.blocked():
             raise Interrupted
         if self.heard:
+            self.eyes(Eye.PROCESSING)
             text, self.heard = self.heard, ""
             return text
+        # Only the wake listener has an unbounded wait with a prompt.
+        standby = timeout is None and bool(prompt)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             left = None if deadline is None else deadline - time.monotonic()
+            self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
             item = self.capture.next_clip(left)
             if item is None:
                 return ""
             pcm, doubtful = item
             if not pcm and not doubtful:
                 raise SpeechTooLong("Speech exceeded the capture limit.")
+            if not standby:
+                self.eyes(Eye.PROCESSING)
             text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
             if self.capture.blocked():
                 raise Interrupted
             if doubtful:
                 text = self.short_command(text, self.spoken)
             if text:
-                # A long barge-in may have outlasted echo suppression but
-                # still contains the robot's voice. Never use it as evidence.
-                echo = doubtful or self.capture.gate.may_be_echo(self.capture.received)
-                if self._collect_sample and not echo:
-                    self._sample = pcm
+                self._retain_sample(pcm, doubtful)
                 return text
+
+    def _retain_sample(self, pcm: bytes, doubtful: bool) -> None:
+        # A long barge-in may have outlasted echo suppression but still
+        # contain the robot's voice. Never use it as evidence.
+        echo = doubtful or self.capture.gate.may_be_echo(self.capture.received)
+        if self._collect_sample and not echo:
+            self._sample = pcm
 
     def _cancelled(self, send) -> bool:
         """Hold a paused reply until its sound proves to be a person or echo."""
@@ -349,20 +366,30 @@ class DuplexVoice:
     def speak(self, text: str) -> None:
         import sounddevice as audio
 
-        clip = self.prepare(text)
-        self.spoken = text
-        if self.player and not self.player.connected:
-            # Reopen between replies, never from the audio callback.
-            self.player.connect()
+        self.eyes(Eye.PROCESSING)
         try:
+            clip = self.prepare(text)
+            self.spoken = text
+            if self.player and not self.player.connected:
+                # Reopen between replies, never from the audio callback.
+                self.player.connect()
             self.play(clip, audio)
+        except Interrupted:
+            self.eyes(Eye.LISTENING)
+            raise
+        except VoiceError:
+            self.eyes(Eye.ERROR)
+            raise
         except (OSError, ValueError, audio.PortAudioError) as exc:
+            self.eyes(Eye.ERROR)
             raise VoiceError(f"Hands-free playback failed: {exc}") from exc
+        self.eyes(Eye.PROCESSING)
 
     def play(self, clip, audio):
         cues = Queue()
         gate = self.capture.gate
-        send = self.player.send if self.player else _ignore
+        output = self.player.send if self.player else _ignore
+        send = playback_feedback(output, self.eyes)
         fill = _audio_callback(clip, cues, audio)
 
         def callback(out, frames, timing, status):
@@ -388,7 +415,6 @@ class DuplexVoice:
 
         if self.capture.cancelled():
             raise Interrupted
-        gate.begin()
         with closing(
             audio.RawOutputStream(
                 samplerate=SAMPLE_RATE,
@@ -399,6 +425,7 @@ class DuplexVoice:
                 callback=callback,
             )
         ) as stream:
+            gate.begin()
             try:
                 stream.start()
                 _send_on_playback_clock(
@@ -414,7 +441,7 @@ class DuplexVoice:
                 try:
                     stream.abort()
                 finally:
-                    send(STOP)
+                    output(STOP)
 
 
 def _output_age(frames, timing) -> float:

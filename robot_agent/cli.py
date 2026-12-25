@@ -18,6 +18,7 @@ from robot_agent.agent import (
 from robot_agent.chat import ActiveChat, collect_summary, complete_turn, final_summary
 from robot_agent.commands import Conversation, switch_profile
 from robot_agent.conversation import ConversationStyle
+from robot_agent.eyes import eye_session
 from robot_agent.identity import (
     InvalidDisplayName,
     UserProfile,
@@ -735,6 +736,10 @@ def _voice_models():
     )
 
 
+def _eyes(mouth: str):
+    return eye_session(os.getenv("AGENT_EYES_PORT", "").strip(), mouth, _report)
+
+
 def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     limits = replace(limits, voice_profiles=_flag("AGENT_VOICE_PROFILES"))
@@ -745,8 +750,11 @@ def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
             voice.check()
             _hands_free(voice, device, Conversation(chat, limits, model_name))
         else:
-            with mouth_playback(device, _report) as playback:
-                voice = LocalVoice(*models, playback)
+            with (
+                _eyes(device) as eyes,
+                mouth_playback(device, _report, eyes) as playback,
+            ):
+                voice = LocalVoice(*models, playback, eyes)
                 voice.check()
                 dialog = Conversation(chat, limits, model_name)
                 VoiceLoop(voice, dialog, _show).manual(_read_line)
@@ -785,6 +793,7 @@ def _duplex(engine, device):
         raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
     with (
         asyncio.Runner() as runner,
+        _eyes(device) as eyes,
         mouth_player(device, _report) as player,
         microphone(config, model) as capture,
     ):
@@ -795,6 +804,7 @@ def _duplex(engine, device):
             lambda text, spoken: short_command(text, spoken, aliases),
             _report,
         )
+        voice.eyes = eyes
         voice.fixed = (WAITING, LISTENING, STANDBY)
         try:
             # The cue is useful only if it can start at once.

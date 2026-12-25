@@ -13,6 +13,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from robot_agent.eyes import Eye, ShowEyes, ignore_eyes
 from robot_agent.interrupt import Interrupted
 
 DEFAULT_WHISPER_MODEL = Path(".voice-models/ggml-base.bin")
@@ -55,6 +56,7 @@ class LocalVoice:
     piper_model: Path = DEFAULT_PIPER_MODEL
     language: str = "uk"
     playback: Callable[[Path], None] = play_wav
+    eyes: ShowEyes = ignore_eyes
 
     def check(self) -> None:
         for program in ("rec", "whisper-cli", "play"):
@@ -78,6 +80,7 @@ class LocalVoice:
         """Close capture before running STT. Delete the WAV and text on all exits."""
         with TemporaryDirectory(prefix="robot-agent-listen-") as tmp:
             audio = Path(tmp) / "speech.wav"
+            self.eyes(Eye.LISTENING)
             _run(
                 "Recording (check microphone access and input device)",
                 [
@@ -111,6 +114,7 @@ class LocalVoice:
                         return ""
             except (OSError, EOFError, wave.Error) as exc:
                 raise VoiceError("Recording produced an unreadable WAV.") from exc
+            self.eyes(Eye.PROCESSING)
             return self.transcribe(audio, Path(tmp) / "transcript")
 
     def transcribe(self, audio: Path, output: Path, prompt: str = "") -> str:
@@ -183,8 +187,12 @@ class LocalVoice:
     def speak(self, text: str) -> None:
         with TemporaryDirectory(prefix="robot-agent-speak-") as tmp:
             audio = Path(tmp) / "reply.wav"
+            self.eyes(Eye.PROCESSING)
             self.synthesize(text, audio)
-            self.playback(audio)
+            try:
+                self.playback(audio)
+            finally:
+                self.eyes(Eye.IDLE)
 
 
 def _synthesis_text(text: str, model: Path) -> str:

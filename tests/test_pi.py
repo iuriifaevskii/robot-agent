@@ -84,6 +84,8 @@ class PiLauncherTests(unittest.TestCase):
         result = self.launch("check")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
+        self.assertIn("/dev/ttyAMA0", result.stdout)
+        self.assertIn("/dev/ttyAMA2", result.stdout)
         self.assertIn("wpctl status", calls)
         self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertNotIn("-m robot_agent", calls)
