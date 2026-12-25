@@ -3,9 +3,11 @@
 
 import time
 from contextlib import closing, nullcontext
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from dotenv import dotenv_values
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
 from robot_agent import (
@@ -20,7 +22,7 @@ from robot_agent import (
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
 from robot_agent.detection import FRAME, FRAME_MS, Detection
-from robot_agent.duplex import Capture, DuplexVoice
+from robot_agent.duplex import ECHO_SECONDS, Capture, DuplexVoice
 from robot_agent.eyes import Eye
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
@@ -30,7 +32,9 @@ from robot_agent.speaker_store import SpeakerVault
 from robot_agent.spoken import NO_FACTS, STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import UsageCounts
+from robot_agent.voice import SpeechTooLong, TranscriptionError
 from tests.test_cli import _configure, _isolate_env
+from tests.test_room_voice import RoomSim, build
 
 _VECTOR = (1.0,) + (0.0,) * (DIMENSION - 1)
 
@@ -76,7 +80,12 @@ class Devices:
                 line, self.voice._sample = line
             return line() if callable(line) else line
 
+        def listen_once(timeout):
+            text = listen(timeout)
+            return None if text is None else (text, False)
+
         self.voice.listen = listen
+        self.voice.listen_once = listen_once
         cli.main(registered=registered, pi=pi)
         assert self.voice.capture.permitted is None
         assert self.voice.capture.poll_access is None
@@ -166,26 +175,129 @@ def test_only_wake_activates_camera_and_ambiguity_refuses_once(devices):
     assert devices.store.list_users() == []
 
 
-@pytest.mark.parametrize("answer", ["Ні", "", "Так?", "Так, але не зараз"])
+@pytest.mark.parametrize("answer", ["Ні", "Стоп!", "Так, але не зараз"])
 def test_no_guest_session_or_transcript_on_refusal(devices, answer, capsys):
     _request = "розкажи секрет"
     devices.run(f"Робот, {_request}", answer, "Як справи?")
     assert len(devices.spoken) == 2
-    assert devices.spoken[-1] == registered.REFUSAL
+    assert "профіль не створюю" in devices.spoken[-1]
     assert devices.store.list_users() == []
     assert devices.store.face_references() == []
     assert _request not in str(capsys.readouterr())
     devices.provider.assert_not_called()
 
 
-def test_overlap_cannot_supply_consent(devices):
-    def early_yes():
+@pytest.mark.parametrize("answer", ["", "Так?", "Робот, так", "Неоднозначно"])
+def test_unclear_setup_is_bounded_and_private(devices, answer):
+    reports = []
+    devices.voice.report = reports.append
+    devices.run("Робот", answer, answer, "Так", "Юра", "Так")
+    assert len(devices.spoken) == 3
+    assert "Профіль не створено" in devices.spoken[-1]
+    assert not answer or answer not in str(reports)
+    devices.watch.samples.assert_not_called()
+    assert not devices.store.list_users()
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (None, "no speech detected"),
+        (TranscriptionError, "local transcription failed"),
+        (SpeechTooLong, "reply too long"),
+    ],
+)
+def test_missed_answer_can_recover_without_another_wake(devices, error, reason):
+    reports = []
+    devices.voice.report = reports.append
+
+    def missed():
         devices.voice.capture.received = 0
+        if error:
+            raise error("private detail")
+        return None
+
+    devices.run("Робот", missed, "Так, погоджуюсь.", "Юрій", "Підтверджую!", "")
+    assert any(reason in line for line in reports)
+    assert "private detail" not in str(reports) and "Юрій" not in str(reports)
+    assert devices.spoken[-2:] == ["Привіт, Юрій!", STANDBY]
+    assert len(devices.store.list_users()) == 1
+    devices.camera.assert_called_once()
+    devices.provider.assert_not_called()
+
+
+def test_face_loss_during_setup_explains_how_to_restart(devices):
+    def leave():
+        devices.watch.valid.return_value = False
+        return "Так."
+
+    devices.run("Робот", leave, "Юра", "Так")
+    assert len(devices.spoken) == 2
+    assert "кадрі" in devices.spoken[-1]
+    devices.watch.samples.assert_not_called()
+    assert not devices.store.list_users()
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize("early", [True, False])
+def test_overlap_and_late_answers_cannot_supply_consent(devices, monkeypatch, early):
+    clock = Mock()
+    clock.monotonic.return_value = time.monotonic()
+    monkeypatch.setattr(registered, "time", clock)
+
+    def invalid_yes():
+        devices.voice.capture.received = 0 if early else clock.monotonic()
+        if not early:
+            clock.monotonic.return_value += registered.CONFIRM_SECONDS + 1
         return "Так"
 
-    devices.run("Робот, так", early_yes)
-    assert devices.spoken[-1] == registered.REFUSAL
+    devices.run("Робот, так", invalid_yes, invalid_yes, "Юра", "Так")
+    assert "Профіль не створено" in devices.spoken[-1]
+    assert all("Як тебе називати" not in line for line in devices.spoken)
     assert devices.store.list_users() == []
+
+
+@pytest.mark.parametrize("early", ["Так.", "Не розібрав відповідь."])
+def test_short_reply_needs_a_fresh_clip_outside_echo(devices, monkeypatch, early):
+    template = Path(__file__).resolve().parents[1] / ".env.example"
+    settings = dotenv_values(template, interpolate=False)
+    assert int(settings["AGENT_VAD_MIN_SPEECH_MS"]) == Detection().minimum_ms
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(registered, "time", sim)
+    agent = registered.RegisteredVoice(room, devices.store, Mock(), 0)
+    prompts = []
+    listening = []
+
+    def speak(question):
+        prompts.append((sim.now, question))
+        sim.capture.gate.audible_until = sim.now
+        delay = 0.1 if len(prompts) == 1 else 0.5
+        sim.talk(sim.now + delay, 0.192)
+
+    def show(eye):
+        if eye == Eye.LISTENING:
+            listening.append(sim.now)
+
+    room.speak = speak
+    room.eyes = show
+    room.engine.transcribe_pcm.side_effect = [early, "Так.", "Юра.", "Так."]
+    profile = onboarding.enroll_by_voice(
+        devices.store,
+        devices.watch,
+        agent._ask,
+        expected=[],
+        cancelled=sim.capture.cancelled,
+    )
+    assert len(prompts) == len(listening) == 4
+    assert prompts[1][0] - prompts[0][0] < 2
+    assert "профіль" in prompts[1][1] and "ім'я" in prompts[2][1]
+    for (end, _), cue in zip(prompts, listening, strict=True):
+        assert cue >= end + ECHO_SECONDS
+    room.report.assert_any_call("Face setup: possible speaker echo.")
+    assert profile.display_name == "Юра"
+    devices.watch.samples.assert_called_once_with()
 
 
 def test_unknown_names_never_link_and_combined_request_is_dropped(devices):

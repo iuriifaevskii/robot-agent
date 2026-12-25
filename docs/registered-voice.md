@@ -110,6 +110,37 @@ voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
 to a nonnegative index (default `0`). For the standalone face tool, pass
 the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
 
+## If the robot misses «Так»
+
+Older copies of `.env.example` required 256 ms of continuous speech before
+recording a reply. This can miss a short word entirely. Try the current
+96 ms setting for one run from the project root.
+
+```bash
+AGENT_VAD_MIN_SPEECH_MS=96 .venv/bin/python -m robot_agent --registered
+```
+
+If this helps, set `AGENT_VAD_MIN_SPEECH_MS=96` in your existing `.env`.
+Leave `AGENT_VAD_PRE_ROLL_MS=256` alone. It keeps audio from just before
+the detected start of a word.
+
+Keep one face in view. After each question, wait about half a second or
+watch for `Face setup: listening.` in the terminal. Say «Так» or «Так,
+погоджуюся», give one name when asked, then say «Так» or «Підтверджую»
+only if the robot reads it back correctly. A missed or unclear answer
+gets one more attempt at that step. «Ні» or «Стоп» cancels immediately.
+
+| What you see or hear | What to try |
+| --- | --- |
+| `no speech detected` | Check the microphone input and the minimum speech duration above. |
+| `possible speaker echo` or `speech started before the prompt ended` | Wait for the listening cue and answer again. Lower speaker volume if this keeps happening. |
+| `no words recognized` or `reply timed out` | Use a longer, clear confirmation as soon as listening starts. |
+| `local transcription failed` | Check the local Whisper setup with `python -m eval.voice_smoke --duplex`. |
+| The robot asks you to stay alone in frame | Face the camera in even light and say «Робот» again. The previous consent is discarded. |
+
+These diagnostics omit the transcript, name and audio. The optional
+speaker check after face enrollment has its own consent and sample rules.
+
 ## Manual checks
 
 The examples below assume face checks alone. With an enrolled voice,
@@ -121,7 +152,7 @@ The examples below assume face checks alone. With an enrolled voice,
 1. **Standby and refusal.** Look at the camera in silence. Expect no greeting.
    Say «Робот» with the camera covered or two faces in view. Expect one
    refusal and a return to standby. Repeat with a clearly unknown face and
-   answer «Ні» or stay silent at the consent prompt. Check `face_cli profiles`
+   answer «Ні» or stay silent through both attempts. Check `face_cli profiles`
    afterwards. No new user or chat should appear.
 2. **New enrollment.** Say «Робот, котра година?» with a single unknown face.
    Wait for each prompt to finish. Answer «Так», give one name, then confirm
