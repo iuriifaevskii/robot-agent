@@ -1,7 +1,9 @@
-"""One wake encounter. Only the camera worker touches frames and OpenCV."""
+"""One camera per encounter, with verified frames on explicit request."""
 
 from collections import deque
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from threading import Condition, Event, Lock, Thread
 from time import monotonic
 
@@ -17,13 +19,29 @@ from robot_agent.faces import (
     reference,
     similarity,
 )
+from robot_agent.interrupt import Interrupted
+from robot_agent.objects import Box
 
 _INTERVAL = 0.2
-_STALE = 0.75
+FRAME_MAX_AGE = 0.75
 _START_TIMEOUT = 8.0
 # A native camera open/read can block beyond the caller's deadline. Do not
 # accumulate additional workers or open a second handle while it unwinds.
 _CAMERA = Lock()
+
+
+@dataclass(repr=False)
+class _FrameRequest:
+    after: float
+    result: tuple[float, object, Box] | None = None
+
+    def offer(self, stamp, image, row):
+        if stamp <= self.after:
+            return
+        height, width = image.shape[:2]
+        x, y, w, h = map(float, row[:4])
+        face = Box(x / width, y / height, (x + w) / width, (y + h) / height)
+        self.result = stamp, image, face
 
 
 def _near_known(vector: Vector, known: dict[str, Vector]) -> bool:
@@ -42,6 +60,7 @@ class FaceWatch:
         self._retry: list[tuple[float, Vector]] = []
         self._until = 0.0
         self._lost: float | None = None
+        self._request: _FrameRequest | None = None
         self._changed = Condition()
         self._stop = Event()
         self._worker = Thread(target=self._run, name="face-watch", daemon=True)
@@ -72,6 +91,26 @@ class FaceWatch:
     def valid(self) -> bool:
         """Audio callbacks must never wait on camera I/O, inference or locks."""
         return not self._stop.is_set() and monotonic() < self._until
+
+    def next_frame(
+        self, after: float, cancelled: Callable[[], bool]
+    ) -> tuple[float, object, Box]:
+        """Share one unmirrored image and its verified face with a waiting query."""
+        with self._changed:
+            if self.owner is None or self._request is not None:
+                raise Interrupted
+            request = self._request = _FrameRequest(after)
+            try:
+                while self._request is request and self.valid() and not cancelled():
+                    if request.result is not None:
+                        return request.result
+                    self._changed.wait(0.02)
+                raise Interrupted
+            finally:
+                # A cancelled worker's traceback can outlive the request.
+                request.result = None
+                if self._request is request:
+                    self._request = None
 
     def samples(self) -> list[Vector]:
         """Return only post-consent samples of the same unregistered person."""
@@ -117,7 +156,7 @@ class FaceWatch:
             if self._stop.is_set() or len(self._recent) != SAMPLES:
                 return False
             now = monotonic()
-            if now >= deadline or now >= self._recent[-1][0] + _STALE:
+            if now >= deadline or now >= self._recent[-1][0] + FRAME_MAX_AGE:
                 return False
             vectors = [v for _, v in self._recent]
             try:
@@ -125,11 +164,12 @@ class FaceWatch:
             except PreviewError:
                 return False
             self._lost = None
-            self._until = self._recent[-1][0] + _STALE
+            self._until = self._recent[-1][0] + FRAME_MAX_AGE
             return True
 
     def _pause(self, stamp: float) -> float:
         if self._lost is None:
+            self._request = None
             self._lost = stamp
             self._until = 0.0
             self._recent.clear()
@@ -166,7 +206,7 @@ class FaceWatch:
         last = self._recent[-1] if self._recent else self._retry[-1]
         if (
             vector is None
-            or now - last[0] >= _STALE
+            or now - last[0] >= FRAME_MAX_AGE
             or any(similarity(vector, v) < MIN_CONSISTENCY for _, v in self._retry)
         ):
             raise PreviewError("Face changed during verification.")
@@ -177,8 +217,8 @@ class FaceWatch:
             self._check_retry(vector, now)
         if self._until and now >= self._until:
             self._pause(self._until)
-        gap = self._recent and stamp - self._recent[-1][0] >= _STALE
-        missing = vector is None or now - stamp >= _STALE
+        gap = self._recent and stamp - self._recent[-1][0] >= FRAME_MAX_AGE
+        missing = vector is None or now - stamp >= FRAME_MAX_AGE
         if self._anchor is None and self._recent and (gap or missing):
             # A wake request must never follow a first subject out of frame.
             raise PreviewError("Lost the initial face.")
@@ -199,7 +239,7 @@ class FaceWatch:
         if self._anchor is None and len(self._recent) == SAMPLES:
             self._bind()
         if self._anchor is not None and self._lost is None:
-            self._until = stamp + _STALE
+            self._until = stamp + FRAME_MAX_AGE
 
     def _run(self):
         if not _CAMERA.acquire(blocking=False):
@@ -247,4 +287,6 @@ class FaceWatch:
             vector = model.feature(image, rows[0]) if len(rows) == 1 else None
             with self._changed:
                 self._observe(vector, stamp)
+                if self._request is not None and self.valid():
+                    self._request.offer(stamp, image, rows[0])
                 self._changed.notify_all()

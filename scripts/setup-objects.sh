@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Run in the registered voice environment. Downloads happen only here.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+python - <<'PYTHON'
+import hashlib
+import subprocess
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+import cv2
+import numpy as np
+import onnxruntime as ort
+
+from robot_agent.objects import Box
+from robot_agent.objects_runtime import DETECTOR, POSE, ObjectModels
+
+# Hailo Model Zoo v2.20.0, full ONNX exports before device-specific processing.
+base = "https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/"
+sources = (
+    (DETECTOR, "ObjectDetection/Detection-COCO/yolo/yolov8s/2023-02-02/yolov8s.zip"),
+    (POSE, "PoseEstimation/yolov8/yolov8s/pretrained/2023-06-11/yolov8s_pose.zip"),
+)
+root = Path(".vision-models")
+root.mkdir(exist_ok=True)
+with TemporaryDirectory(dir=root) as folder:
+    staging = Path(folder)
+    for (name, expected), url in sources:
+        local = root / name
+        if local.is_file() and hashlib.sha256(local.read_bytes()).hexdigest() == expected:
+            (staging / name).write_bytes(local.read_bytes())
+            continue
+        archive = staging / "download.zip"
+        subprocess.run(
+            ["curl", "-fsSL", "--retry", "2", "--max-time", "180", "--max-filesize",
+             "80000000", "-o", archive, base + url], check=True
+        )
+        with zipfile.ZipFile(archive) as source:
+            if source.getinfo(name).file_size > 60_000_000:
+                raise SystemExit(f"Unexpected model size for {name}.")
+            data = source.read(name)
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SystemExit(f"Unexpected checksum for {name}.")
+        (staging / name).write_bytes(data)
+        del data
+
+    models = ObjectModels(staging)
+    image = np.zeros((360, 640, 3), dtype=np.uint8)
+    face = Box(.4, .1, .6, .3)
+    print(f"OpenCV {cv2.__version__} / ONNX Runtime {ort.__version__} CPU")
+    for held in [False, True]:
+        if held:
+            models.load_pose()
+        start = perf_counter()
+        for _ in range(3):
+            scene = models.observe(image, face, held, lambda: None)
+            if scene.items or scene.poses:
+                raise SystemExit("Unexpected detection on a blank image.")
+        print(f"Synthetic three-frame inference, pose={held}: {(perf_counter()-start)*1000:.0f} ms")
+    for (name, _), _ in sources:
+        (staging / name).replace(root / name)
+print("Object models ready. Try python -m robot_agent --registered")
+PYTHON
