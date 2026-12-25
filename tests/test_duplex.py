@@ -81,6 +81,20 @@ def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
         assert capture.clips.empty()
 
 
+def test_weak_frames_before_playback_cannot_prime_an_interruption():
+    scores = iter([0.54] * 7 + [0.9] * 8)
+    capture = Capture(Detection(), lambda _: next(scores))
+    for _ in range(7):
+        capture.process(1, _block(5000))
+    capture.gate.begin()
+    capture.gate.audible_until = 2
+    for _ in range(7):
+        capture.process(1.5, _block(5000))
+    assert not capture.gate.paused
+    capture.process(1.8, _block(5000))
+    assert capture.gate.paused
+
+
 def test_noise_and_delayed_echo_are_ignored_but_overlap_interrupts():
     rng = np.random.default_rng(18)
     capture = _detector()

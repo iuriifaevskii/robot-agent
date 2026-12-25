@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from robot_agent import detection, duplex, mouth, voice
+from robot_agent import detection, duplex, mouth, speaker_enrollment, voice, voice_loop
 from robot_agent.commands import Conversation
 from robot_agent.detection import FRAME, Detection
 from robot_agent.duplex import ECHO_MESSAGE, Capture, DuplexVoice
@@ -288,6 +288,25 @@ def test_speech_without_playback_cancels_work_at_onset(monkeypatch):
     assert not sim.capture.cancelled()
     sim.sleep(0.12)
     assert sim.capture.cancelled()
+
+
+def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(voice_loop, "time", sim)
+    monkeypatch.setattr(speaker_enrollment, "monotonic", sim.monotonic)
+    room.speak = lambda _: sim.talk(sim.now + 0.5, 0.192)
+    room.engine.transcribe_pcm.side_effect = ["Так.", "Так, погоджуюся."]
+    limits = SimpleNamespace(cancelled=sim.capture.cancelled)
+    dialog = Mock(spec=Conversation, limits=limits, chat=Mock())
+    loop = VoiceLoop(room, dialog, Mock())
+    assert loop.ask("Зберегти факт?") == "Так."
+    setup = speaker_enrollment.Enrollment(room, Mock(), 10)
+    assert setup.consents()
+    assert room.take_sample() is None
+    sim.talk(sim.now + 0.2, 0.160)
+    assert room.listen(1.2) == ""
+    assert room.engine.transcribe_pcm.call_count == 2
 
 
 @pytest.mark.parametrize(

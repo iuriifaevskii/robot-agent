@@ -119,8 +119,9 @@ the project root if you previously changed it to 96.
 AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent --registered
 ```
 
-Only the first reply to each face setup question can start after three
-speech frames (96 ms at the defaults). An answer that overlaps the prompt
+After a face setup question, a choice prompt or the separate request for
+voice consent, the first reply can start after three speech frames (96 ms
+at the defaults). An answer that overlaps the enrollment prompt
 or its echo cannot approve anything. During playback, a possible interruption
 must meet the stricter [speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
 

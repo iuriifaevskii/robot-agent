@@ -123,9 +123,16 @@ class Segmenter:
         self.pre_roll = math.ceil(config.pre_roll_ms / FRAME_MS)
         self.pre = deque(maxlen=self.pre_roll + self.interrupt)
         self.speech = []
-        self.voiced = self.quiet = 0
+        self.voiced = self.strong = self.quiet = 0
         self.started = 0.0
         self.draining = False
+
+    def _ready(self, playing: bool, reply_after: float) -> bool:
+        if playing:
+            return self.strong >= self.interrupt
+        if self.started >= reply_after:
+            return self.voiced >= min(self.minimum, _REPLY_FRAMES)
+        return self.voiced >= self.minimum
 
     def feed(
         self,
@@ -140,7 +147,8 @@ class Segmenter:
         threshold = self.config.threshold
         if playing and not self.speech and not self.draining:
             threshold = max(threshold, _INTERRUPT_THRESHOLD)
-        voiced = self.score(audio) >= threshold
+        score = self.score(audio)
+        voiced = score >= threshold
         if self.draining:
             self.quiet = 0 if voiced else self.quiet + 1
             if self.quiet * FRAME_MS >= self.config.silence_ms:
@@ -153,10 +161,10 @@ class Segmenter:
             if voiced and not self.voiced:
                 self.started = timestamp
             self.voiced = self.voiced + 1 if voiced else 0
-            minimum = self.interrupt if playing else self.minimum
-            if not playing and self.started >= reply_after:
-                minimum = min(minimum, _REPLY_FRAMES)
-            if self.voiced >= minimum:
+            # A weak run before playback cannot prime the interruption counter.
+            strong = voiced and score >= _INTERRUPT_THRESHOLD
+            self.strong = self.strong + 1 if strong else 0
+            if self._ready(playing, reply_after):
                 self.onset(self.started)
                 self.speech = list(self.pre)[-(self.pre_roll + self.voiced) :]
                 self.pre.clear()
@@ -174,5 +182,5 @@ class Segmenter:
         else:
             return None
         self.speech.clear()
-        self.voiced = 0
+        self.voiced = self.strong = 0
         return clip

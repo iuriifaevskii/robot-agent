@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -29,8 +30,8 @@ _CANCEL = re.compile(
 _CONSENT = (
     "Можу перевіряти твій голос після розпізнавання обличчя. "
     "Для цього попрошу повторити три фрази. Записи не зберігатиму. "
-    "Дозволяєш зберегти зашифрований шаблон голосу на цьому пристрої? "
-    "Для згоди скажи «Так»."
+    "Для згоди скажи «Так, погоджуюся». "
+    "Дозволяєш зберегти зашифрований шаблон голосу на цьому пристрої?"
 )
 
 
@@ -83,11 +84,14 @@ class Enrollment:
         if capture.cancelled() or capture.doubtful or not capture.clips.empty():
             raise Interrupted
 
-    def _ask(self, prompt: str, seconds: int) -> tuple[str, bytes]:
+    def _ask(
+        self, prompt: str, seconds: int, *, short: bool = False
+    ) -> tuple[str, bytes]:
         self.check()
         self.voice.speak(prompt)
         after = monotonic()
-        text = self.voice.listen_for_check(seconds).strip()
+        with self.voice.capture.short_reply(after) if short else nullcontext():
+            text = self.voice.listen_for_check(seconds).strip()
         pcm = self.voice.take_sample()
         self.check()
         if (
@@ -100,8 +104,10 @@ class Enrollment:
         return text, pcm
 
     def consents(self) -> bool:
-        text, _ = self._ask(_CONSENT, self.confirm_seconds)
-        return bool(re.fullmatch(r"(?:так|yes)[.!]?", text, re.I))
+        from robot_agent import onboarding
+
+        text, _ = self._ask(_CONSENT, self.confirm_seconds, short=True)
+        return onboarding.confirms(text)
 
     def collect(self, model: "SpeakerModel") -> "Vector":
         from robot_agent.speaker import reference

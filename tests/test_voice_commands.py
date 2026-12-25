@@ -2,6 +2,7 @@
 # ruff: noqa: RUF001
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -217,7 +218,7 @@ def test_profile_tools_are_opt_in_and_clear_old_choices(dialog):
 class Room:
     def __init__(self, speech, interrupt_on=()):
         self.speech = iter(speech)
-        self.capture = SimpleNamespace(received=float("inf"))
+        self.capture = SimpleNamespace(received=float("inf"), short_reply=nullcontext)
         self.spoken = []
         self.interrupt_on = interrupt_on
 

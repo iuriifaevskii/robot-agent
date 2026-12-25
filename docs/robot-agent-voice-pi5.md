@@ -292,8 +292,8 @@ consecutive 32 ms frames with a Silero score of at least 0.75 to pause it.
 Higher configured values still apply. Shorter bursts and weak detections
 do not pause playback or start Whisper. A sustained noise that resembles
 speech can still trigger a pause. For deliberate interruptions, use a clear
-«Робот, стоп» or a full question. During face setup only, each finished
-question opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
+«Робот, стоп» or a full question. A completed prompt for a choice, face
+setup or voice consent opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before

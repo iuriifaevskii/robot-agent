@@ -244,8 +244,9 @@ end the program.
 One Silero session scores each microphone frame once. Normal speech onset
 defaults to 256 ms. While playing audio, require at least 256 ms of continuous
 speech at a score of 0.75 or higher before pausing or invoking Whisper.
-Respect stricter user settings. Only after a completed face setup prompt can
-one short reply trigger detection in three frames. The first onset, timeout,
+Respect stricter user settings. After a completed face setup question,
+voice consent prompt or explicit choice, one short reply can trigger
+detection in three frames. The first onset, timeout,
 discard or interruption ends this exception. Keep the original onset time
 for echo and freshness checks.
 
