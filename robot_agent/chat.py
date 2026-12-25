@@ -113,6 +113,7 @@ class ActiveChat:
     missing_config: tuple[str, ...] = ()
     problem: Problem | None = None
     draft_saved: bool = False
+    allow_background_summary: bool = True
 
 
 def _provider_ready(chat: ActiveChat) -> bool:
@@ -161,7 +162,8 @@ def complete_turn(
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     collect_summary(chat)
-    _start_summary(model_name, limits, chat)
+    if chat.allow_background_summary:
+        _start_summary(model_name, limits, chat)
     return reply.text
 
 

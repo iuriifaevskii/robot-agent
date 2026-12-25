@@ -38,8 +38,10 @@ never performs identity matching.
 SQLite stores the encrypted centroid. AES-GCM binds each reference to the
 owner and pipeline. The key stays in the local account outside the database.
 Enrollment checks the reference snapshot under a write lock. Removal checks
-the exact link confirmed by the operator. No face operation opens a session,
-loads a memory or sends a provider request. Device calibration is outstanding.
+the exact link confirmed by the operator. The diagnostic CLI never opens a
+session, loads a memory or sends a provider request. Device calibration is
+outstanding. The [registered voice trial](docs/registered-voice.md) reuses
+these references after a deliberate wake.
 
 ### Planned local vision path on Pi
 
@@ -108,6 +110,10 @@ robot_agent/
   chat.py       shared chat turns, context, usage accounting and persistence
   voice.py      optional local recording, transcription, synthesis and playback
   voice_loop.py shared voice interaction, wake and confirmation prompts
+  registered.py hands-free activation and verified conversation lifetime
+  face_watch.py camera worker and freshness checks for one encounter
+  onboarding.py local consent, name confirmation and enrollment checks
+  greeting.py   per-user greetings and a trusted terminal name preference
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
   commands.py   application-owned choices, confirmation and action handlers
   camera.py     standalone Mac camera, local face detection and debug preview
@@ -173,7 +179,10 @@ chat and storage have no dependency on the link.
 
 ### Hands-free mode
 
-Enable with `AGENT_HANDS_FREE=1`. Silero runs locally on 32 ms frames of 16 kHz
+Enable with `AGENT_HANDS_FREE=1` in `--voice`. The Mac `--registered` path is
+always hands-free and checks [identity after wake](#recognition-and-conversation-lifecycle)
+before giving a personal cue or dispatching a request.
+Silero runs locally on 32 ms frames of 16 kHz
 mono audio. It segments speech without recognizing words. A bounded pre-roll
 keeps the start of the request. Whisper transcribes each segment locally, even
 in standby. The application matches a leading alias from `AGENT_WAKE_WORDS`
@@ -237,7 +246,9 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
   session (set by `/new` and `/resume`) so a restart reopens it. `daily_usage` holds
   device-wide daily counters; `session_usage` holds one row of counters per session,
   read and written only for a session the current user owns. Per-user usage is not
-  stored. The optional face CLI uses `face_references` for encrypted templates.
+  stored. The face CLI and registered voice share `face_references` for
+  encrypted templates. `voice_encounters` holds each user's last verified wake
+  time and optional greeting name.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
@@ -278,10 +289,10 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
 
 - `user_id` is a stable internal identifier, independent of the person's name,
   face embedding, camera tracking ID and current session.
-- Today the text and voice CLI resolve `local-user` and open its chat before
-  listening. The standalone preview leaves this development path unchanged.
-  Future registered robot mode must wait for verification before calling
-  `_open_chat`. It must never fall back to the development profile.
+- Text, `--voice` and the Pi service start with the development profile
+  `local-user`. In `--registered`, only a verified face or completed new
+  enrollment can open a chat. Using `local-user` here requires an explicit
+  link from the trusted face CLI. There is no fallback.
 - Manual selection and recognition resolve identities before entering the agent.
   The model must not choose or override the ID used by data-access tools.
 - A session belongs to exactly one user. Messages and summaries belong to a session;
@@ -305,6 +316,7 @@ or final SQL schema; use explicit keys/relationships and add indexes when needed
 | Memory | `memory_id`, owning `user_id`, content and provenance | Explicit memory tools |
 | Usage | Session/user usage plus device-wide daily counters | API limits |
 | Face reference | Removable, versioned local template linked to a stable `user_id` | Explicit enrollment (#109) |
+| Voice encounter | Latest verified wake time and optional greeting name per `user_id` | Registered greetings (#142) |
 
 Preserve PydanticAI's supported serialization, including tool requests and results.
 Session message order must be explicit and deterministic. Summaries need a coverage
@@ -349,6 +361,10 @@ pending, so a slow or failed summary loses no context. A failed excerpt read
 skips only the excerpt.
 
 ### Background summaries
+
+Registered voice skips background summary jobs to keep provider work within
+the verified encounter. Existing summaries and the confirmed final summary
+remain available when summaries are enabled.
 
 At most one summary runs at a time, on a worker thread with its own event loop
 and provider client. The worker receives text and returns text. The main thread
@@ -458,7 +474,7 @@ decides whether to execute it after the original model run ends.
 The confirmation column applies to speech. Profile tools require explicit
 `AGENT_VOICE_PROFILES=1` on a trusted device. This gives anyone within earshot
 local profile administration rights. Other commands act on the active profile.
-In future registered robot mode, disable these development profile tools.
+Registered voice ignores this flag and disables these development profile tools.
 Enrollment and profile linking must follow the local identity checks below.
 
 | CLI equivalent | Tool | Example after activation | Ask first? |
@@ -531,36 +547,43 @@ never trigger a paid summary.
 
 ## Recognition and conversation lifecycle
 
-The Mac face tool tests matching in isolation. The following voice and access
-behavior is planned for registered robot mode.
+The opt-in [Mac voice trial](docs/registered-voice.md) runs one face watch per
+wake. Its camera worker handles frames and local inference. The main thread
+owns the verified user, SQLite and conversation state.
 
 1. **Match locally (#139, #109).** Validate preprocessing, model versions and
    thresholds on Mac and the Pi. Compare compatible templates only. Require
    fresh enrollment if compatibility is unknown. Never enroll a passerby or
    silently update a reference from camera observations.
-2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake, a
-   single stable unknown face can enter local setup. Ask for explicit consent
-   before enrollment, confirm the name and commit the profile and reference
-   together. Linking an existing profile requires separate local authorization.
-   A name or wake phrase cannot authorize a link.
+2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake,
+   use five consistent samples to identify one person. Only a clearly unknown
+   face can enter local setup. Ask for consent, read back a single name and
+   require a second confirmation. Collect fresh samples and commit the new
+   profile and encrypted reference together. A name never links an account.
 3. **Refuse locally.** On refusal, timeout, unavailable camera or unresolved
    ambiguity, discard pending samples and speech. Explain once, for example
    «Без підтвердження особи я не можу продовжити розмову», then return to
    standby. No anonymous chat, transcript, draft, memory or provider request.
-4. **Bind one owner (#141, #142).** Only a verified match unlocks the owner's
-   session, history, tools and saved facts. Greet at most once per encounter.
-   Dispatch a request spoken with the wake word once if already verified.
-   Discard pre-enrollment requests. Sensitive actions need additional local
-   authorization beyond a face match.
-5. **Pause on uncertainty.** Another face never changes the owner. On lost
-   identity or unclear speech attribution, block disclosure and writes at once,
-   stop playback and invalidate approvals, replay, queued audio and late results.
-   Keep local stop available. Optional local voice verification (#143) requires separate
-   consent and may corroborate an active match. It cannot open a profile.
-6. **Resume or end.** Only the same reverified owner may resume within a short
-   grace period. After timeout, a different match or goodbye, clear interaction
-   state and require a fresh wake. Keep stored history with its original owner.
-   Final summaries remain explicit.
+4. **Bind one owner (#141, #142).** Open only that user's selected session.
+   On wake alone, greet locally once using the previous verified wake time
+   and an optional preferred name. For a known user, dispatch a request
+   spoken with the wake word once, skipping the greeting. Discard requests
+   that preceded enrollment.
+5. **Pause on uncertainty.** Check the face up to five times per second.
+   Missing, multiple, inconsistent or stale observations invalidate access.
+   A sample expires after 0.75 seconds. Stop playback, clear approvals,
+   replay and queued audio, discard late results and guard personal writes
+   before commit. A request already sent to the provider cannot be recalled.
+6. **Resume or end.** Only the same known owner can reverify within three
+   seconds of loss. Resume listening with no repeated greeting or command.
+   A different known person, timeout or goodbye requires a fresh wake.
+   Stored history stays with its original owner.
+
+The trial has no liveness or speaker verification. A photo can fool the camera,
+and a person outside the frame can speak while a verified face is visible.
+Keep sensitive operations behind independent authorization. Optional local
+speaker verification (#143) would require separate consent and could only
+corroborate a current face match.
 
 ## On-demand object questions (#110, planned)
 

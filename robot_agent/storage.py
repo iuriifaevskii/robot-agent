@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -57,6 +58,12 @@ CREATE TABLE IF NOT EXISTS face_references (
     user_id TEXT NOT NULL PRIMARY KEY REFERENCES users (user_id),
     pipeline TEXT NOT NULL CHECK (length(pipeline) > 0),
     payload BLOB NOT NULL CHECK (typeof(payload) = 'blob' AND length(payload) > 0)
+);
+
+CREATE TABLE IF NOT EXISTS voice_encounters (
+    user_id TEXT NOT NULL PRIMARY KEY REFERENCES users (user_id),
+    last_wake TEXT,
+    preferred_address TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -136,6 +143,17 @@ class ConversationStore:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         self._connection = connection
+        self.check_access: Callable[[], None] | None = None
+
+    @contextmanager
+    def _protected_write(self) -> Iterator[None]:
+        """Rollback personal changes on loss. Usage accounting stays independent."""
+        with self._connection:
+            if self.check_access:
+                self.check_access()
+            yield
+            if self.check_access:
+                self.check_access()
 
     def close(self) -> None:
         """Release the SQLite connection."""
@@ -187,7 +205,7 @@ class ConversationStore:
         if (user_id is None) == (display_name is None):
             raise StorageError("Choose one existing profile or a new display name.")
         try:
-            with self._connection:
+            with self._protected_write():
                 # Serialize the comparison and insert across enrollment processes.
                 self._connection.execute("BEGIN IMMEDIATE")
                 if self.face_references() != expected:
@@ -243,6 +261,46 @@ class ConversationStore:
             return None
         return str(row["display_name"])
 
+    def set_address(self, user_id: str, address: str | None) -> None:
+        """Change only the local greeting preference of an existing profile."""
+        try:
+            with self._protected_write():
+                self._connection.execute(
+                    "INSERT INTO voice_encounters (user_id, preferred_address) "
+                    "VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE "
+                    "SET preferred_address = excluded.preferred_address",
+                    (user_id, address),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError("Could not update the greeting preference.") from exc
+
+    def start_encounter(
+        self, user_id: str, now: datetime
+    ) -> tuple[datetime | None, str | None]:
+        """Record one verified wake. Return the previous time and preferred address."""
+        try:
+            with self._protected_write():
+                self._connection.execute("BEGIN IMMEDIATE")
+                row = self._connection.execute(
+                    "SELECT last_wake, preferred_address FROM voice_encounters "
+                    "WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+                self._connection.execute(
+                    "INSERT INTO voice_encounters (user_id, last_wake) VALUES (?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET last_wake = excluded.last_wake",
+                    (user_id, now.isoformat()),
+                )
+        except sqlite3.Error as exc:
+            raise StorageError("Could not update the last voice interaction.") from exc
+        if row is None:
+            return None, None
+        try:
+            previous = datetime.fromisoformat(row["last_wake"])
+        except (TypeError, ValueError):
+            previous = None
+        return previous, row["preferred_address"]
+
     def active_session_id(self, user_id: str) -> str | None:
         """Return the saved active session, or None when no selection exists."""
         try:
@@ -263,7 +321,7 @@ class ConversationStore:
         """Insert an empty session and select it in one transaction."""
         session_id = str(uuid4())
         try:
-            with self._connection:
+            with self._protected_write():
                 self._ensure_user(user_id, display_name)
                 self._insert_session(session_id, user_id, _timestamp())
                 self._store_selection(user_id, session_id)
@@ -297,7 +355,7 @@ class ConversationStore:
         The session must already belong to user_id.
         """
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_owner(user_id, session_id)
                 self._store_selection(user_id, session_id)
         except sqlite3.Error as exc:
@@ -436,7 +494,7 @@ class ConversationStore:
         The session must belong to user_id. Saved turns are not changed.
         """
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_owner(user_id, session_id)
                 self._connection.execute(
                     """
@@ -463,7 +521,7 @@ class ConversationStore:
         """Commit one complete turn for a session owned by user_id."""
         body = _serialize(messages)
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_owner(user_id, session_id)
                 position = self._next_position(session_id)
                 self._connection.execute(
@@ -588,7 +646,7 @@ class ConversationStore:
         created_at = _timestamp()
         row = _MemoryInsert(memory_id, user_id, text, created_at, CLI_MEMORY_SOURCE)
         try:
-            with self._connection:
+            with self._protected_write():
                 self._ensure_user(user_id, display_name)
                 self._insert_memory(row)
         except sqlite3.Error as exc:
@@ -630,7 +688,7 @@ class ConversationStore:
         The id and created_at stay the same. updated_at changes.
         """
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_memory_owner(user_id, memory_id)
                 self._update_memory_text(user_id, memory_id, text, expected)
         except sqlite3.Error as exc:
@@ -641,7 +699,7 @@ class ConversationStore:
     ) -> None:
         """Delete one fact owned by user_id. Other rows stay in place."""
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_memory_owner(user_id, memory_id)
                 self._delete_memory_row(user_id, memory_id, expected)
         except sqlite3.Error as exc:
@@ -664,7 +722,7 @@ class ConversationStore:
     def save_draft(self, user_id: str, session_id: str, text: str) -> None:
         """Replace the failed-input draft for an owned session in one transaction."""
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_owner(user_id, session_id)
                 self._connection.execute(
                     """
@@ -687,7 +745,7 @@ class ConversationStore:
         Return whether a draft existed.
         """
         try:
-            with self._connection:
+            with self._protected_write():
                 self._require_owner(user_id, session_id)
                 cursor = self._connection.execute(
                     "DELETE FROM drafts WHERE session_id = ? "
@@ -699,7 +757,7 @@ class ConversationStore:
         return cursor.rowcount > 0
 
     def _oldest_session(self, user_id: str, display_name: str) -> str:
-        with self._connection:
+        with self._protected_write():
             self._ensure_user(user_id, display_name)
             row = self._connection.execute(
                 """

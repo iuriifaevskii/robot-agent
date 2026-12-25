@@ -101,6 +101,7 @@ class VoiceLoop:
         self.dialog = conversation
         self.dialog.ask = self.ask
         self.show = show
+        self.verify: Callable[[], None] | None = None
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -164,7 +165,11 @@ class VoiceLoop:
 
     def _turn(self, text: str) -> None:
         self.show(f"You: {text}")
+        if self.verify:
+            self.verify()
         reply = self.dialog.respond(text)
+        if self.verify:
+            self.verify()
         if reply:
             self.dialog.last_reply = reply
             self._speak(reply)
@@ -253,21 +258,25 @@ class VoiceLoop:
                 if started:
                     self._notice(STANDBY)
             announced, started = waiting, True
-            text, self.pending = self.pending, None
-            if text is None:
-                text = self._listen(idle)
-            if text is None:
-                continue
-            if not text:
-                self.reading_prompt = False
-                self.dialog.reset()
-                self.dialog.sleeping = True
-                continue
-            try:
-                self._handle_speech(text)
-            except Interrupted:
-                self.show("Interrupted. Listening.")
-            except VoiceError as exc:
-                # A simultaneous onset must still reach the next listen.
-                # Permanent input failures surface there and close the device.
-                self.report(f"{exc} Try an explicit replay or exit.")
+            self.step(idle)
+
+    def step(self, idle: int) -> None:
+        """Process one queued request or listen for a fresh one."""
+        text, self.pending = self.pending, None
+        if text is None:
+            text = self._listen(idle)
+        if text is None:
+            return
+        if not text:
+            self.reading_prompt = False
+            self.dialog.reset()
+            self.dialog.sleeping = True
+            return
+        try:
+            self._handle_speech(text)
+        except Interrupted:
+            self.show("Interrupted. Listening.")
+        except VoiceError as exc:
+            # A simultaneous onset must still reach the next listen.
+            # Permanent input failures surface there and close the device.
+            self.report(f"{exc} Try an explicit replay or exit.")
