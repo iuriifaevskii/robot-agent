@@ -55,9 +55,12 @@ class _Access:
         """Check the binding again inside each transaction before commit."""
         if self.store.face_references() != self.rows:
             raise PreviewError("Face references changed.")
+        self.require_face()
+        self.next_check = time.monotonic() + _RECHECK
+
+    def require_face(self) -> None:
         if not self.watch.valid():
             raise Interrupted
-        self.next_check = time.monotonic() + _RECHECK
 
     def refresh(self, owner: str) -> None:
         rows = self.store.face_references()
@@ -150,6 +153,8 @@ class RegisteredVoice:
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
         owner = access.watch.owner
         if owner is None:
+            # Enrollment changes the snapshot. Check presence until its commit.
+            self.store.check_access = access.require_face
             profile = onboarding.enroll_by_voice(
                 self.store,
                 access.watch,
@@ -174,13 +179,15 @@ class RegisteredVoice:
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         try:
-            self._active(access, loop, welcome)
+            self._active(access, loop, welcome, idle)
         finally:
             # A failed usage write must block paid calls until process restart.
             self.usage_untrusted = dialog.chat.usage_untrusted
         return dialog.done
 
-    def _active(self, access: _Access, loop: VoiceLoop, welcome: str) -> None:
+    def _active(
+        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int
+    ) -> None:
         while not (loop.dialog.sleeping or loop.dialog.done):
             try:
                 access.check()

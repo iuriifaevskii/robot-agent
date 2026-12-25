@@ -205,7 +205,7 @@ class ConversationStore:
         if (user_id is None) == (display_name is None):
             raise StorageError("Choose one existing profile or a new display name.")
         try:
-            with self._connection:
+            with self._protected_write():
                 # Serialize the comparison and insert across enrollment processes.
                 self._connection.execute("BEGIN IMMEDIATE")
                 if self.face_references() != expected:

@@ -112,6 +112,12 @@ class OnboardingTests(TestCase):
             self.enroll(cancelled=cancelled)
         self.assert_no_enrollment()
 
+    def test_loss_between_insert_and_commit_saves_neither_profile_nor_face(self):
+        self.store.check_access = Mock(side_effect=[None, Interrupted()])
+        with self.assertRaises(Interrupted):
+            self.enroll()
+        self.assert_no_enrollment()
+
     def test_changed_snapshot_since_wake_cannot_create_a_profile(self):
         user = self.enroll()
         with self.assertRaises(StorageError):
