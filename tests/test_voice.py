@@ -62,6 +62,22 @@ def use_audio(monkeypatch, audio, commands):
     _scripted_input(monkeypatch, commands)
 
 
+@pytest.mark.parametrize(
+    ("mode", "args"),
+    [(None, {"pi": True}), ("voice", {}), ("robot", {"voice": True})],
+)
+def test_default_pi_and_explicit_voice_launches(monkeypatch, mode, args):
+    _isolate_env(monkeypatch)
+    if mode:
+        monkeypatch.setenv("AGENT_MODE", mode)
+    monkeypatch.setenv("AGENT_HANDS_FREE", "0")
+    audio = FakeAudio(["Котра година?"])
+    use_audio(monkeypatch, audio, ["", "/exit"])
+    cli.main(**args)
+    assert audio.events[0] == "listen"
+    assert audio.events[1][0] == "speak"
+
+
 def test_voice_shares_history_and_replays_without_another_turn(monkeypatch, capsys):
     database = _isolate_env(monkeypatch)
     _configure(monkeypatch)

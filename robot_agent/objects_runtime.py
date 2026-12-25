@@ -12,7 +12,7 @@ from time import monotonic
 
 from robot_agent.face_watch import FRAME_MAX_AGE, FaceWatch
 from robot_agent.interrupt import Interrupted
-from robot_agent.objects import BURST, Box, Scene, decide
+from robot_agent.objects import BURST, Box, Observation, Scene, decide
 
 # Share a single sequential inference with one helper on multi-core Macs.
 CPU_THREADS = 2 if sys.platform == "darwin" and (os.cpu_count() or 1) >= 3 else 1
@@ -26,7 +26,7 @@ POSE = (
     "a717661f682d4c4746fe5baff9ef73d651472e62ae13ed825bb1194d7db9965f",
 )
 UNAVAILABLE = "Локальне розпізнавання предметів зараз недоступне."
-_TOO_SLOW = "Забракло часу роздивитися предмет. Запитай ще раз."
+_TOO_SLOW = Observation("Забракло часу роздивитися предмет. Запитай ще раз.")
 _TIMEOUT = 3.5
 _POLL = 0.02
 
@@ -100,12 +100,12 @@ class _Request:
     stop: Event = field(default_factory=Event)
     done: Event = field(default_factory=Event)
     deadline: float = field(default_factory=lambda: monotonic() + _TIMEOUT)
-    answer: str | None = field(default=None, repr=False)
+    answer: Observation | None = field(default=None, repr=False)
 
     def cancelled(self) -> bool:
         return self.stop.is_set() or monotonic() >= self.deadline
 
-    def wait(self, watch: FaceWatch, check_active, cue) -> str:
+    def wait(self, watch: FaceWatch, check_active, cue) -> Observation:
         try:
             while not self.done.wait(_POLL) and not self.cancelled():
                 check_active()
@@ -136,7 +136,14 @@ class ObjectReader:
         self._models: ObjectModels | None = None
         self._busy = Lock()
 
-    def _burst(self, watch: FaceWatch, held: bool, request: _Request):
+    def available(self) -> bool:
+        """Advertise installed detection without loading it. Verify at first use."""
+        try:
+            return (_ROOT / DETECTOR[0]).is_file()
+        except OSError:
+            return False
+
+    def _burst(self, watch: FaceWatch, held: bool, request: _Request) -> Observation:
         def check():
             if request.cancelled() or not watch.valid():
                 raise Interrupted
@@ -178,7 +185,7 @@ class ObjectReader:
         except TimeoutError:
             request.answer = _TOO_SLOW
         except (ImportError, OSError, ValueError):
-            request.answer = UNAVAILABLE
+            request.answer = Observation(UNAVAILABLE)
         finally:
             self._busy.release()
             request.done.set()
@@ -189,7 +196,7 @@ class ObjectReader:
         held: bool,
         check_active: Callable[[], None],
         cue: Callable[[], None],
-    ) -> str:
+    ) -> Observation:
         """Poll on the voice thread so native inference cannot delay local stop."""
         check_active()
         if watch.owner is None or not watch.valid():
@@ -207,5 +214,5 @@ class ObjectReader:
             worker.start()
         except RuntimeError:
             self._busy.release()
-            return UNAVAILABLE
+            return Observation(UNAVAILABLE)
         return request.wait(watch, check_active, cue)

@@ -8,9 +8,26 @@ BURST = 3
 Point = tuple[float, float]
 Arm = tuple[Point, Point]  # elbow, wrist
 
-_PRESENT = "Потримай один предмет по центру кадру й запитай ще раз."
-_SHOW_HAND = "Покажи лікоть, зап'ясток та один предмет разом. Запитай ще раз."
-_MOVE = "Запитай ще раз. Після підказки спробуй посунути руку разом із предметом."
+
+@dataclass(frozen=True)
+class Observation:
+    """Only a consistent burst supplies a label for subsequent conversation."""
+
+    reply: str
+    label: str | None = None
+
+
+def _identified(label: str) -> Observation:
+    return Observation(f"Схоже, це {label}.", label)
+
+
+_PRESENT = Observation("Потримай один предмет по центру кадру й запитай ще раз.")
+_SHOW_HAND = Observation(
+    "Покажи лікоть, зап'ясток та один предмет разом. Запитай ще раз."
+)
+_MOVE = Observation(
+    "Запитай ще раз. Після підказки спробуй посунути руку разом із предметом."
+)
 
 
 @dataclass(frozen=True)
@@ -75,7 +92,7 @@ def _consistent(items: list[Item]) -> bool:
     return all(max(side) <= 1.5 * min(side) for side in sizes)
 
 
-def _presented(scenes: list[Scene]) -> str:
+def _presented(scenes: list[Scene]) -> Observation:
     items = []
     for scene in scenes:
         central = [item for item in scene.items if _GUIDE.contains(item.box.center)]
@@ -84,7 +101,7 @@ def _presented(scenes: list[Scene]) -> str:
         items.extend(central)
     pairs = combinations((item.box.center for item in items), 2)
     if _consistent(items) and all(dist(a, b) <= 0.05 for a, b in pairs):
-        return f"Схоже, це {items[0].label}."
+        return _identified(items[0].label)
     return _PRESENT
 
 
@@ -152,7 +169,7 @@ def _together(choices: list[_Candidate]) -> bool:
     return moved
 
 
-def decide(scenes: list[Scene], *, held: bool) -> str:
+def decide(scenes: list[Scene], *, held: bool) -> Observation:
     """Abstain if any frame disagrees. Never infer a grasp from proximity."""
     if len(scenes) != BURST:
         return _SHOW_HAND if held else _PRESENT
@@ -164,4 +181,4 @@ def decide(scenes: list[Scene], *, held: bool) -> str:
         return _SHOW_HAND
     if not _together(choices):
         return _MOVE
-    return f"Схоже, це {items[0].label}."
+    return _identified(items[0].label)

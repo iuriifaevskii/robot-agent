@@ -28,6 +28,10 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in (
         "OPENAI_API_KEY",
         "OPENAI_MODEL",
+        "AGENT_MODE",
+        "AGENT_FACE_RECOGNITION",
+        "AGENT_SPEAKER_VERIFICATION",
+        "AGENT_OBJECT_RECOGNITION",
         "AGENT_MAX_HISTORY_TURNS",
         "AGENT_MAX_REQUEST_INPUT_TOKENS",
         "AGENT_MAX_OUTPUT_TOKENS",

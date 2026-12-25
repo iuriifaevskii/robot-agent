@@ -17,6 +17,7 @@ from robot_agent.identity import (
     find_profile,
     list_profiles,
 )
+from robot_agent.interrupt import Interrupted
 from robot_agent.memory import (
     MEMORY_UNAVAILABLE,
     MemoryRecord,
@@ -25,6 +26,8 @@ from robot_agent.memory import (
     save_memory,
     update_memory,
 )
+from robot_agent.objects import Observation
+from robot_agent.objects_runtime import UNAVAILABLE
 from robot_agent.sessions import (
     create_session,
     list_sessions,
@@ -35,11 +38,17 @@ from robot_agent.storage import StorageError
 from robot_agent.voice_tools import (
     Command,
     ObjectQuestion,
+    allow_visual_proposal,
     direct_request,
+    hand_request,
+    named_object_fact,
     normalize,
     object_question,
     profile_command,
+    refers_to_object,
     shortcut,
+    showing_now,
+    visual_evidence,
 )
 
 CHOICE_SECONDS = 60
@@ -161,6 +170,17 @@ class Cancelled(Exception):
     """No usable selection or confirmation. The text says so to the person."""
 
 
+@dataclass(frozen=True)
+class RecentObject:
+    owner: tuple[str, str]
+    held: bool
+    expires: float
+    label: str | None
+
+    def available(self) -> bool:
+        return bool(self.label) and time.monotonic() < self.expires
+
+
 @dataclass
 class Conversation:
     chat: ActiveChat
@@ -175,8 +195,9 @@ class Conversation:
     choices: list[Choice] = field(default_factory=list)
     choice_context: tuple = ()
     expires: float = 0
-    look: Callable[[bool], str] | None = field(default=None, repr=False)
-    object_followup: tuple[bool, float] | None = None
+    registered: bool = False
+    look: Callable[[bool], Observation] | None = field(default=None, repr=False)
+    object_followup: RecentObject | None = field(default=None, repr=False)
 
     @property
     def owner(self) -> tuple[str, str]:
@@ -199,51 +220,103 @@ class Conversation:
         if short_answer and not self.last_reply.rstrip().endswith("?"):
             return None
         direct = not short_answer and direct_request(text)
-        if (
-            self.look
-            and direct
-            and (question := object_question(text))
-            and (previous is not None or question.held is not None)
-        ):
+        if direct and (result := shortcut(text)):
+            return self._finish(result, text)
+        if self.registered or self.look:
+            return self._registered_turn(text, previous)
+        return self._finish(self._converse(text), text)
+
+    def _registered_turn(self, text: str, previous: RecentObject | None) -> str | None:
+        if previous and previous.owner != self.owner:
+            previous = None
+        allowed = allow_visual_proposal(text)
+        question = object_question(text) if allowed else None
+        if question and (previous or question.held is not None):
             return self._object_answer(text, question, previous)
-        result = shortcut(text) if direct else None
-        if result is None:
-            result = self._converse(text)
-        self.limits.check_active()
+        offline = self.look is None or bool(self.chat.missing_config)
+        if allowed and offline and showing_now(text):
+            return self._observe(hand_request(text))
+        if previous and previous.available() and self.look:
+            if fact := named_object_fact(text):
+                return self._dispatch(fact)
+            if refers_to_object(text) and not visual_evidence(text):
+                return self._discuss(text, previous)
+        offer = self.look is not None and allowed and question is None
+        return self._choose_tool(text, offer)
+
+    def _choose_tool(self, text: str, offer: bool) -> str | None:
+        owner = self.owner
+        result = self._converse(text, offer_objects=offer)
+        if owner != self.owner:
+            raise Interrupted
+        if result == Command("identify_object") and offer and visual_evidence(text):
+            return self._observe(hand_request(text))
+        return self._finish(result, text)
+
+    def _discuss(self, text: str, previous: RecentObject) -> str | None:
+        """Use an existing sighting without asking the camera for another one."""
+        if normalize(text) in {"що ти щойно бачив", "що ти щойно побачив"}:
+            self.object_followup = previous
+            return f"Мені здалося, що це {previous.label}."
+        result = self._converse(text, recent_object=previous.label)
+        if isinstance(result, str) and not self.chat.problem:
+            # A plain reply can repeat the label. Keep it out of replay.
+            self.object_followup = previous
         return self._finish(result, text)
 
     def _object_answer(
-        self,
-        text: str,
-        question: ObjectQuestion,
-        previous: tuple[bool, float] | None,
+        self, text: str, question: ObjectQuestion, previous: RecentObject | None
     ) -> str:
         self.reset()
+        if self.look is None:
+            return UNAVAILABLE
         held = question.held
         if held is None:
-            if previous is None or time.monotonic() >= previous[1]:
+            if previous is None or time.monotonic() >= previous.expires:
                 return "Уточни, що показуєш. Предмет у руці чи в центрі кадру?"
-            held = previous[0]
+            held = previous.held
         if question.paraphrase and not self.chat.missing_config:
-            result = self._converse(text, objects=True)
+            result = self._converse(text, object_question=True)
             if result != Command("identify_object"):
                 return result if isinstance(result, str) else spoken.UNCLEAR_REQUEST
+        return self._observe(held)
+
+    def _observe(self, held: bool) -> str:
+        self.reset()
+        if self.look is None:
+            return UNAVAILABLE
         self.limits.check_active()
-        reply = self.look(held)
+        result = self.look(held)
         self.limits.check_active()
-        self.object_followup = held, time.monotonic() + OBJECT_SECONDS
-        return reply
+        self.object_followup = RecentObject(
+            self.owner, held, time.monotonic() + OBJECT_SECONDS, result.label
+        )
+        return result.reply
 
     def _finish(self, result: str | Command, text: str) -> str | None:
         if not isinstance(result, Command):
             return result
+        if result.name in {"identify_object", "clarify_object"}:
+            return spoken.UNCLEAR_REQUEST
         if not direct_request(text) or not _grounded(result, text):
             return spoken.UNCLEAR_REQUEST
         return self._dispatch(result)
 
-    def _converse(self, text: str, *, objects: bool = False) -> str | Command:
+    def _converse(
+        self,
+        text: str,
+        *,
+        object_question: bool = False,
+        offer_objects: bool = False,
+        recent_object: str | None = None,
+    ) -> str | Command:
         """Return the model's reply or action, or a spoken reason for having none."""
-        limits = replace(self.limits, object_question=True) if objects else self.limits
+        limits = replace(
+            self.limits,
+            object_question=object_question,
+            offer_objects=offer_objects,
+            recent_object=recent_object,
+        )
         if self.cue:
             limits = replace(limits, on_wait=_once_after(WAIT_SECONDS, self.cue))
         try:
@@ -533,6 +606,8 @@ class Conversation:
         draft = self.chat.store.load_draft(*self.owner)
         if not draft:
             return f"{spoken.NO_DRAFT} Повтори, будь ласка, свій запит."
+        if self.registered and (object_question(draft) or showing_now(draft)):
+            return "Покажи предмет і запитай ще раз, будь ласка."
         result = self._converse(draft)
         self.limits.check_active()
         if self.chat.problem is None:

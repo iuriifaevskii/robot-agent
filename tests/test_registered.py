@@ -16,6 +16,7 @@ from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
+from robot_agent.objects import Observation
 from robot_agent.speaker_store import SpeakerVault
 from robot_agent.spoken import STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
@@ -50,7 +51,7 @@ class Devices:
         )
         return self.watch.owner
 
-    def run(self, *lines):
+    def run(self, *lines, registered=True, pi=False):
         script = iter(lines)
 
         def listen(*_):
@@ -63,7 +64,7 @@ class Devices:
             return line() if callable(line) else line
 
         self.voice.listen = listen
-        cli.main(registered=True)
+        cli.main(registered=registered, pi=pi)
         assert self.voice.capture.permitted is None
         assert self.voice.capture.poll_access is None
 
@@ -77,6 +78,8 @@ def devices(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "1")
     monkeypatch.setattr(cli, "resolve_user", Mock(side_effect=AssertionError))
     monkeypatch.setattr(cli, "LocalVoice", Mock())
+    monkeypatch.setattr(registered, "check_face_setup", lambda: None)
+    monkeypatch.setattr(registered.ObjectReader, "available", lambda _: True)
     with closing(connect(database)) as store:
         rig = Devices(store, tmp_path / "keys")
         monkeypatch.setattr(onboarding, "key_directory", lambda: rig.keys)
@@ -85,6 +88,57 @@ def devices(monkeypatch, tmp_path):
         settings = rig.voice, None, "Робот", 10
         monkeypatch.setattr(cli, "_duplex", lambda *_: nullcontext(settings))
         yield rig
+
+
+@pytest.mark.parametrize(
+    ("mode", "pi", "explicit"),
+    [("robot", False, False), ("robot", True, False), ("voice", False, True)],
+)
+def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explicit):
+    monkeypatch.setenv("AGENT_MODE", mode)
+    owner = devices.known()
+    devices.store.save_memory(owner, "Юра", "private")
+    devices.run("Привіт", "Робот, покажи мої факти", "", registered=explicit, pi=pi)
+    assert devices.spoken == ["1. private", STANDBY]
+    devices.camera.assert_called_once()
+    devices.provider.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("AGENT_MODE", "robto"),
+        ("AGENT_FACE_RECOGNITION", "0"),
+        ("AGENT_SPEAKER_VERIFICATION", "yes"),
+        ("AGENT_OBJECT_RECOGNITION", "2"),
+    ],
+)
+def test_bad_robot_settings_never_open_a_session(monkeypatch, setting, value, capsys):
+    database = _isolate_env(monkeypatch)
+    monkeypatch.setenv("AGENT_MODE", "robot")
+    monkeypatch.setenv(setting, value)
+    with pytest.raises(SystemExit, match="1"):
+        cli.main()
+    assert setting in capsys.readouterr().err
+    assert not database.exists()
+
+
+@pytest.mark.parametrize("missing", ["requirements-camera.txt", "YuNet"])
+def test_missing_face_setup_aborts_before_listening(
+    monkeypatch, tmp_path, capsys, missing
+):
+    database = _isolate_env(monkeypatch)
+    monkeypatch.setenv("AGENT_MODE", "robot")
+    monkeypatch.chdir(tmp_path)
+    error = ImportError if missing == "requirements-camera.txt" else None
+    monkeypatch.setattr(registered, "import_module", Mock(side_effect=error))
+    microphone = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(cli, "_duplex", microphone)
+    with pytest.raises(SystemExit, match="1"):
+        cli.main()
+    assert missing in capsys.readouterr().err
+    assert not database.exists()
+    microphone.assert_not_called()
 
 
 def test_only_wake_activates_camera_and_ambiguity_refuses_once(devices):
@@ -285,6 +339,15 @@ def enrolled(devices, monkeypatch):
     return owner, factory
 
 
+def test_speaker_off_refuses_enrolled_profile(devices, enrolled, monkeypatch):
+    owner, factory = enrolled
+    monkeypatch.setenv("AGENT_SPEAKER_VERIFICATION", "0")
+    devices.run(("Робот, покажи мої факти", b"owner"))
+    assert devices.spoken == [registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    factory.assert_not_called()
+
+
 @pytest.mark.parametrize("pcm", [b"other", b"overlap", b"short", None])
 def test_unverified_first_request_opens_nothing(devices, enrolled, pcm, capsys):
     owner, _ = enrolled
@@ -429,10 +492,24 @@ def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled, reply
     devices.provider.assert_not_called()
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_disabled_or_missing_detector_avoids_inference(devices, monkeypatch, enabled):
+    _configure(monkeypatch)
+    devices.known()
+    monkeypatch.setenv("AGENT_OBJECT_RECOGNITION", "1" if enabled else "0")
+    monkeypatch.setattr(registered.ObjectReader, "available", lambda _: not enabled)
+    look = Mock(side_effect=AssertionError)
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, що це?", "")
+    assert devices.spoken == [objects_runtime.UNAVAILABLE, STANDBY]
+    look.assert_not_called()
+    devices.provider.assert_not_called()
+
+
 def test_registered_object_questions_are_local_and_never_replay(devices, monkeypatch):
     _configure(monkeypatch)
     owner = devices.known()
-    look = Mock(side_effect=["телефон", "чашка"])
+    look = Mock(side_effect=[Observation(name, name) for name in ("телефон", "чашка")])
     monkeypatch.setattr(registered.ObjectReader, "ask", look)
     devices.run(
         "Що це?",
@@ -454,7 +531,7 @@ def test_registered_object_questions_are_local_and_never_replay(devices, monkeyp
 
 
 def test_hand_recheck_needs_verified_speech(devices, enrolled, monkeypatch):
-    look = Mock(return_value="відповідь")
+    look = Mock(return_value=Observation("відповідь"))
     monkeypatch.setattr(registered.ObjectReader, "ask", look)
     devices.run(
         ("Робот, що в мене в руці?", b"owner"),
@@ -472,7 +549,7 @@ def test_no_visual_reply_after_loss_or_on_a_new_wake(devices, monkeypatch):
 
     def lose_face(*_):
         devices.watch.valid.return_value = False
-        return "телефон"
+        return Observation("телефон", "телефон")
 
     def resume(_seconds):
         devices.watch.valid.return_value = True

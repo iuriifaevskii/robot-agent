@@ -46,7 +46,7 @@ from robot_agent.usage import (
     refusal_message,
     session_refusal_message,
 )
-from robot_agent.voice_tools import Command
+from robot_agent.voice_tools import Command, showing_now
 
 SUMMARY_DISABLED = (
     "Summaries are disabled. Set AGENT_SUMMARY_AFTER_TURNS to a positive value "
@@ -159,9 +159,14 @@ def complete_turn(
         return None
     _record_usage(chat, reply.usage)
     limits.check_active()
-    if limits.object_question and reply.text != Command("identify_object"):
+    needs_look = limits.object_question or (limits.offer_objects and showing_now(text))
+    if needs_look and reply.text != Command("identify_object"):
         # A provider cannot supply the result of a local observation.
         return Command("clarify_object")
+    if limits.recent_object and isinstance(reply.text, str):
+        # Prose may echo a private label. Charge usage but keep this exchange
+        # out of SQLite, outgoing history and automatic summaries.
+        return reply.text
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     collect_summary(chat)

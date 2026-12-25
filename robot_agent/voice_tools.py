@@ -58,18 +58,25 @@ def _edit(text: str, target: str = "") -> Command:
     return Command("propose_memory_update", target.strip(), text.strip())
 
 
-def voice_outputs(profiles: bool, *, objects: bool = False) -> list:
-    if objects:
-        return [
+def voice_outputs(
+    profiles: bool, *, objects: bool = False, visual_only: bool = False
+) -> list:
+    visual = []
+    if objects or visual_only:
+        visual = [
             _simple("clarify_object", "Ask for a clearer request if uncertain."),
             _simple(
                 "identify_object",
-                "For a request to identify the item being shown or held, ask the "
-                "local camera to check it once. Never guess the result.",
+                "Request one fresh local check when the person shows something "
+                "or invites you to look or guess what they have brought. "
+                "Never guess the result or use this for a past sighting.",
             ),
         ]
+    if visual_only:
+        return visual
     outputs = [
         str,
+        *visual,
         *(_simple(name, desc) for name, desc in _CONTROLS.items()),
         _text("propose_memory_save", "Ask to save the user's explicit fact verbatim."),
         _text("search_memories", "Find facts by a short literal search term."),
@@ -132,6 +139,80 @@ def object_question(text: str) -> ObjectQuestion | None:
     )
     if match:
         return ObjectQuestion("тримаю" in phrase or " ру" in phrase, paraphrase=True)
+    return None
+
+
+def allow_visual_proposal(text: str) -> bool:
+    """Exclude denials, examples and reported speech even mid-sentence."""
+    return direct_request(text) and not re.search(
+        r"""["«“/]|\b(?:не|ні|no|not|don't|never|без|without|приклад|"""
+        r"фраза|фразу|попросив|попросила|казав|казала|цитую|asked|told)\b",
+        normalize(text),
+    )
+
+
+def hand_request(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:тримаю|руці|руках|долоні|holding|hand|hands)\b", normalize(text)
+        )
+    )
+
+
+def showing_now(text: str) -> bool:
+    """Strong invitations require a local result even if the model returns prose."""
+    return bool(
+        re.search(
+            r"\b(?:що (?:[ву] мене )?[ву] (?:моїй )?(?:руці|руках|долоні)|"
+            r"що я (?:тобі )?(?:зараз )?(?:показую|тримаю)|"
+            r"(?:подиви(?:сь|ся)|диви(?:сь|ся)|глянь|поглянь|заціни|"
+            r"вгадай|відгадай)[, ]+(?:на це|сюди|що я (?:тобі )?"
+            r"(?:купив|купила|приніс|принесла|придбав|придбала))|"
+            r"look at this|what (?:am i holding|i (?:brought|bought)))\b",
+            normalize(text),
+        )
+    )
+
+
+def visual_evidence(text: str) -> bool:
+    """Check for a present visual cue before carrying out a proposal."""
+    return hand_request(text) or showing_now(text) or bool(
+        re.search(
+            r"\b(?:(?:по|роз)?диви(?:ся|сь)|глянь|поглянь|заціни|показую|"
+            r"демонструю|бачиш|перед тобою|перед камерою|у кадрі|в кадрі|"
+            r"look|showing|in front of you|check this out)\b",
+            normalize(text),
+        )
+    )
+
+
+def refers_to_object(text: str) -> bool:
+    """Limit the category to short-lived references, never a new observation."""
+    return bool(
+        re.search(
+            r"\b(?:він|вона|воно|його|нього|неї|її|ним|нею|йому|ній|"
+            r"цим|цього|цьому|такий|таку|таким|щойно|що це|як це|"
+            r"it|that|this|just saw)\b",
+            normalize(text),
+        )
+    )
+
+
+def named_object_fact(text: str) -> Command | None:
+    """Join an explicit name and a request to save it, using only spoken words."""
+    parts = re.fullmatch(
+        r"(?:(?:так|ні)[, ]+)?це (?P<name>[\w-]+(?: [\w-]+){0,4}?)"
+        r"[.!…, ]+(?P<request>запам['’ʼ]?ятай[, ].+)",
+        text.strip(),
+        re.IGNORECASE,
+    )
+    if (
+        parts
+        and (action := shortcut(parts["request"]))
+        and action.name == "propose_memory_save"
+        and refers_to_object(action.text)
+    ):
+        return Command(action.name, text=f"{parts['name']} — {action.text}")
     return None
 
 

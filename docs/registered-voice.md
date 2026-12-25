@@ -2,8 +2,8 @@
 
 Use a private room and test data. The microphone stays open in standby.
 Say «Робот» to open the camera and check one face locally. No profile is
-selected before verification. Ordinary `--voice`, the text CLI and the Pi
-service still start with the development profile.
+selected before verification. Ordinary `--voice` and text mode use the
+development profile. The Pi launcher defaults to ordinary voice.
 
 **Limits.** A photo or video can fool the camera. With face checks alone,
 someone outside the frame can speak or confirm a change while your face is
@@ -78,11 +78,31 @@ camera stays under the face worker's control. Local stop remains available.
 
 ## Start
 
-```bash
-python -m robot_agent --registered
+Set the mode once in the project `.env`. The three feature flags below
+default to `1` when omitted.
+
+```dotenv
+AGENT_MODE=robot
+AGENT_FACE_RECOGNITION=1
+AGENT_SPEAKER_VERIFICATION=1
+AGENT_OBJECT_RECOGNITION=1
 ```
 
-This mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
+```bash
+python -m robot_agent
+```
+
+Say «Робот, привіт, давай поговоримо». Once identified, speak normally
+until goodbye or the idle timeout. A new person can give consent and a
+name aloud. No terminal registration is needed for a new face. Linking an
+existing account and enrolling a voice remain separate trusted operations.
+
+The face check is required. Turning off speaker verification blocks people
+who enrolled a voice. Turning off object recognition or omitting the detector
+disables object checks. The conversation can continue without YOLO.
+To override the mode for one run, use `--registered` or `--voice`.
+
+Robot mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
 `AGENT_VOICE_PROFILES`. Profile listing, creation by command and switching by
 voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
 to a nonnegative index (default `0`). For the standalone face tool, pass

@@ -164,6 +164,15 @@ Split a module into a subpackage only when it no longer fits one clear responsib
 
 ## Voice on a computer and on Raspberry Pi
 
+With `AGENT_MODE=robot`, `python -m robot_agent` starts the same registered
+hands-free flow as `--registered`. Explicit `--registered` and `--voice` take
+precedence over the setting. With no mode configured, an interactive launch
+opens text chat and the Pi launcher uses hands-free voice. Python reads
+`.env` in both cases. The service rejects text mode. Robot mode requires
+`AGENT_FACE_RECOGNITION=1` and checks the face dependencies and pinned
+weights before listening. A missing prerequisite stops startup. Setting
+`AGENT_SPEAKER_VERIFICATION=0` blocks profiles with an enrolled voice.
+
 On Pi 5, the [one-time installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
 enables a lingering systemd user service. It waits for default PipeWire input
 and output, runs the same voice CLI in hands-free mode from the checkout and
@@ -296,8 +305,8 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
 
 - `user_id` is a stable internal identifier, independent of the person's name,
   face embedding, camera tracking ID and current session.
-- Text, `--voice` and the Pi service start with the development profile
-  `local-user`. In `--registered`, a verified face or completed new
+- Text and ordinary voice start with the development profile
+  `local-user`. In robot mode, a verified face or completed new
   enrollment is required to open a chat. A profile with an optional voice
   reference also requires a matching utterance. Using `local-user` here
   requires an explicit link from the trusted face CLI. There is no fallback.
@@ -491,7 +500,7 @@ Enrollment and profile linking must follow the local identity checks below.
 | `/help` | `show_help` | Що ти вмієш? | No |
 | `/time` | `current_local_time` | Котра година? | No |
 | `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
-| Registered voice | `identify_object` | Що це? / Що в мене в руці? | No, one read-only check after verification |
+| Registered voice | `identify_object` | Що це? / Що в мене в руці? / Дивись, що я купив | No, one read-only check after verification |
 | Interrupt | `stop_speech` | Стоп | No |
 | Voice standby | `sleep` | До побачення | No |
 | `/exit` | `exit_agent` | Заверши програму | No |
@@ -631,12 +640,32 @@ to one waiter. Each sample must start after the previous processing step
 and finish within the same 750 ms freshness limit as face verification.
 No frame is queued between requests.
 
-Explicit questions run locally. A supported paraphrase can use a typed
-output tool with no arguments. Only the current transcript can select
-in-hand mode. The provider receives no frames or observation results.
-Keep the question type for one follow-up within 15 seconds. Never replay
-a visual answer or pass it to automatic memory. Stop, identity loss or a
-new utterance cancels the pending answer even during native inference.
+The verified conversation owns the only callable that can request images.
+It is present when `AGENT_OBJECT_RECOGNITION=1` and the detector file exists.
+The worker verifies weights on first use. A missing detector leaves the
+rest of the conversation available.
+
+- Clear object questions run locally. An explicit paraphrase can use the
+  restricted identify-or-clarify path. For other direct speech the normal
+  model turn offers `identify_object` alongside memory, conversation and
+  control tools. No extra classification request is needed.
+- The model proposes a look without arguments. Before collecting frames
+  the application checks the original utterance, access and cancellation.
+  The transcript selects the stricter hand check. A strong invitation
+  like «Дивись, що я купив» requires a local observation or clarification.
+  A replay or draft retry cannot trigger another observation.
+- For 15 seconds the conversation can hold the owner, session, question
+  type and one tentative category from the detector vocabulary. «А зараз?»
+  always takes new samples. An uncertain result clears the category.
+  A reference such as «Як ним користуватися?» can send only that category
+  as additional text with the usual request. The answer can repeat it, so
+  a text exchange using this context is charged to the budget and excluded
+  from replay, stored turns and summaries. Normal tool proposals retain
+  their neutral history. No image, coordinates, biometric reference or
+  local detector reply goes to the model.
+- Interruption, loss of identity, unrelated turns, sleep and changing
+  sessions clear the reference. A correction does not save a fact. An
+  explicit request uses the person's own words and the usual confirmation.
 
 | Task | Mac, ONNX Runtime CPU | Pi 5, HailoRT on Hailo-8L |
 | --- | --- | --- |
