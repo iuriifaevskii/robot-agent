@@ -14,8 +14,9 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from robot_agent.objects import Box
-from robot_agent.objects_runtime import DETECTOR, POSE, ObjectModels, verified_bytes
+from robot_agent.face_watch import FRAME_MAX_AGE
+from robot_agent.objects import BURST, Box
+from robot_agent.objects_runtime import CPU_THREADS, DETECTOR, POSE, ObjectModels, verified_bytes
 
 # Hailo Model Zoo v2.20.0, full ONNX exports before device-specific processing.
 base = "https://hailo-model-zoo.s3.eu-west-2.amazonaws.com/"
@@ -53,17 +54,24 @@ with TemporaryDirectory(dir=root) as folder:
     models = ObjectModels(staging)
     image = np.zeros((360, 640, 3), dtype=np.uint8)
     face = Box(.4, .1, .6, .3)
-    print(f"OpenCV {cv2.__version__} / ONNX Runtime {ort.__version__} CPU")
+    print(f"OpenCV {cv2.__version__} / ONNX Runtime {ort.__version__} CPU threads={CPU_THREADS}")
     for held in [False, True]:
         if held:
             models.load_pose()
-        start = perf_counter()
-        for _ in range(3):
+        elapsed = []
+        for _ in range(BURST):
+            start = perf_counter()
             scene = models.observe(image, face, held, lambda: None)
+            elapsed.append(perf_counter() - start)
             if scene.items or scene.poses:
                 raise SystemExit("Unexpected detection on a blank image.")
-        print(f"Synthetic three-frame inference, pose={held}: {(perf_counter()-start)*1000:.0f} ms")
+        frames = ", ".join(f"{seconds*1000:.0f}" for seconds in elapsed)
+        print(f"Synthetic inference, pose={held}: {sum(elapsed)*1000:.0f} ms ({frames} ms)")
+        if max(elapsed) >= FRAME_MAX_AGE:
+            mode = "In-hand" if held else "Presented"
+            print(f"Warning: {mode} inference exceeded {FRAME_MAX_AGE*1000:.0f} ms on "
+                  "one or more frames. Expect refusals. Reduce CPU load and check again.")
     for (name, _), _ in sources:
         (staging / name).replace(root / name)
-print("Object models ready. Try python -m robot_agent --registered")
+print("Object weights verified. Try python -m robot_agent --registered")
 PYTHON

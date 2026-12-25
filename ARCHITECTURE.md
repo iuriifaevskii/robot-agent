@@ -658,7 +658,9 @@ at IoU 0.70 and undo letterboxing to normalized camera coordinates.
    looks for a single item near a visible wrist and checks shared motion
    relative to the face. Reject competing wrists and ambiguous items.
    Keep these thresholds experimental until tested in the room.
-2. Run CPU inference with one thread per model and one burst at a time.
+2. Run one burst at a time, with sequential CPU inference. Allow two
+   intra-op threads on Macs with at least three logical CPUs, one elsewhere.
+   Disable idle spinning. Keep the 750 ms limit on both paths.
    Load pose only for a hand question. Start sampling after the movement
    cue. The voice thread checks cancellation every 20 ms during inference.
    A late native call can finish but blocks any new burst until it drains.

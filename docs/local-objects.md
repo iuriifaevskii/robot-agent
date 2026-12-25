@@ -12,7 +12,10 @@ python -m robot_agent --registered
 
 The setup command needs internet access once for the two ONNX files. It
 checks their SHA-256 digests and runs a blank image through the actual
-CPU models without opening a camera. Registered voice already supplies
+CPU models without opening a camera. Check both sets of timings. If a
+frame takes 750 ms or more, close other CPU-heavy applications and run
+setup again. A warning for pose alone still allows testing «Що це?».
+The measurement excludes camera, audio and face checks. Registered voice already supplies
 OpenCV, NumPy and ONNX Runtime. Weights stay in the ignored
 `.vision-models` directory. To test without any paid chat requests, start
 the last command with `OPENAI_API_KEY='' OPENAI_MODEL=''` in the same shell.

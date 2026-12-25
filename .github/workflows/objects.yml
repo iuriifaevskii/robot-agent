@@ -35,3 +35,25 @@ jobs:
           bash scripts/setup-objects.sh
           python -m unittest discover -s tests -p 'test_objects*.py'
           python -m unittest tests.test_yolo tests.test_face_watch
+      - name: Compare single-thread inference on the same Mac
+        if: runner.os == 'macOS'
+        run: |
+          python - <<'PYTHON'
+          from time import perf_counter
+          from unittest.mock import patch
+
+          import numpy as np
+
+          from robot_agent.objects import BURST, Box
+          from robot_agent.objects_runtime import ObjectModels
+
+          with patch("robot_agent.objects_runtime.CPU_THREADS", 1):
+              models = ObjectModels()
+              models.load_pose()
+          image = np.zeros((360, 640, 3), dtype=np.uint8)
+          for held in [False, True]:
+              start = perf_counter()
+              for _ in range(BURST):
+                  models.observe(image, Box(.4, .1, .6, .3), held, lambda: None)
+              print(f"Single-thread reference, pose={held}: {(perf_counter()-start)*1000:.0f} ms")
+          PYTHON

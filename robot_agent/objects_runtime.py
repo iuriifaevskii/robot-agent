@@ -1,6 +1,8 @@
 """Bounded CPU inference on demand. The caller retains all session access."""
 
 import hashlib
+import os
+import sys
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -12,6 +14,8 @@ from robot_agent.face_watch import FRAME_MAX_AGE, FaceWatch
 from robot_agent.interrupt import Interrupted
 from robot_agent.objects import BURST, Box, Scene, decide
 
+# Share a single sequential inference with one helper on multi-core Macs.
+CPU_THREADS = 2 if sys.platform == "darwin" and (os.cpu_count() or 1) >= 3 else 1
 _ROOT = Path(".vision-models")
 DETECTOR = (
     "yolov8s.onnx",
@@ -52,8 +56,9 @@ def _load(root: Path, model: tuple[str, str]):
     data = verified_bytes(root / name, expected)
     with _native_call():
         options = ort.SessionOptions()
-        options.intra_op_num_threads = 1
+        options.intra_op_num_threads = CPU_THREADS
         options.inter_op_num_threads = 1
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         options.log_severity_level = 4
         return ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
 
