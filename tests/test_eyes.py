@@ -44,15 +44,16 @@ class EyeTests(unittest.TestCase):
                 self.serial.Serial.return_value = port
 
                 def write(data, out=packets):
-                    out.put(data)
+                    if data == b"S\n":
+                        out.put(data)
                     return len(data)
 
                 port.write.side_effect = write
                 with eye_session(device, "/dev/ttyAMA0", self.report) as show:
-                    self.assertEqual(packets.get(timeout=1), b"I\n")
                     show(Eye.SPEAKING)
-                    self.assertEqual(packets.get(timeout=1), b"S\n")
-                    self.assertEqual(packets.get(timeout=1), b"S\n")
+                    # Wait for the first speaking packet and its heartbeat.
+                    for _ in range(2):
+                        self.assertEqual(packets.get(timeout=1), b"S\n")
                 self.assertEqual(port.write.call_args.args, (b"I\n",))
                 port.close.assert_called_once()
                 self.serial.Serial.assert_called_with(

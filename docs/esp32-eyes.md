@@ -183,16 +183,15 @@ hands-free mode, successful profile recognition or voice enrollment. Audio
 failures trigger a short amber reaction. Speaking and standby take priority.
 Slow or disconnected eye hardware does not block voice. The agent keeps
 only the latest pose and retries the eye port every two seconds.
- Without valid input for two seconds, the eyes return to
-idle. A single manual command therefore lasts about two seconds. The mouth
+Without valid input for two seconds, the eyes return to idle.
+A single manual command therefore lasts about two seconds. The mouth
 has a [different protocol](led-mouth.md#wire-protocol-and-recovery).
 Close the monitor before starting the agent.
 
 ## 6. Test both boards on Mac
 
 Use your [voice environment](robot-agent-voice-pi5.md#manual-setup) and
-keep the existing speech model settings. The optional serial package already
-used for the mouth covers the eyes too.
+keep the existing speech model settings. The same serial package supports both boards.
 
 ```bash
 source .venv/bin/activate
@@ -202,8 +201,9 @@ python -m serial.tools.list_ports -v
 
 Set each variable once in the project `.env`. Replace the examples with
 the two different ports you identified. To test only one board, leave the
-other value empty. Keep the controllers on separate ports even if both
-USB bridges have the same name.
+other value empty. Keep the controllers on separate ports. If both paths
+point to one device, only the mouth can use it. A swapped cable can still
+open successfully, so identify each port with the other board unplugged.
 
 ```dotenv
 AGENT_EYES_PORT=/dev/cu.usbserial-0002
@@ -329,9 +329,14 @@ Reboot once and confirm both devices respond without logging in.
 
 ## 8. Check a conversation
 
-- [ ] In hands-free voice mode say “Робот, котра година?” and pause. Check
-      for listening, processing and speaking. Fast local replies can make
-      processing brief. The LED mouth should move only with playback.
+- [ ] In hands-free voice mode, check that the eyes rest in standby while
+      the microphone waits for a wake word. Say “Робот” and pause. Expect
+      a spoken cue, a brief smile and then open, mint-colored eyes.
+- [ ] Ask “Котра година?” Check for processing and speaking. Fast local
+      replies can make processing brief. The LED mouth should move only
+      with playback. The eyes should return to listening.
+- [ ] Try “Робот, котра година?” directly from standby. The eyes should
+      stay in standby until the local wake check accepts the request.
 - [ ] Ask for a replay with “Повтори”. Interrupt a longer reply. Check that
       the mouth settles and the eyes leave speaking. Say “До побачення”
       and check standby, then wake the robot again.

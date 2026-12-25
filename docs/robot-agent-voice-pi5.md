@@ -28,8 +28,8 @@ models live in this checkout. Keep it available at boot.
 Both foreground and boot launches use `AGENT_MODE` from Python's dotenv
 loader. Leave it unset or use `voice` for the default development profile.
 `AGENT_MODE=robot` selects [registered voice](registered-voice.md) and
-requires a working local face setup. The installer covers audio and the
-mouth. Camera Module 3 and Hailo-8L integration still need Pi validation.
+requires a working local face setup. The installer covers audio and both
+serial controllers. Camera Module 3 and Hailo-8L integration still need Pi validation.
 Check registered startup with `./scripts/pi.sh run` before enabling it at
 boot. A missing face setup stops startup. The service rejects `text` mode
 because it runs without a terminal.
