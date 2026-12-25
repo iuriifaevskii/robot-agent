@@ -112,13 +112,13 @@ def object_question(text: str) -> ObjectQuestion | None:
     if phrase in {"а зараз", "а тепер", "а зараз подивись ще раз будь ласка"}:
         return ObjectQuestion(None)
     phrase = re.sub(r"^а (?:зараз )?", "", phrase)
-    phrase = re.sub(r"^(?:скажи |підкажи )?(?:будь ласка )?", "", phrase)
+    phrase = re.sub(r"^(?:скажи |підкажи |подивись )?(?:будь ласка )?", "", phrase)
     phrase = phrase.removesuffix(" будь ласка")
     if phrase in {"що це", "що це таке", "що я показую", "що я тобі показую"}:
         return ObjectQuestion(False)
     if re.fullmatch(
-        r"що (?:(?:в|у) мене (?:в|у) ру(?:ці|ках)|"
-        r"я (?:зараз )?тримаю(?: (?:в|у) ру(?:ці|ках))?)",
+        r"що (?:це )?(?:(?:[ву] мене )?[ву] (?:моїй )?руці|"
+        r"[ву] мене [ву] руках|я (?:зараз )?тримаю(?: [ву] ру(?:ці|ках))?)",
         phrase,
     ):
         return ObjectQuestion(True)

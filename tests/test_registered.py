@@ -8,10 +8,10 @@ from unittest.mock import Mock
 import pytest
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
-from robot_agent import chat, cli, onboarding, registered, speaker
+from robot_agent import chat, cli, objects_runtime, onboarding, registered, speaker
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
-from robot_agent.detection import Detection
+from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
@@ -501,3 +501,39 @@ def test_model_guess_cannot_replace_a_local_observation(devices, monkeypatch):
     ((session, _),) = devices.store.list_sessions(owner)
     assert devices.store.session_usage(owner, session) == (1, 2, 3)
     assert devices.store.turn_count(owner, session) == 0
+
+
+@pytest.mark.parametrize("complete", [False, True])
+def test_short_stop_in_echo_tail_cancels_before_a_label(devices, monkeypatch, complete):
+    devices.known()
+    monkeypatch.setattr(objects_runtime, "ObjectModels", Mock())
+    capture = devices.voice.capture
+    capture.segmenter.score = lambda audio: float(audio.any())
+
+    def speak(text):
+        devices.spoken.append(text)
+        if "посунь" not in text:
+            return
+        end = time.monotonic()
+        capture.gate.audible_until = end
+        capture.gate.end()
+        sounds = [5000] * 8 + ([0] * 22 if complete else [])
+        for i, value in enumerate(sounds):
+            block = value.to_bytes(2, "little") * FRAME
+            capture.process(end + 0.05 + i * FRAME_MS / 1000, block)
+        assert not capture.cancelled()
+
+    def stop():
+        if complete:
+            pcm, doubtful = capture.take()
+            assert pcm and doubtful
+        else:
+            assert capture.doubtful
+        return "Стоп"
+
+    devices.voice.speak = speak
+    devices.run("Робот, подивись, що в моїй руці?", stop, "")
+    devices.watch.next_frame.assert_not_called()
+    assert len(devices.spoken) == 2
+    assert devices.spoken[-1] == STANDBY
+    devices.provider.assert_not_called()

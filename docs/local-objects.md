@@ -31,7 +31,9 @@ With only face checks, shorter phrases include «Робот, що це?», «Щ�
 longer versions so each utterance includes enough clear speech. A short or
 uncertain clip can end the encounter. This is intentional. If your face is
 too small for verification, move closer and hold the item below your chin.
-A second face pauses the whole interaction.
+A second face pauses the whole interaction. If a short sound could be
+«Стоп» or speaker echo right after the cue, the robot drops the observation
+and listens. Ask again after the room is quiet.
 
 **Supported categories** include an umbrella, handbag, sports ball, bottle,
 wine glass, cup, fork, knife, spoon, bowl, banana, apple, sandwich, orange,

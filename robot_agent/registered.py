@@ -340,7 +340,10 @@ class RegisteredVoice:
         access.check()
 
         def check_active():
-            if self.voice.capture.cancelled():
+            # Right after the cue a short stop may still be classified as
+            # possible echo. Yield to the listener without consuming that clip.
+            capture = self.voice.capture
+            if capture.cancelled() or capture.doubtful or not capture.clips.empty():
                 raise Interrupted
 
         def cue():
