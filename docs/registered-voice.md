@@ -141,6 +141,13 @@ gets one more attempt at that step. «Ні» or «Стоп» cancels immediately
 These diagnostics omit the transcript, name and audio. The optional
 speaker check after face enrollment has its own consent and sample rules.
 
+For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
+It generates four Ukrainian replies with Piper and reports what the default
+Silero, Whisper and enrollment parser did with each. A missed phrase is
+reported separately from a refusal. If the synthetic «Ні» is interpreted
+as consent, the check fails. This uses the default models and cannot measure
+your room, microphone or pronunciation.
+
 ## Manual checks
 
 The examples below assume face checks alone. With an enrolled voice,

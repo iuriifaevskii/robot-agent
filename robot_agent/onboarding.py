@@ -18,6 +18,7 @@ _EXPLANATION = (
 )
 _CONSENT = "Погоджуєшся створити профіль?"
 _NAME = "Як тебе називати? Скажи лише ім'я."
+INTERRUPTED = "Реєстрацію перервано. Поклич мене ще раз і дочекайся кінця запитання."
 _DECLINED = "Enrollment not confirmed."
 _NAME_PREFIX = re.compile(r"^(?:мене звати|я|my name is)\s+", re.IGNORECASE)
 _CANCEL = re.compile(
@@ -38,6 +39,10 @@ class EnrollmentStopped(PreviewError):
 
 def declined(answer: str) -> bool:
     return bool(_CANCEL.search(answer))
+
+
+def confirms(answer: str) -> bool:
+    return bool(_YES.fullmatch(answer.strip()))
 
 
 def key_directory() -> Path:
@@ -65,7 +70,7 @@ def preferred_name(answer: str) -> str:
     if (
         not valid
         or declined(name)
-        or _YES.fullmatch(name)
+        or confirms(name)
         or name.casefold() in {"робот", "robot"}
     ):
         raise PreviewError(_DECLINED)
@@ -89,7 +94,7 @@ def _question(
                 return preferred_name(answer)
             except PreviewError:
                 continue
-        if _YES.fullmatch(answer):
+        if confirms(answer):
             return answer
     raise EnrollmentStopped(
         "Не вдалося розібрати відповідь. Профіль не створено. Поклич мене ще раз."
@@ -108,8 +113,10 @@ def enroll_by_voice(
     from robot_agent.face_store import FaceVault
 
     def guard() -> None:
-        if watch.owner is not None or not watch.valid() or (cancelled and cancelled()):
+        if watch.owner is not None or not watch.valid():
             raise PreviewError("Enrollment interrupted.")
+        if cancelled and cancelled():
+            raise EnrollmentStopped(INTERRUPTED)
 
     def guarded_ask(prompt: str) -> str:
         guard()

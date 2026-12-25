@@ -240,6 +240,30 @@ def test_face_loss_during_setup_explains_how_to_restart(devices):
     devices.provider.assert_not_called()
 
 
+def test_interrupted_prompt_discards_the_queued_yes(devices):
+    def interrupt(question):
+        devices.spoken.append(question)
+        if len(devices.spoken) == 1:
+            capture = devices.voice.capture
+            capture.segmenter.score = lambda audio: float(audio.any())
+            start = time.monotonic()
+            for i, value in enumerate([5000] * 6 + [0] * 20):
+                block = value.to_bytes(2, "little") * FRAME
+                capture.process(start + i * FRAME_MS / 1000, block)
+            assert capture.cancelled() and not capture.clips.empty()
+            raise Interrupted
+
+    devices.voice.speak = interrupt
+    devices.run("Робот", "Так", "Юра", "Так")
+    assert len(devices.spoken) == 2
+    assert "перервано" in devices.spoken[-1]
+    assert devices.voice.capture.clips.empty()
+    assert not devices.voice.capture.cancelled()
+    devices.watch.samples.assert_not_called()
+    assert not devices.store.list_users()
+    devices.provider.assert_not_called()
+
+
 @pytest.mark.parametrize("early", [True, False])
 def test_overlap_and_late_answers_cannot_supply_consent(devices, monkeypatch, early):
     clock = Mock()

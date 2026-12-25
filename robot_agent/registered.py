@@ -417,12 +417,14 @@ class RegisteredVoice:
                 expected=access.rows,
                 cancelled=self.voice.capture.cancelled,
             )
-        except (PreviewError, Interrupted):
+        except (PreviewError, Interrupted) as exc:
             if not access.watch.valid():
                 raise onboarding.EnrollmentStopped(
-                    "Я втратив обличчя з поля зору. Залишся в кадрі наодинці "
+                    "Мені треба чітко бачити твоє обличчя. Залишся в кадрі наодинці "
                     "й поклич мене ще раз."
                 ) from None
+            if isinstance(exc, Interrupted):
+                raise onboarding.EnrollmentStopped(onboarding.INTERRUPTED) from None
             raise
 
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
