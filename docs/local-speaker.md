@@ -62,9 +62,14 @@ No extra flag is needed. For a local trial without paid chat, export
 | Say «Робот» alone. | A neutral prompt asks for a longer phrase. No personal greeting or chat yet. |
 | Say «Робот, привіт, давай поговоримо» in one breath. | A successful face and voice check allows the local greeting. |
 | Ask «Робот, скажи, яка зараз година, будь ласка?» | A clear match lets the agent answer the request once. |
-| Request a harmless memory change, wait for the prompt to finish, then say «Так, підтверджую, будь ласка». | Only a clear, verified approval can authorize the change. A short «Так» is insufficient. |
+| Request a harmless memory change. Wait for the prompt, then repeat «Підтверджую код» followed by the three digits you just heard. | The voice must match and the digits must be correct. A fixed «Так» or a different code cancels the proposal. |
 | Have another consenting person speak outside the frame, then try speaking together. | Expect no command, approval or saved turn from an uncertain clip. Record any false acceptance. |
 | Say «Стоп» during playback. | Local stop remains available without speaker verification. |
+
+For example, if the robot says 372, answer «Підтверджую код три сім два».
+Say the digits separately. Each proposed change gets a new random prompt.
+This makes an old approval harder to reuse. An external recording can still
+match a regular request or a repeated code.
 
 Aim for a few seconds of clear speech. The trial requires at least 1.2 seconds
 of confident speech from one speaker in a clip of at most 10 seconds.

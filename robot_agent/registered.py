@@ -4,6 +4,8 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import partial
+from secrets import randbelow
 from typing import TYPE_CHECKING
 
 from robot_agent import onboarding
@@ -13,9 +15,9 @@ from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
-from robot_agent.spoken import STANDBY
+from robot_agent.spoken import STANDBY, approves
 from robot_agent.storage import ConversationStore, StorageError
-from robot_agent.voice import SpeechTooLong, TranscriptionError
+from robot_agent.voice import UKRAINIAN_DIGITS, SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import (
     MAX_TRANSCRIPTION_FAILURES,
     VoiceLoop,
@@ -30,8 +32,8 @@ if TYPE_CHECKING:
 
 REFUSAL = "Без підтвердження особи я не можу продовжити розмову."
 _ASK_LONGER = "Слухаю. Скажи свій запит повним реченням."
-_VOICE_REFUSAL = "Не вдалося підтвердити голос. Поклич мене ще раз."
-_APPROVAL = " Для згоди скажи «Так, підтверджую, будь ласка»."
+_VOICE_REFUSAL = "Голос не підтверджено. Поклич мене ще раз."
+_CODE_PREFIX = "підтверджую код"
 _GRACE = 3.0
 _RECHECK = 0.2
 References = list[tuple[str, str, bytes]]
@@ -98,6 +100,15 @@ class _Stop(Exception):
     """A local stop, regardless of who is speaking."""
 
 
+def _confirms(phrase: str, code: str) -> bool:
+    """Accept only the requested digits, written as numbers or spoken singly."""
+    words = " ".join(UKRAINIAN_DIGITS[int(digit)] for digit in code)
+    phrase = phrase.removeprefix("так ")
+    return any(
+        phrase == f"{_CODE_PREFIX} {form}" for form in (code, " ".join(code), words)
+    )
+
+
 @dataclass
 class _SpeakerCheck:
     voice: "DuplexVoice"
@@ -105,6 +116,20 @@ class _SpeakerCheck:
     model: "SpeakerModel"
     enrolled: tuple[float, ...] = field(repr=False)
     aliases: str
+    code: str = field(default="", init=False, repr=False)
+    verbs: str = field(default="", init=False, repr=False)
+
+    def ask(self, loop: VoiceLoop, question: str) -> str:
+        """A recorded fixed approval must not authorize a later proposal."""
+        if not loop.dialog.verbs:
+            return loop.ask(question)
+        self.verbs = loop.dialog.verbs
+        self.code = f"{randbelow(1000):03d}"
+        try:
+            hint = f" Для згоди скажи «Підтверджую код {self.code}»."
+            return loop.ask(question + hint)
+        finally:
+            self.code = self.verbs = ""
 
     def verify(self) -> None:
         from robot_agent.speaker import matches
@@ -121,36 +146,46 @@ class _SpeakerCheck:
         if self.voice.capture.cancelled() or not matches(self.enrolled, candidate):
             raise _VoiceRejected
 
-    def listen(self, timeout, prompt="") -> str:
-        text = self.voice.listen_for_check(timeout, prompt)
-        if not text:
-            return ""
-        request = wake_request(text, self.aliases)
-        command = shortcut(request or text)
+    def checked_request(self, text: str) -> str:
+        """Repeated wake words never become a request or an approval."""
+        while (tail := wake_request(text, self.aliases)) is not None:
+            text = tail
+        command = shortcut(text)
         if command and command.name == "stop_speech":
             self.voice.take_sample()
             raise _Stop
-        if request == "" or normalize(request or text) in {"так", "yes"}:
+        phrase = " ".join(normalize(text).replace(",", " ").split())
+        if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
         self.verify()
+        if _CODE_PREFIX in phrase:
+            if self.code and "?" not in text and _confirms(phrase, self.code):
+                return "так"
+            raise _VoiceRejected
+        if self.code and approves(text, self.verbs):
+            raise _VoiceRejected
         return text
+
+    def listen(self, timeout, prompt="") -> str:
+        text = self.voice.listen_for_check(timeout, prompt)
+        return self.checked_request(text) if text else ""
 
     def activate(self, request: str) -> str:
         if request:
-            self.verify()
+            request = self.checked_request(request)
         else:
             # The wake word alone is never enough to read the profile.
             self.voice.discard()
             self.voice.speak(_ASK_LONGER)
             after = time.monotonic()
-            text = self.listen(CONFIRM_SECONDS)
+            text = self.voice.listen_for_check(CONFIRM_SECONDS)
             if (
                 not text
                 or self.voice.capture.received < after
                 or time.monotonic() - after > CONFIRM_SECONDS
             ):
                 raise _VoiceRejected
-            request = wake_request(text, self.aliases) or text
+            request = self.checked_request(text)
         if normalize(request).replace(",", "") == "привіт давай поговоримо":
             return ""
         return request
@@ -285,7 +320,7 @@ class RegisteredVoice:
         loop.verify = access.check
         if speaker:
             loop.listen = speaker.listen
-            loop.approval_hint = _APPROVAL
+            dialog.ask = partial(speaker.ask, loop)
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         try:

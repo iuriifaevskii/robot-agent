@@ -88,8 +88,8 @@ the same index before the action, e.g. `python -m robot_agent.face_cli --camera 
 
 The examples below assume face checks alone. With an enrolled voice,
 «Робот» prompts for a longer phrase before personal access. Try «Робот,
-привіт, давай поговоримо» for a greeting. Use a full approval such as
-«Так, підтверджую, будь ласка» after a prompt. See the
+привіт, давай поговоримо» for a greeting. To approve a change, repeat
+«Підтверджую код» and the three requested digits. See the
 [speaker test cases](local-speaker.md#talk-to-the-robot).
 
 1. **Standby and refusal.** Look at the camera in silence. Expect no greeting.

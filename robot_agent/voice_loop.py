@@ -103,7 +103,6 @@ class VoiceLoop:
         self.show = show
         self.verify: Callable[[], None] | None = None
         self.listen = voice.listen
-        self.approval_hint = ""
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -130,8 +129,6 @@ class VoiceLoop:
 
     def ask(self, question: str) -> str:
         """A real reply must start after the entire prompt has been heard."""
-        if self.dialog.verbs:
-            question += self.approval_hint
         self.show(question)
         # If playback aborts, the next clip may contain an early decision.
         # Never send it to the model as a reply to an older chat question.

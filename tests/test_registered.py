@@ -281,6 +281,7 @@ def enrolled(devices, monkeypatch):
 
     factory.return_value.sample.side_effect = extract
     monkeypatch.setattr(speaker, "SpeakerModel", factory)
+    monkeypatch.setattr(registered, "randbelow", lambda _: 372)
     return owner, factory
 
 
@@ -309,10 +310,10 @@ def test_wrong_speaker_cannot_approve_or_replace_a_command(devices, enrolled):
     owner, _ = enrolled
     devices.run(
         ("Робот, запам'ятай, що я люблю чай.", b"owner"),
-        ("Так, підтверджую, будь ласка", b"other"),
+        ("Підтверджую код 372", b"other"),
         "так",
     )
-    assert devices.spoken[0].endswith(registered._APPROVAL)
+    assert "Підтверджую код 372" in devices.spoken[0]
     assert devices.spoken[-1] == registered._VOICE_REFUSAL
     assert not devices.store.list_memories(owner)
     devices.provider.assert_not_called()
@@ -322,7 +323,7 @@ def test_verified_approval_and_universal_stop_then_block_replay(devices, enrolle
     owner, factory = enrolled
     devices.run(
         ("Робот, запам'ятай, що я люблю чай.", b"owner"),
-        ("Так, підтверджую, будь ласка", b"owner"),
+        ("Підтверджую код три сім два.", b"owner"),
         ("Стоп", None),
         ("Повтори останню відповідь", b"other"),
     )
@@ -384,3 +385,36 @@ def test_two_short_wakes_cannot_open_a_profile(devices, enrolled):
     assert devices.spoken == [registered._ASK_LONGER, registered._VOICE_REFUSAL]
     assert not devices.store.list_sessions(owner)
     factory.return_value.sample.assert_not_called()
+
+
+@pytest.mark.parametrize("words", ["Робот, Робот", "Робот, Робот, Робот", "Робот, так"])
+def test_combined_wakes_and_short_approvals_never_open_chat(devices, enrolled, words):
+    owner, factory = enrolled
+    devices.run((words, b"owner"))
+    assert devices.spoken == [registered._VOICE_REFUSAL]
+    assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()
+    factory.return_value.sample.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["Так, підтверджую, будь ласка", "Підтверджую код 371", "Підтверджую код 372?"],
+)
+def test_stale_or_uncertain_approval_cannot_write(devices, enrolled, answer):
+    owner, _ = enrolled
+    devices.run(
+        ("Робот, запам'ятай, що я люблю чай.", b"owner"),
+        (answer, b"owner"),
+    )
+    assert "Підтверджую код 372" in devices.spoken[0]
+    assert not devices.store.list_memories(owner)
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    devices.provider.assert_not_called()
+
+
+def test_old_code_outside_a_prompt_is_never_a_chat_turn(devices, enrolled):
+    owner, _ = enrolled
+    devices.run(("Робот, підтверджую код 372", b"owner"))
+    assert not devices.store.list_sessions(owner)
+    devices.provider.assert_not_called()

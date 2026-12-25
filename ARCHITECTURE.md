@@ -605,7 +605,10 @@ The pyannote model checks segmentation. WeSpeaker compares one speaker
 embedding with the stored reference by cosine similarity. Both run on CPU.
 [Trial thresholds](robot_agent/speaker.py) require calibration on each device.
 
-Check each request and approval before dispatch. A rejection ends the
+Check each request and approval before dispatch. For an enrolled voice, each
+proposed change asks for a fresh three-digit code. Only a timely verified
+response with those digits becomes a local approval. The code is cleared on
+return or interruption and stays out of chat history. A rejection ends the
 encounter and requires a fresh wake. Model failure, incompatible templates
 and changed references block access. Local stop stays available. Audio and
 embeddings stay out of the provider context. No voice can choose a profile,
