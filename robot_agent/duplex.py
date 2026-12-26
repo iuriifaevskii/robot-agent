@@ -3,11 +3,13 @@
 import time
 from collections.abc import Callable
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
+from robot_agent.audio_routing import AudioRoute
 from robot_agent.detection import (
     FRAME,
     Detection,
@@ -38,6 +40,7 @@ ECHO_SECONDS = 0.35
 # Continuous speech in a silent room, 160 ms, that proves a person is talking.
 PERSON_FRAMES = 5
 MAX_FALSE_STARTS = 3
+DEFAULT_ROUTE = AudioRoute()
 ECHO_MESSAGE = "Too much speaker echo. Lower the volume or move the microphone."
 
 
@@ -78,9 +81,24 @@ class Gate:
             time.sleep(min(remaining, ECHO_SECONDS))
 
 
+@dataclass
+class AudioStats:
+    """Session counters only. Suspected echo can include someone speaking."""
+
+    onsets: int = 0
+    pauses: int = 0
+    interruptions: int = 0
+    suspected_echo: int = 0
+    false_pauses: int = 0
+    dropped_frames: int = 0
+
+
 class Capture:
-    def __init__(self, config: Detection, score):
-        self.reference = SpeakerReference()
+    def __init__(self, config: Detection, score, route: AudioRoute = DEFAULT_ROUTE):
+        self.route = route
+        self.ready = route.aec != "pipewire"
+        self.reference = SpeakerReference() if route.aec == "local" else None
+        self.stats = AudioStats()
         self.gate = Gate()
         self.frames = Queue(maxsize=12)
         self.clips = Queue(maxsize=3)
@@ -109,11 +127,15 @@ class Capture:
             self._reply_after = float("inf")
 
     def _onset(self, timestamp: float) -> None:
+        self.stats.onsets += 1
         self._reply_after = float("inf")
         self.started = timestamp
         self.evidence = 0
         self.doubtful = self.gate.may_be_echo(timestamp)
         if self.doubtful:
+            self.stats.suspected_echo += 1
+            if self.gate.playing and not self.gate.muted:
+                self.stats.pauses += 1
             self.gate.pause()
         else:
             self._supersede()
@@ -123,6 +145,8 @@ class Capture:
         self.doubtful = False
         if self.started < self.discard_before:
             return
+        if self.gate.playing:
+            self.stats.interruptions += 1
         self.latest.set()
         self.latest = Event()
 
@@ -148,7 +172,10 @@ class Capture:
         return self.active.is_set() or self.blocked()
 
     def receive(self, data, frames, timing, status):
+        if not self.ready:
+            return
         if status.input_overflow:
+            self.stats.dropped_frames += 1
             self.failed.set()
             return
         try:
@@ -159,6 +186,7 @@ class Capture:
             start = time.monotonic() - age
             self.frames.put_nowait((start, bytes(data)))
         except Full:
+            self.stats.dropped_frames += 1
             self.failed.set()
 
     def detect(self):
@@ -179,9 +207,11 @@ class Capture:
             # Only the VAD worker owns these samples. Keep the onset timestamp
             # of ongoing speech so it still gets discarded when it ends.
             self.segmenter.pre.clear()
-        cleaned = self.reference.clean(pcm_samples(data))
+        samples = pcm_samples(data)
+        if self.reference is not None:
+            samples = self.reference.clean(samples)
         clip = self.segmenter.feed(
-            cleaned,
+            samples,
             timestamp,
             playing=self.gate.playing,
             reply_after=self._reply_after,
@@ -229,13 +259,15 @@ class Capture:
 
 
 @contextmanager
-def microphone(config: Detection, model: Path):
+def microphone(config: Detection, model: Path, route: AudioRoute = DEFAULT_ROUTE):
     import sounddevice as audio
 
-    capture = Capture(config, Silero(model))
+    source = route.check(audio)
+    capture = Capture(config, Silero(model), route)
     worker = Thread(target=capture.detect, name="voice-activity")
     try:
         with audio.RawInputStream(
+            device=source,
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="int16",
@@ -243,6 +275,8 @@ def microphone(config: Detection, model: Path):
             latency="low",
             callback=capture.receive,
         ):
+            route.verify_streams(audio)
+            capture.ready = True
             worker.start()
             try:
                 yield capture
@@ -368,7 +402,9 @@ class DuplexVoice:
         text = self.engine.transcribe_pcm(pcm) if pcm else ""
         self.heard = self.short_command(text, self.spoken)
         if self.heard:
+            self.capture.stats.interruptions += 1
             raise Interrupted
+        self.capture.stats.false_pauses += 1
         gate = self.capture.gate
         gate.false_starts += 1
         if gate.muted:
@@ -445,12 +481,14 @@ class DuplexVoice:
                 gate.playing = False
                 raise
             finally:
-                self.capture.reference.submit(bytes(out))
+                if self.capture.reference is not None:
+                    self.capture.reference.submit(bytes(out))
 
         if self.capture.cancelled():
             raise Interrupted
         with closing(
             audio.RawOutputStream(
+                device=self.capture.route.output(audio),
                 samplerate=SAMPLE_RATE,
                 channels=1,
                 dtype="int16",

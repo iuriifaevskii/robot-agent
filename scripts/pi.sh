@@ -120,6 +120,8 @@ case "${1:-}" in
     check)
         systemctl --user show "$service" -p UnitFileState -p ActiveState -p SubState -p NRestarts
         wpctl status
+        pid=$(systemctl --user show "$service" -p MainPID --value)
+        "$python" -m scripts.check_audio "${pid:-0}"
         ls /dev/serial/by-id/ 2>/dev/null || echo "No USB serial ID found."
         for port in /dev/ttyAMA0 /dev/ttyAMA2; do
             if [[ -r $port && -w $port ]]; then

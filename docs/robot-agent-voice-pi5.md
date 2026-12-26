@@ -335,11 +335,40 @@ within earshot can issue commands or cause paid text requests. Wake-up and confi
 7. Ask for something slow. After 4 seconds expect one «Дай мені секунду».
    Speak over it to replace the request.
 
+### Hands-free audio routes
+
+Leave `AGENT_AUDIO_AEC=local` for ordinary Mac speakers and the built-in
+reference filter. Keep `AGENT_VAD_MIN_SPEECH_MS=256`. Test at normal volume.
+Move the mic away from the speaker and isolate it from enclosure vibrations.
+For a Pi with separate speakers, follow the [PipeWire AEC setup](pi-audio-connections.md).
+
+To compare a USB speakerphone with its own echo canceller, list devices
+with `python -m sounddevice`. Use the full input and output names without
+the index, arrows, host API or channel counts. Both directions must support
+mono 16 kHz. Example names below must match your device.
+
+```dotenv
+AGENT_AUDIO_AEC=device
+AGENT_AUDIO_INPUT_DEVICE=USB Speakerphone
+AGENT_AUDIO_OUTPUT_DEVICE=USB Speakerphone
+```
+
+Restart with `python -m robot_agent --registered` or use hands-free
+`--voice` without a camera. Use one echo canceller. Selecting `device` on
+an ordinary microphone bypasses the local filter even if the device does
+no processing. To revert, select `local` and clear both names. The named
+routes apply only to hands-free modes. Enter mode uses the SoX defaults.
+
 ### Device acceptance
 
 On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
-ten trials each of speaker-only playback, background noise, short pauses and
-overlapping speech at several volumes. Include interruptions during generation,
+20 speaker-only replies including prompts. Repeat with a fan and clicks.
+Expect zero pauses or wake-ups from playback alone. Interrupt another ten
+replies with «Стоп» and ten with a new question at the same volume and
+distance. Check the first word and one action per request. On exit compare
+`AudioStats` counts across routes. A suspected echo can include a person
+speaking during playback. A false pause is audible even when playback resumes.
+Record median and worst time to silence for intentional interruptions. Include interruptions during generation,
 synthesis, replay and confirmation. Start a yes just before the prompt ends,
 then try an unrelated question in place of yes. Neither should save the fact.
 After an interrupted reply, restart and check that completed turns appear
@@ -347,7 +376,7 @@ once and that rejected facts stay out of context. During generation press
 Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
 missed first words, latency from speech onset to silence, peak RAM and CPU.
 Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
-The reference filter estimates gain and delay from actual output samples.
+In local mode the filter estimates gain and delay from actual output samples.
 Reverberation, clipping and high-latency Bluetooth devices may still cause
 short pauses in a reply. After three in one reply the robot reports too much
 echo and finishes that reply without voice interruption. Lower the speaker
