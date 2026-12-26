@@ -113,9 +113,8 @@ def _audio_callback(clip, cues, audio):
 
 
 def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
-    # duration() grows while a reply is paused, so a pause cannot time out.
-    deadline = time.monotonic() + 5
-    while (remaining := deadline + duration() - time.monotonic()) > 0:
+    deadline = time.monotonic() + 5 + duration
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
             if cancelled and cancelled():
                 raise Interrupted
@@ -137,7 +136,7 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
 
 
 def _check_stream(stream, cancelled):
-    # CallbackAbort can race an empty cue queue. This is an ordinary handover.
+    # Check for loss of access before reporting a device failure.
     if cancelled and cancelled():
         raise Interrupted
     if not stream.active:
@@ -165,10 +164,7 @@ def playback_feedback(send, eyes: ShowEyes):
 
     def publish(packet: bytes):
         nonlocal speaking
-        if packet == STOP:
-            speaking = False
-            eyes(Eye.LISTENING)
-        elif not speaking:
+        if not speaking:
             speaking = True
             eyes(Eye.SPEAKING)
         send(packet)
@@ -255,7 +251,7 @@ class _MouthPlayer:
                 stream.start()
                 duration = clip.frames / clip.rate
                 send = playback_feedback(self.send, eyes)
-                _send_on_playback_clock(stream, cues, send, lambda: duration)
+                _send_on_playback_clock(stream, cues, send, duration)
                 stream.stop()
             except self.audio.PortAudioError as exc:
                 raise VoiceError(f"Audio playback failed: {exc}") from exc

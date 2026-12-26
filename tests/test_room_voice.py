@@ -11,16 +11,14 @@ from robot_agent import detection, duplex, mouth, speaker_enrollment, voice, voi
 from robot_agent.audio_routing import AudioRoute
 from robot_agent.commands import Conversation
 from robot_agent.detection import FRAME, Detection
-from robot_agent.duplex import ECHO_MESSAGE, Capture, DuplexVoice
+from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.eyes import Eye
-from robot_agent.interrupt import Interrupted
 from robot_agent.voice import SAMPLE_RATE
 from robot_agent.voice_loop import (
     COMMAND_PROMPT,
     DEFAULT_WAKE,
     VoiceLoop,
     local_only,
-    short_command,
     wake_prompt,
 )
 from robot_agent.voice_tools import shortcut
@@ -46,12 +44,13 @@ class RoomSim:
         self.near = np.zeros(seconds * SAMPLE_RATE)
         taps = int(reverb * SAMPLE_RATE)
         tail = self.rng.normal(size=taps) * np.exp(-6.9 * np.arange(taps) / taps)
-        self.echo = gain * np.r_[1.0, tail / np.sqrt(tail @ tail)]
+        self.echo = (
+            gain * np.r_[1.0, tail / np.sqrt(tail @ tail)] if gain else np.zeros(1)
+        )
         self.capture = None
         self.stream = None
         self.next_mic = self.now + FRAME / SAMPLE_RATE
         self.next_out = 0.0
-        self.pauses = 0
 
     def monotonic(self):
         return self.now
@@ -77,17 +76,13 @@ class RoomSim:
         )
         self.next_out += WINDOW / SAMPLE_RATE
         start = round((self.now + LATENCY) * SAMPLE_RATE)
-        paused = self.capture.gate.paused
-        self.pauses += paused and not self.was_paused
-        self.was_paused = paused
         try:
             self.stream.callback(out, WINDOW, timing, None)
         except (self.CallbackStop, self.CallbackAbort):
             self.stream.active = False
         samples = np.frombuffer(bytes(out), "<i2")
         self.air[start : start + WINDOW] = samples
-        if not paused:
-            self.stream.played.extend(samples.tolist())
+        self.stream.played.extend(samples.tolist())
 
     def _record(self):
         end = round(self.now * SAMPLE_RATE)
@@ -120,7 +115,6 @@ class RoomSim:
             def start(self):
                 self.active = True
                 sim.next_out = sim.now
-                sim.was_paused = False
 
             def stop(self):
                 self.active = False
@@ -166,7 +160,6 @@ def build(monkeypatch, sim, score=loud, engine=None, *, config=None):
         engine or Mock(),
         sim.capture,
         SimpleNamespace(connected=True, send=sim.packets.append),
-        lambda text, spoken: short_command(text, spoken, DEFAULT_WAKE),
         Mock(),
     )
 
@@ -187,141 +180,99 @@ def assert_played_once(sim, pcm):
     assert not any(sim.stream.played[len(pcm) :])
 
 
-def test_reverberant_echo_never_becomes_a_turn(monkeypatch):
-    sim = RoomSim()
-    # Trigger the fallback by treating even faint residual echo as speech.
-    room = build(monkeypatch, sim, score=lambda audio: float(audio.any()))
-    room.engine.transcribe_pcm.return_value = "Якщо?"
-    room.spoken = "Якщо ти питаєш, чи це все, ні."
-    pcm, clip = reply(sim, 6)
-    room.play(clip, sim)
-    assert_played_once(sim, pcm)
-    assert room.listen(3) == ""
-    # After three false starts the reply finishes without more pauses.
-    assert sim.pauses == 3
-    assert sim.capture.stats.pauses == sim.capture.stats.false_pauses == 3
-    assert sim.capture.stats.interruptions == 0
-    room.report.assert_called_once_with(ECHO_MESSAGE)
-
-
-@pytest.mark.parametrize("minimum_ms", [96, 256])
-def test_noise_does_not_pause_playback_or_start_whisper(monkeypatch, minimum_ms):
-    sim = RoomSim(gain=0)
-
-    def score(audio):
-        # Brief high-confidence bursts, then sustained low-confidence noise.
-        return loud(audio) * (1.0 if sim.now < 2.5 else 0.74)
-
-    room = build(monkeypatch, sim, score, config=Detection(minimum_ms=minimum_ms))
-    pcm, clip = reply(sim)
-    sim.talk(1.4, 0.096)
-    sim.talk(1.8, 0.160)
-    sim.talk(2.2, 0.192)
-    sim.talk(2.8, 0.6)
-    room.play(clip, sim)
-    assert sim.pauses == 0
-    assert_played_once(sim, pcm)
-    assert room.listen(1) == ""
-    room.engine.transcribe_pcm.assert_not_called()
-    room.report.assert_not_called()
-
-
 @pytest.mark.parametrize("external", [False, True])
-def test_person_talking_over_a_reply_cancels_it_and_is_heard_once(
-    monkeypatch, external
+@pytest.mark.parametrize("minimum_ms", [96, 256, 320])
+def test_playback_and_replay_ignore_even_sustained_speech(
+    monkeypatch, external, minimum_ms
 ):
-    sim = RoomSim(gain=0, external=external)
-    room = build(monkeypatch, sim)
-    room.engine.transcribe_pcm.return_value = "Котра година?"
-    _, clip = reply(sim, 8)
+    sim = RoomSim(external=external)
+    room = build(
+        monkeypatch,
+        sim,
+        score=lambda audio: float(audio.any()),
+        config=Detection(minimum_ms=minimum_ms),
+    )
+    local = Mock(return_value="Стоп")
+    remote = Mock(return_value="Запам'ятай це")
+    room.enable_controls(local)
+    room.check_stop = Mock()
     expressions = []
     room.eyes = expressions.append
-    sim.talk(2.0, 1.2)
-    with pytest.raises(Interrupted):
+    pcm, clip = reply(sim, 6)
+    for _ in range(2):
+        sim.talk(sim.now + 0.2, 0.064)
+        sim.talk(sim.now + 0.6, 0.16)
+        sim.talk(sim.now + 1.2, 1.2)
+        sim.talk(sim.now + 5.8, 0.16)
         room.play(clip, sim)
-    assert sim.capture.stats.interruptions == sim.capture.stats.pauses == 1
-    # Silence follows the detected onset, before the person is confirmed.
-    last = np.flatnonzero(sim.air)[-1] / SAMPLE_RATE
-    assert 2.0 + 0.224 < last < 2.0 + 0.320
-    assert sim.packets[-1] == mouth.STOP
-    assert expressions == [Eye.SPEAKING, Eye.LISTENING]
+        assert_played_once(sim, pcm)
+        assert sim.packets[-1] == mouth.STOP
+        assert room.listen(1, COMMAND_PROMPT, recognize=remote) == ""
+    assert expressions == [Eye.SPEAKING, Eye.LISTENING] * 2
+    assert sim.packets.count(mouth.STOP) == 2
+    assert sim.capture.stats.clips == 0
+    local.assert_not_called()
+    remote.assert_not_called()
+    room.check_stop.assert_not_called()
     room.engine.transcribe_pcm.assert_not_called()
-    assert room.listen(3) == "Котра година?"
-    heard = np.frombuffer(room.engine.transcribe_pcm.call_args.args[0], "<i2")
-    spoken = sim.near[2 * SAMPLE_RATE : 2 * SAMPLE_RATE + FRAME].astype("<i2")
-    assert spoken.tobytes() in heard.tobytes()
-    assert expressions[-1] is Eye.PROCESSING
-    assert room.listen(3) == ""
-    assert expressions[-1] is Eye.LISTENING
-    assert expressions.count(Eye.SPEAKING) == 1
 
 
 @pytest.mark.parametrize("external", [False, True])
-def test_short_stop_cancels_but_noise_resumes_on_the_same_sample(monkeypatch, external):
-    for text, stops in (("Стоп!", True), ("", False), ("Шум", False)):
-        sim = RoomSim(gain=0, external=external)
-        room = build(monkeypatch, sim, score=lambda audio: 0.75 * loud(audio))
-        room.engine.transcribe_pcm.return_value = text
-        pcm, clip = reply(sim)
-        expressions = []
-        room.eyes = expressions.append
-        sim.talk(2.0, 0.3)
-        if stops:
-            with pytest.raises(Interrupted):
-                room.play(clip, sim)
-            assert room.listen(3) == "стоп"
-        else:
-            room.play(clip, sim)
-            assert_played_once(sim, pcm)
-            assert room.listen(3) == ""
-        assert sim.pauses == 1
-        assert sim.capture.stats.interruptions == int(stops)
-        assert sim.capture.stats.false_pauses == int(not stops)
-        assert expressions.count(Eye.SPEAKING) == (1 if stops else 2)
-        room.report.assert_not_called()
-
-
-def test_external_aec_keeps_the_post_prompt_echo_guard(monkeypatch):
-    sim = RoomSim(gain=0, external=True)
-    room = build(monkeypatch, sim)
+@pytest.mark.parametrize("start", [-0.25, 0.05, 0.26])
+def test_overlapping_yes_never_reaches_consent_or_the_next_sample(
+    monkeypatch, external, start
+):
+    sim = RoomSim(gain=0, external=external)
+    room = build(monkeypatch, sim, config=Detection(minimum_ms=320))
     room.engine.transcribe_pcm.return_value = "Так."
     _, clip = reply(sim)
+    sim.talk(sim.now + 3 + start, 1.0)
     room.play(clip, sim)
-    with sim.capture.short_reply(sim.now):
-        sim.talk(sim.now + 0.05, 0.19)
-        assert room.listen_for_check(1.5) == ""
-        assert room.take_sample() is None
-    assert sim.capture.stats.suspected_echo == 1
-    with sim.capture.short_reply(sim.now):
-        sim.talk(sim.now + 0.5, 0.19)
-        assert room.listen_for_check(1.5) == "Так."
-        assert room.take_sample()
+    end = sim.now
+    sim.talk(end + 2.2, 0.192)
+    with sim.capture.short_reply(end):
+        assert room.listen_for_check(4, single=True) == "Так."
+    sample = room.take_sample()
+    assert sim.capture.received >= end + 2.1
+    assert room.take_sample() is None
+    assert len(sample) < SAMPLE_RATE * 2 * 1.5
+    room.engine.transcribe_pcm.assert_called_once_with(sample)
+    assert room.listen(1) == ""
 
 
-def test_long_pause_does_not_time_out_and_keeps_the_mouth_still(monkeypatch):
+def test_processing_and_recognition_do_not_queue_a_second_turn(monkeypatch):
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim)
-
-    def slow(_pcm):
-        sim.sleep(9)
-        assert sim.packets[-1] == mouth.STOP
-        return ""
-
-    room.engine.transcribe_pcm.side_effect = slow
-    pcm, clip = reply(sim)
-    sim.talk(2.0, 0.3)
-    room.play(clip, sim)
-    assert_played_once(sim, pcm)
-
-
-def test_speech_without_playback_cancels_work_at_onset(monkeypatch):
-    sim = RoomSim(gain=0)
-    build(monkeypatch, sim)
-    sim.talk(2.0, 1.0)
-    sim.sleep(1.2)
+    for offset in range(8):
+        sim.talk(sim.now + offset * 1.5, 0.8)
+    sim.sleep(12)
     assert not sim.capture.cancelled()
-    sim.sleep(0.12)
-    assert sim.capture.cancelled()
+    assert sim.capture.stats.clips == 0
+
+    def recognize(_pcm):
+        sim.talk(sim.now + 0.1, 0.8)
+        sim.sleep(2)
+        assert not sim.capture.cancelled()
+        return "Котра година?"
+
+    remote = Mock(side_effect=recognize)
+    sim.talk(sim.now + 0.3, 0.8)
+    assert room.listen(3, COMMAND_PROMPT, recognize=remote) == "Котра година?"
+    assert room.listen(2, COMMAND_PROMPT, recognize=remote) == ""
+    remote.assert_called_once()
+    assert sim.capture.stats.clips == 1
+    assert not sim.capture.failed.is_set()
+
+
+def test_fresh_stop_still_reaches_the_neck_while_listening(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    room.enable_controls(Mock(return_value="Стоп"))
+    room.check_stop = Mock()
+    sim.talk(sim.now + 0.2, 0.5)
+    assert room.listen(2) == "Стоп"
+    room.check_stop.assert_called_once_with("Стоп")
+    room.engine.transcribe_pcm.assert_not_called()
 
 
 def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatch):
@@ -341,29 +292,6 @@ def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatc
     sim.talk(sim.now + 0.2, 0.160)
     assert room.listen(1.2) == ""
     assert room.engine.transcribe_pcm.call_count == 2
-
-
-@pytest.mark.parametrize(
-    ("text", "spoken", "expected"),
-    [
-        ("Стоп.", "Можна сказати повтори.", "стоп"),
-        ("не кажи стоп", "Гаразд.", ""),
-        ("Робот привіт", "Скажи «Робот», потім привітайся.", ""),
-        ("Тоді стоп!", "Гаразд.", "стоп"),
-        ("Зупини голову!", "Гаразд.", "зупини голову"),
-        ("Зупини голову!", "Скажи зупини голову.", ""),
-        ("тут стоп-стоп", "Гаразд.", "стоп"),
-        ("Стоп-стоп!", "Скажи стоп.", ""),
-        ("піт-стоп", "Гаразд.", ""),
-        ("стопка", "Гаразд.", ""),
-        ("Робот!", "Гаразд.", "Робот!"),
-        ("Стоп.", "Скажи повтори, стоп, запам'ятай.", ""),
-        ("Так", "Зберегти факт?", ""),
-        ("", "Гаразд.", ""),
-    ],
-)
-def test_only_a_command_the_robot_did_not_say_is_accepted(text, spoken, expected):
-    assert short_command(text, spoken, DEFAULT_WAKE) == expected
 
 
 def test_only_a_direct_opt_out_disables_cloud():
@@ -404,6 +332,28 @@ def test_standby_hints_without_the_transcript_and_uses_the_wake_prompt():
     assert prompts == [wake_prompt(DEFAULT_WAKE)] * 3 + [COMMAND_PROMPT]
 
 
+@pytest.mark.parametrize(
+    ("prompt", "heard", "expected"),
+    [
+        (COMMAND_PROMPT, "Розмова українською мовою!", ""),
+        ("Робот, слухай мене.", "робот слухай мене", ""),
+        ("Робот, слухай мене.", "Робот, котра година?", "Робот, котра година?"),
+        ("Робот, слухай мене.", "Робот!", "Робот!"),
+        ("", "Розмова українською мовою.", "Розмова українською мовою."),
+    ],
+)
+def test_whisper_hint_alone_cannot_wake_or_start_a_turn(
+    monkeypatch, tmp_path, prompt, heard, expected
+):
+    def transcribe(_stage, _args):
+        (tmp_path / "out.txt").write_text(heard, encoding="utf-8")
+
+    monkeypatch.setattr(voice, "_run", transcribe)
+    engine = voice.LocalVoice()
+    result = engine.transcribe(tmp_path / "in.wav", tmp_path / "out", prompt)
+    assert result == expected
+
+
 def test_whisper_receives_the_prompt_only_when_given(monkeypatch, tmp_path):
     commands = []
 
@@ -417,47 +367,6 @@ def test_whisper_receives_the_prompt_only_when_given(monkeypatch, tmp_path):
     engine.transcribe(tmp_path / "in.wav", tmp_path / "out", "Робот, слухай мене.")
     assert "--prompt" not in commands[0]
     assert commands[1][-2:] == ["--prompt", "Робот, слухай мене."]
-
-
-@pytest.mark.parametrize("external", [False, True])
-@pytest.mark.parametrize(
-    ("heard", "spoken", "stop"),
-    [
-        ("Стоп", "Гаразд.", True),
-        ("Стоп", "Скажи стоп.", False),
-        ("Робот, видали все", "Гаразд.", False),
-        ("Так", "Гаразд.", False),
-        ("", "Гаразд.", False),
-    ],
-)
-def test_brief_playback_probe_never_pauses_for_a_guess(
-    monkeypatch, external, heard, spoken, stop
-):
-    from tests.test_voice import finish_at_once
-
-    sim = RoomSim(gain=0, external=external)
-    room = build(monkeypatch, sim, config=Detection(minimum_ms=320))
-    monkeypatch.setattr(duplex.background, "start", finish_at_once)
-    room.spoken = spoken
-    local = Mock(return_value=heard)
-    room.enable_controls(local)
-    pcm, clip = reply(sim)
-    sim.talk(1.4, 0.064)
-    sim.talk(2.0, 0.16)
-    if stop:
-        with pytest.raises(Interrupted):
-            room.play(clip, sim)
-        assert sim.packets[-1] == mouth.STOP
-        assert room.listen(1) == "стоп"
-        assert room.listen(1) == ""
-    else:
-        room.play(clip, sim)
-        assert_played_once(sim, pcm)
-        assert room.listen(1) == ""
-    assert sim.pauses == 0
-    assert sim.capture.stats.interruptions == int(stop)
-    local.assert_called_once()
-    room.engine.transcribe_pcm.assert_not_called()
 
 
 def test_standby_can_hear_short_wake_without_lowering_turn_onset(monkeypatch):
@@ -488,41 +397,3 @@ def test_standby_can_hear_short_wake_without_lowering_turn_onset(monkeypatch):
 def test_wake_recovery_is_limited_to_an_address_or_privacy_control(text, tail):
     assert voice_loop.wake_request(text, DEFAULT_WAKE) == tail
     assert voice_loop.wake_request(text, "Оріон") is None
-
-
-def test_brief_stop_on_final_syllable_survives_into_listening(monkeypatch):
-    from tests.test_voice import finish_at_once
-
-    sim = RoomSim(gain=0)
-    room = build(monkeypatch, sim)
-    monkeypatch.setattr(duplex.background, "start", finish_at_once)
-    room.enable_controls(Mock(return_value="Стоп"))
-    room.check_stop = Mock()
-    _, clip = reply(sim)
-    sim.talk(3.78, 0.16)
-    room.play(clip, sim)
-    assert sim.pauses == 0
-    assert room.listen(1) == "стоп"
-    assert room.listen(1) == ""
-    room.check_stop.assert_called_once_with("стоп")
-
-
-@pytest.mark.parametrize("duration", [0.16, 0.30])
-def test_acoustic_stop_is_only_consulted_for_playback(monkeypatch, duration):
-    from tests.test_voice import finish_at_once
-
-    sim = RoomSim(gain=0)
-    room = build(monkeypatch, sim)
-    probe = Mock(return_value=True)
-    monkeypatch.setattr(duplex, "load_stop", lambda: probe)
-    monkeypatch.setattr(duplex.background, "start", finish_at_once)
-    room.enable_controls(Mock(return_value=""))
-    assert room.private_transcribe(b"private") == ""
-    probe.assert_not_called()
-    _, clip = reply(sim)
-    sim.talk(2.0, duration)
-    with pytest.raises(Interrupted):
-        room.play(clip, sim)
-    assert room.listen(1) == "стоп"
-    probe.assert_called_once()
-    room.engine.transcribe_pcm.assert_not_called()

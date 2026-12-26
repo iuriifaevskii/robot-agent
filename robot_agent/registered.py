@@ -200,7 +200,7 @@ class _SpeakerCheck:
             raise _VoiceRejected
 
     def before_upload(self, pcm: bytes) -> None:
-        """Even a person with insufficient voice evidence can stop playback."""
+        """A fresh stop can hold the neck even without speaker verification."""
         try:
             self.verify(pcm)
         except _VoiceRejected:
@@ -385,10 +385,9 @@ class RegisteredVoice:
         if reply is None:
             self.voice.report("Face setup: no speech detected.")
             return ""
-        answer, doubtful = reply
-        return self._face_reply(answer, doubtful, after)
+        return self._face_reply(reply, after)
 
-    def _face_reply(self, answer: str, doubtful: bool, after: float) -> str:
+    def _face_reply(self, answer: str, after: float) -> str:
         capture = self.voice.capture
         # An isolated stop can only cancel. Never interpret other words
         # from a stale or echo-prone clip as the person's decision.
@@ -397,7 +396,7 @@ class RegisteredVoice:
         if capture.received < after:
             self.voice.report("Face setup: speech started before the prompt ended.")
             return ""
-        if doubtful or capture.gate.may_be_echo(capture.received):
+        if capture.gate.may_be_echo(capture.received):
             self.voice.report("Face setup: possible speaker echo.")
             return ""
         if capture.received - after > CONFIRM_SECONDS:
@@ -632,10 +631,7 @@ class RegisteredVoice:
         access.check()
 
         def check_active():
-            # Right after the cue a short stop may still be classified as
-            # possible echo. Yield to the listener without consuming that clip.
-            capture = self.voice.capture
-            if capture.cancelled() or capture.doubtful or not capture.clips.empty():
+            if self.voice.capture.cancelled():
                 raise Interrupted
 
         def cue():
@@ -651,16 +647,7 @@ class RegisteredVoice:
 
     def _use_provider(self, access: _Access, speaker: _SpeakerCheck | None) -> bool:
         session = self.speech
-        capture = self.voice.capture
-        if (
-            session is None
-            or access.local_only
-            or capture.cancelled()
-            or capture.doubtful
-            or not capture.clips.empty()
-            or self.voice.heard
-        ):
-            # A real interruption takes priority over the optional offer.
+        if session is None or access.local_only or self.voice.capture.cancelled():
             return False
         if not self.confirmations:
             return True
@@ -683,14 +670,10 @@ class RegisteredVoice:
         if session is None:
             return
         speaker = self._speaker(access, loop.aliases)
-        interrupted = False
 
         def request(timeout, prompt):
-            nonlocal interrupted
-            if interrupted or loop.after_enrollment:
-                # Keep the clip for the local speaker check, including a new
-                # request that replaced an in-flight transcription.
-                interrupted = False
+            if loop.after_enrollment:
+                # Keep late enrollment replies and speaker samples local.
                 return loop.listen(timeout)
             verified = False
 
@@ -704,11 +687,7 @@ class RegisteredVoice:
                 verified = bool(text)
                 return text
 
-            try:
-                text = self.voice.listen(timeout, prompt, recognize=recognize)
-            except Interrupted:
-                interrupted = self.voice.capture.active.is_set()
-                raise
+            text = self.voice.listen(timeout, prompt, recognize=recognize)
             if speaker and text:
                 return speaker.checked_request(text, None, verified=verified)
             return text

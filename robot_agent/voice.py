@@ -46,6 +46,10 @@ class SpeechTooLong(VoiceError):
     """Speech reached the capture limit and was discarded whole."""
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", text.casefold())
+
+
 def play_wav(audio: Path) -> None:
     _run("Playback (check the output device)", ["play", "-q", str(audio)])
 
@@ -149,6 +153,10 @@ class LocalVoice:
             if not re.fullmatch(r"(?:\s*(?:\[[^\]]*\]|\([^()]*\)))+[\s.!?]*", line)
         )
         text = " ".join(" ".join(lines).split())
+        # Whisper can return the supplied recognition hint verbatim on noise.
+        # Reject only a complete hint, preserving wake plus an actual request.
+        if prompt and _words(text) == _words(prompt):
+            return ""
         return text if any(char.isalnum() for char in text) else ""
 
     def transcribe_pcm(self, pcm: bytes, prompt: str = "") -> str:

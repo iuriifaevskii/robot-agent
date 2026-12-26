@@ -157,7 +157,7 @@ class Neck:
         with self._lock:
             if (
                 self.link.failed
-                or self.capture.active.is_set()
+                or self.capture.utterance is not None
                 or not _fresh(self._face())
             ):
                 return UNAVAILABLE
@@ -188,26 +188,23 @@ class Neck:
         if x or y:
             self.link.send("M", x, y)
 
-    def _interrupting(self) -> bool:
+    def _hold_for_speech(self) -> bool:
         audio = self.capture
-        if audio.doubtful or audio.transcribing or audio.gate.paused:
+        if audio.transcribing:
             return True
-        if not audio.active.is_set():
+        speech = audio.utterance
+        if speech is None:
             return False
-        # Freeze at onset for short stops. While the person keeps speaking,
-        # allow face focus only, never a manual slew or an old hand target.
+        # Hold for short stops. A longer sentence allows fresh face focus.
         return (
-            monotonic() - audio.started < _SHORT_SPEECH
+            monotonic() - speech.started < _SHORT_SPEECH
             or monotonic() < self._hold_until
-            or audio.gate.playing
-            or not audio.segmenter.speech
-            or bool(audio.segmenter.quiet)
-            or not audio.clips.empty()
+            or bool(speech.quiet)
         )
 
     def _tick(self) -> None:
         face = self._face()
-        if self._interrupting() or not _fresh(face):
+        if self._hold_for_speech() or not _fresh(face):
             if not self._lost:
                 self._lost = True
                 self._glance = None
@@ -242,14 +239,12 @@ class Neck:
     def glance(self, reader: ObjectReader, result: Observation) -> None:
         """Only fresh geometry can direct motion. A spoken label cannot."""
         token = object()
-        speech = self.capture.active
 
         def cancelled():
             return (
                 self._glance is not token
                 or self.link.failed
-                or speech.is_set()
-                or self.capture.doubtful
+                or self.capture.utterance is not None
                 or self.capture.transcribing
                 or monotonic() >= self._hold_until
                 or not _fresh(self._face())

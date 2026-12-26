@@ -339,4 +339,4 @@ class MouthTests(unittest.TestCase):
         with self.assertRaises(self.audio.PortAudioError):
             duplex.play(mouth._read_clip(self.path), self.audio)
         self.assertFalse(gate.playing)
-        self.assertFalse(gate.paused)
+        self.assertFalse(gate.may_be_echo(self.clock.now))

@@ -28,7 +28,7 @@ def _room(delay):
 
 
 class EchoFilterTests(TestCase):
-    def test_reflections_do_not_pause_playback_but_a_person_does(self):
+    def test_filter_preserves_nearby_speech_without_interrupting_a_reply(self):
         for delay_ms in (120, 325):
             with self.subTest(delay_ms=delay_ms):
                 self._play(delay_ms * SAMPLE_RATE // 1000)
@@ -42,7 +42,7 @@ class EchoFilterTests(TestCase):
             return float(np.sqrt(np.mean(samples**2)) > 0.02)
 
         capture = Capture(Detection(), score)
-        capture.gate.begin()
+        capture.gate.playing = True
         capture.gate.audible_until = mic.size / SAMPLE_RATE
         cursor = 0
         start = mic.size - person.size
@@ -54,10 +54,8 @@ class EchoFilterTests(TestCase):
                     cursor += 400  # 25 ms output windows, 32 ms microphone frames
                 pcm = mic[end - FRAME : end].tobytes()
                 capture.process((end - FRAME) / SAMPLE_RATE, pcm)
-                if end == start:
-                    self.assertEqual(capture.stats.pauses, 0)
-        self.assertEqual(capture.stats.pauses, 1)
-        self.assertEqual(capture.started, start / SAMPLE_RATE)
+        self.assertFalse(capture.cancelled())
+        self.assertEqual(capture.stats.clips, 0)
         signal = np.concatenate(cleaned) * 32768
         # After adaptation remove at least 90% of echo power. During overlap
         # retain the independent voice, even if the echo is louder.
@@ -66,7 +64,7 @@ class EchoFilterTests(TestCase):
         self.assertLess(np.mean(signal[settled] ** 2), 0.1 * echo_power)
         self.assertGreater(signal[start:] @ person, 0.9 * (person @ person))
 
-    def test_quiet_interruption_survives_a_louder_direct_echo(self):
+    def test_quiet_voice_survives_a_louder_direct_echo(self):
         rng = np.random.default_rng(8)
         pcm = rng.integers(-8000, 8000, 2 * FRAME, dtype=np.int16).tobytes()
         reference = SpeakerReference()

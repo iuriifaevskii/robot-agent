@@ -12,10 +12,11 @@ import numpy as np
 import pytest
 
 from robot_agent import mouth, voice
-from robot_agent.detection import FRAME, MAX_FRAMES, Detection, Silero
+from robot_agent.detection import FRAME, Detection, Segmenter, Silero, pcm_samples
 from robot_agent.duplex import Capture, DuplexVoice
 from robot_agent.interrupt import Interrupted, until_interrupted
 from tests.test_mouth import Clock, FakeAudio
+from tests.test_room_voice import RoomSim, build
 from tests.test_voice import write_wav
 
 
@@ -30,92 +31,71 @@ def _detector():
     )
 
 
-def test_only_one_fresh_reply_can_use_the_shorter_onset():
-    capture = Capture(Detection(), lambda audio: float(audio.any()))
-
-    def burst(start):
-        for i, value in enumerate([5000] * 6 + [0] * 20):
-            capture.process(start + i * FRAME / voice.SAMPLE_RATE, _block(value))
-
-    with capture.short_reply(1.0):
-        burst(0.95)  # Began before the question ended.
-        assert not capture.cancelled() and capture.clips.empty()
-        burst(2.0)
-        assert capture.cancelled()
-        pcm, doubtful = capture.take()
-        assert pcm and not doubtful and capture.received == 2.0
-        burst(3.0)  # The first answer is still being transcribed.
-        assert not capture.cancelled() and capture.clips.empty()
-    burst(4.0)
-    assert not capture.cancelled() and capture.clips.empty()
+def test_only_one_fresh_reply_can_use_the_shorter_onset(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    room.engine.transcribe_pcm.return_value = "Так"
+    with sim.capture.short_reply(sim.now):
+        sim.talk(sim.now + 0.3, 0.16)
+        assert room.listen(2) == "Так"
+        sim.talk(sim.now + 0.3, 0.16)
+        assert room.listen(2) == ""
+    room.engine.transcribe_pcm.assert_called_once()
 
 
 @pytest.mark.parametrize("error", [None, Interrupted, voice.TranscriptionError])
-def test_unanswered_or_interrupted_question_restores_normal_onset(error):
-    capture = Capture(Detection(), lambda audio: float(audio.any()))
+def test_unanswered_or_interrupted_question_restores_normal_onset(monkeypatch, error):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
     expected = pytest.raises(error) if error else nullcontext()
-    with expected, capture.short_reply(1.0):
+    with expected, sim.capture.short_reply(sim.now):
         if error:
             raise error
-    for value in [5000] * 6 + [0] * 20:
-        capture.process(2.0, _block(value))
-    assert not capture.cancelled() and capture.clips.empty()
+        assert room.listen(1) == ""
+    sim.talk(sim.now + 0.3, 0.16)
+    assert room.listen(2) == ""
+    room.engine.transcribe_pcm.assert_not_called()
 
 
-def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
+def test_speech_preserves_onset_and_brief_pause():
+    segmenter = Segmenter(Detection(pre_roll_ms=64, minimum_ms=96))
+    samples = [1, 1, 1, 2, 3, 5000, 6000, 7000] + [0] * 12 + [8000] * 3 + [0] * 19
+    clips = []
+    for i, value in enumerate(samples):
+        audio = pcm_samples(_block(value))
+        clip = segmenter.feed(audio, i * 0.032, float(value > 1000))
+        if clip is not None:
+            clips.append(clip)
+    assert segmenter.started == 5 * 0.032
+    assert clips == [b"".join(map(_block, samples[3:]))]
+
+
+def test_noise_during_synthesis_neither_cancels_nor_supplies_any_input(
+    monkeypatch, tmp_path
+):
     capture = _detector()
-    for _ in range(2):
-        for value in [1, 1, 1, 2, 3, 5000, 6000]:
-            capture.process(0, _block(value))
-        assert not capture.cancelled()
-        capture.process(1, _block(7000))
-        assert capture.cancelled()
-        for value in [0] * 12 + [8000] * 3 + [0] * 18:
-            capture.process(2, _block(value))
-        assert capture.clips.empty()
-        capture.process(3, _block(0))
-        pcm, _ = capture.next_clip(1)
-        assert pcm.startswith(b"".join(map(_block, [2, 3, 5000, 6000, 7000])))
-        assert _block(8000) in pcm
-        assert not capture.cancelled()
-        assert capture.clips.empty()
+    process = Mock()
+    process.returncode = 0
+    process.communicate.side_effect = [subprocess.TimeoutExpired("piper", 0.025), None]
+    popen = Mock()
+    popen.return_value.__enter__ = Mock(return_value=process)
+    popen.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    model = tmp_path / "test.onnx"
+    (tmp_path / "test.onnx.json").write_text("{}")
+    write_wav(tmp_path / "out.wav", 3200)
 
+    def noisy_room():
+        for value in [5000] * 24 + [0] * 20:
+            capture.process(1, _block(value))
+        return capture.cancelled()
 
-def test_weak_frames_before_playback_cannot_prime_an_interruption():
-    scores = iter([0.54] * 7 + [0.9] * 8)
-    capture = Capture(Detection(), lambda _: next(scores))
-    for _ in range(7):
-        capture.process(1, _block(5000))
-    capture.gate.begin()
-    capture.gate.audible_until = 2
-    for _ in range(7):
-        capture.process(1.5, _block(5000))
-    assert not capture.gate.paused
-    capture.process(1.8, _block(5000))
-    assert capture.gate.paused
-
-
-def test_noise_and_delayed_echo_are_ignored_but_overlap_interrupts():
-    rng = np.random.default_rng(18)
-    capture = _detector()
-    sound = rng.integers(-8000, 8000, FRAME * 24, dtype=np.int16)
-    for value in [30, 50, 9000, 10, 0]:
-        capture.process(0, _block(value))
-    for n in range(20):
-        start = n * FRAME
-        capture.reference.submit(sound[start : start + FRAME].tobytes())
-        if n:
-            echo = (
-                sound[start - 127 : start - 127 + FRAME] // 2
-                + sound[start - 160 : start - 160 + FRAME] // 4
-                + sound[start - 237 : start - 237 + FRAME] // 6
-            )
-            capture.process(n, echo.tobytes())
-    assert not capture.cancelled()
-    for n in range(3):
-        near = rng.integers(-5000, 5000, FRAME, dtype=np.int16)
-        capture.process(21 + n, (echo + near).tobytes())
-    assert capture.cancelled()
+    voice.LocalVoice(piper_model=model).synthesize(
+        "reply", tmp_path / "out.wav", noisy_room
+    )
+    popen.assert_called_once()
+    process.kill.assert_not_called()
+    assert capture.stats.clips == 0
 
 
 def test_silero_uses_local_state_and_one_frame_of_pcm(monkeypatch, tmp_path):
@@ -142,10 +122,9 @@ def test_silero_uses_local_state_and_one_frame_of_pcm(monkeypatch, tmp_path):
 def test_pcm_follows_the_existing_transcriber_once(monkeypatch):
     transcribe = Mock(return_value="Інше питання")
     monkeypatch.setattr(voice.LocalVoice, "transcribe", transcribe)
-    capture = _detector()
-    for value in [5000] * 5 + [0] * 20:
-        capture.process(1, _block(value))
-    duplex = DuplexVoice(voice.LocalVoice(), capture, None)
+    sim = RoomSim(gain=0)
+    duplex = build(monkeypatch, sim, engine=voice.LocalVoice())
+    sim.talk(sim.now + 0.2, 0.5)
     assert duplex.listen(1) == "Інше питання"
     transcribe.assert_called_once()
     assert not transcribe.call_args.args[0].exists()
@@ -164,7 +143,7 @@ def test_playback_and_abort_stop_the_mouth(monkeypatch, tmp_path, interrupt):
     def send(packet):
         packets.append(packet)
         if interrupt:
-            capture.active.set()
+            capture.permitted = lambda: False
 
     duplex = DuplexVoice(None, capture, SimpleNamespace(send=send))
     clip = mouth._read_clip(path)
@@ -232,26 +211,22 @@ def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
     cancelled = iter([False, True])
     with pytest.raises(Interrupted):
         mouth._send_on_playback_clock(
-            stream, cues, Mock(), lambda: 1, lambda: next(cancelled)
+            stream, cues, Mock(), 1, lambda: next(cancelled)
         )
 
 
-def test_long_speech_discards_prefix_and_tail_until_silence():
-    capture = _detector()
-    engine = Mock()
-    voice_input = DuplexVoice(engine, capture, None)
-    for _ in range(MAX_FRAMES + 9):
-        capture.process(1, _block(5000))
+def test_long_speech_discards_prefix_and_tail_until_silence(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    sim.talk(sim.now + 0.1, voice.MAX_RECORD_SECONDS + 1)
     with pytest.raises(voice.SpeechTooLong):
-        voice_input.listen(1)
-    engine.transcribe_pcm.assert_not_called()
-    for _ in range(20):
-        capture.process(2, _block(0))
-    assert capture.clips.empty()
-    for value in [6000] * 4 + [0] * 20:
-        capture.process(3, _block(value))
-    pcm, _ = capture.next_clip(1)
-    assert _block(6000) in pcm and _block(5000) not in pcm
+        room.listen(2)
+    room.engine.transcribe_pcm.assert_not_called()
+    sim.talk(sim.now + 2.4, 0.5)
+    started = sim.now
+    assert sim.capture.next_clip(4)
+    assert sim.capture.received >= started + 2.3
+    assert sim.capture.stats.clips == 2
 
 
 def test_frame_uses_microphone_time_before_end_of_prompt(monkeypatch):
@@ -263,39 +238,21 @@ def test_frame_uses_microphone_time_before_end_of_prompt(monkeypatch):
     assert timestamp == pytest.approx(9.96)
 
 
-def test_identity_loss_interrupts_before_taking_a_queued_approval():
-    capture = _detector()
-    capture.permitted = lambda: False
-    capture.clips.put_nowait((1, b"approval", capture.active, False))
+def test_identity_loss_discards_in_progress_approval(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    sim.capture.permitted = lambda: sim.now < 1.8
+    sim.talk(1.2, 1.2)
     with pytest.raises(Interrupted):
-        capture.next_clip(1)
-
-
-def test_owner_change_discards_queued_and_in_progress_approvals():
-    capture = _detector()
-    engine = Mock()
-    engine.transcribe_pcm.return_value = "new question"
-    duplex = DuplexVoice(engine, capture, None)
-    duplex.heard = "yes"
-    duplex.spoken = "private reply"
-    for value in [5000] * 4 + [0] * 20:
-        capture.process(1, _block(value))
-    for _ in range(4):
-        capture.process(2, _block(6000))
-
-    duplex.discard()
-    assert not duplex.heard and not duplex.spoken
-    assert not capture.cancelled()
-    # A clip started before revocation can finish after the new owner wakes.
-    for _ in range(20):
-        capture.process(capture.discard_before + 1, _block(0))
-    for value in [7000] * 4 + [0] * 20:
-        capture.process(capture.discard_before + 2, _block(value))
-    assert duplex.listen(1) == "new question"
-    engine.transcribe_pcm.assert_called_once()
-    pcm = engine.transcribe_pcm.call_args.args[0]
-    assert _block(7000) in pcm
-    assert _block(5000) not in pcm and _block(6000) not in pcm
+        room.listen_for_check(2)
+    assert room.take_sample() is None
+    room.discard()
+    sim.capture.permitted = None
+    sim.talk(3.5, 0.5)
+    room.engine.transcribe_pcm.return_value = "new question"
+    assert room.listen(4) == "new question"
+    assert sim.capture.received >= 3.4
+    room.engine.transcribe_pcm.assert_called_once()
 
 
 def test_identity_loss_silences_real_output_callback_and_stops_mouth(tmp_path):
@@ -332,34 +289,12 @@ def test_identity_loss_silences_real_output_callback_and_stops_mouth(tmp_path):
     player.send.assert_called_once_with(mouth.STOP)
 
 
-def test_onset_before_discard_confirmed_late_does_not_block_idle_timeout():
-    capture = _detector()
-    capture.process(1, _block(5000))
-    duplex = DuplexVoice(Mock(), capture, None)
-    duplex.discard()
-    for value in [5000] * 3 + [0] * 20:
-        capture.process(capture.discard_before + 1, _block(value))
-    assert capture.take() is None
-    assert not capture.cancelled()
-    assert capture.next_clip(0) is None
-
-
-def test_late_short_stop_cannot_interrupt_another_reply(monkeypatch):
-    from concurrent.futures import Future
-
-    from robot_agent import duplex
-
-    pending = Future()
-    launch = Mock(return_value=pending)
-    monkeypatch.setattr(duplex.background, "start", launch)
-    check = duplex._BriefStop(Mock())
-    check.offer(2.0, b"first")
-    assert check.poll(1) == ""
-    check.offer(2.5, b"later")
-    check.offer(2.6, b"latest")
-    assert check.poll(1) == ""
-    launch.assert_called_once()
-    pending.set_result("стоп")
-    assert check.poll(3) == ""
-    assert check.poll(3) == ""
-    launch.assert_called_once()
+def test_expired_window_cannot_seed_a_command_or_extend_the_next_timeout(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    sim.talk(1.9, 0.8)
+    assert room.listen(1) == ""
+    room.discard()
+    assert room.listen(1.5) == ""
+    assert not sim.capture.cancelled()
+    room.engine.transcribe_pcm.assert_not_called()

@@ -19,7 +19,7 @@ class Command:
 # approval flag or executable text. The model has no access to the local results.
 _CONTROLS = {
     "show_help": "Describe available voice commands.",
-    "stop_speech": "Stop speaking and stay active.",
+    "stop_speech": "Acknowledge a stop request silently and stay active.",
     "replay_last_reply": "Repeat the last reply.",
     "sleep": "End the conversation, stay available for wake-up.",
     "exit_agent": "Quit the program completely, only on an explicit request.",

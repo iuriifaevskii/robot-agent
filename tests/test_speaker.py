@@ -95,18 +95,17 @@ class SpeakerTests(TestCase):
         engine = Mock()
         engine.transcribe_pcm.return_value = "a real request"
         voice = DuplexVoice(engine, capture, None)
-        capture.clips.put_nowait((5, b"clean", capture.active, False))
+        capture.next_clip = Mock(side_effect=[b"clean", b"echo", b"fresh"])
+        capture.received = 5
         self.assertEqual(voice.listen_for_check(), "a real request")
         self.assertEqual(voice.take_sample(), b"clean")
         self.assertIsNone(voice.take_sample())
         capture.gate.audible_until = 10
-        capture.clips.put_nowait((9, b"echo", capture.active, False))
-        self.assertEqual(voice.listen_for_check(), "a real request")
+        capture.received = 9
+        self.assertEqual(voice.listen_for_check(single=True), "")
         self.assertIsNone(voice.take_sample())
-        voice.heard = "stop"
-        self.assertEqual(voice.listen_for_check(), "stop")
-        self.assertIsNone(voice.take_sample())
-        capture.clips.put_nowait((12, b"fresh", capture.active, False))
+        engine.transcribe_pcm.assert_called_once_with(b"clean")
+        capture.received = 12
         voice.listen_for_check()
         voice.discard()
         self.assertIsNone(voice.take_sample())

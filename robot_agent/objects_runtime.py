@@ -206,7 +206,7 @@ class ObjectReader:
         check_active: Callable[[], None],
         cue: Callable[[], None],
     ) -> Observation:
-        """Poll on the voice thread so native inference cannot delay local stop."""
+        """Poll on the voice thread to keep checking access during inference."""
         check_active()
         if watch.owner is None or not watch.valid():
             raise Interrupted

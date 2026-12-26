@@ -36,7 +36,7 @@ class SpeakerEvaluationTests(TestCase):
 
     def test_live_rates_separate_overlap_replay_and_short_utterances(self):
         capture = Mock()
-        capture.next_clip.return_value = b"private speech", False
+        capture.next_clip.return_value = b"private speech"
         self.audio.return_value = nullcontext(capture)
         self.model.return_value.sample.side_effect = [
             "private vector",

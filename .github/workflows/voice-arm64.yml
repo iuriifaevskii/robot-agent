@@ -9,8 +9,6 @@ on:
       - robot_agent/face_watch.py
       - robot_agent/pi_camera.py
       - robot_agent/*stt.py
-      - robot_agent/stop_word.py
-      - scripts/setup_stop.py
       - robot_agent/local_controls.py
       - tests/test_local_controls.py
       - robot_agent/speech_session.py

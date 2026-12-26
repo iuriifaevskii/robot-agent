@@ -82,7 +82,7 @@ class Enrollment:
     def check(self) -> None:
         self.verify()
         capture = self.voice.capture
-        if capture.cancelled() or capture.doubtful or not capture.clips.empty():
+        if capture.cancelled():
             raise Interrupted
 
     def _ask(

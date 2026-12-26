@@ -61,7 +61,7 @@ from robot_agent.voice import (
     LocalVoice,
     VoiceError,
 )
-from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop, short_command
+from robot_agent.voice_loop import DEFAULT_WAKE, VoiceLoop
 
 REQUIRED_ENV = ("OPENAI_API_KEY", "OPENAI_MODEL")
 DEFAULT_DATABASE_PATH = "robot-agent.sqlite3"
@@ -834,13 +834,7 @@ def _audio_session(engine, device, route):
         mouth_player(device, _report) as player,
         microphone(config, model, route) as capture,
     ):
-        voice = DuplexVoice(
-            engine,
-            capture,
-            player,
-            lambda text, spoken: short_command(text, spoken, aliases),
-            _report,
-        )
+        voice = DuplexVoice(engine, capture, player, _report)
         voice.eyes = eyes
         voice.fixed = (WAITING, LISTENING, STANDBY)
         try:
@@ -848,7 +842,7 @@ def _audio_session(engine, device, route):
             voice.prepare(WAITING)
         except (Interrupted, VoiceError):
             _report("The waiting cue is not ready yet. Voice will continue.")
-        _report(f"Hands-free audio: {route.aec} echo cancellation.")
+        _report(f"Hands-free audio: turn-taking, {route.aec} echo cancellation.")
         try:
             yield voice, runner, aliases, idle
         finally:
@@ -888,7 +882,7 @@ def _local_controls(language):
     path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
     recognize = load_controls(path, language, _report)
     if recognize:
-        _report("Using Vosk for private voice controls and short stops.")
+        _report("Using Vosk for wake and private voice controls.")
     return recognize
 
 

@@ -30,9 +30,7 @@ class NeckTests(TestCase):
         self.port.write.side_effect = write
         self.port.read.side_effect = acknowledge
         self.link = neck.Link(self.port, self.report)
-        self.capture = Mock(active=Event(), failed=Event(), doubtful=False)
-        self.capture.gate.paused = self.capture.gate.playing = False
-        self.capture.started = self.clock()
+        self.capture = Mock(failed=Event(), utterance=None)
         self.capture.transcribing = False
         self.watch = Mock(owner="speaker")
         self.head = neck.Neck(self.link, self.watch, self.capture)
@@ -58,11 +56,11 @@ class NeckTests(TestCase):
         self.head._tick()
         self.assertEqual(self.actions(), [b"S 0 0", b"M -100 70", b"M 100 -100"])
 
-    def test_interrupt_holds_through_transcription_until_stop_is_processed(self):
+    def test_short_speech_holds_through_transcription_until_stop_is_processed(self):
         self.face(0.9, 0.5)
-        self.capture.active.set()
+        self.capture.utterance = Mock(started=self.clock(), quiet=0)
         self.head._tick()
-        self.capture.active.clear()
+        self.capture.utterance = None
         self.capture.transcribing = True
         self.head._tick()
         self.capture.transcribing = False
@@ -71,15 +69,12 @@ class NeckTests(TestCase):
         self.assertEqual(self.actions(), [b"S 0 0", b"S 0 0"])
 
     def test_long_speech_allows_fresh_face_updates_until_a_clip_is_pending(self):
-        self.capture.active.set()
-        self.capture.segmenter.speech = [b"pcm"]
-        self.capture.segmenter.quiet = 0
-        self.capture.clips.empty.return_value = True
+        self.capture.utterance = Mock(started=self.clock(), quiet=0)
         self.head._tick()
         self.clock.return_value += 1.1
         self.face(0.9, 0.5)
         self.head._tick()
-        self.capture.clips.empty.return_value = False
+        self.capture.utterance.quiet = 1
         self.clock.return_value += 0.2
         self.face(0.5, 0.1)
         self.head._tick()
@@ -108,11 +103,11 @@ class NeckTests(TestCase):
             with self.subTest(cause=cause):
                 self.watch.owner = "speaker"
                 self.capture.failed.clear()
-                self.capture.doubtful = False
+                self.capture.utterance = None
                 self.face()
                 self.head.command("center")
                 if cause == "speech":
-                    self.capture.doubtful = True
+                    self.capture.utterance = Mock(started=self.clock())
                 elif cause == "stale":
                     self.clock.return_value += 0.8
                 elif cause == "owner":

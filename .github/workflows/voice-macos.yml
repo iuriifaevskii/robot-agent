@@ -10,8 +10,6 @@ on:
       - tests/test_duplex.py
       - robot_agent/duplex.py
       - robot_agent/voice_loop.py
-      - robot_agent/stop_word.py
-      - scripts/setup_stop.py
       - robot_agent/local_controls.py
       - robot_agent/speech_session.py
       - tests/test_local_controls.py
