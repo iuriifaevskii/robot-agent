@@ -56,7 +56,7 @@ flowchart TD
     Wake["Deliberate wake"] --> Access{"Verified owner?"}
     Match --> Access
     Access -->|Yes| Agent["Open owner's conversation"]
-    Access -->|No| Prompt["Local setup or refusal"]
+    Access -->|No| Prompt["Profile setup or refusal"]
 ```
 
 After verification, an on-demand object query can pass a label and confidence
@@ -110,7 +110,7 @@ robot_agent/
   chat.py       shared chat turns, context, usage accounting and persistence
   voice.py      optional local recording, transcription, synthesis and playback
   voice_loop.py shared voice interaction, wake and confirmation prompts
-  speech_session.py  per-encounter opt-in, STT routing and cancellation
+  speech_session.py  per-encounter notice or opt-in, STT routing and cancellation
   local_controls.py  optional Ukrainian Vosk recognizer for local controls
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
@@ -118,7 +118,7 @@ robot_agent/
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
-  onboarding.py face consent, name confirmation and enrollment checks
+  onboarding.py profile notice, name validation and enrollment checks
   greeting.py   per-user greetings and a trusted terminal name preference
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
   commands.py   application-owned choices, confirmation and action handlers
@@ -132,7 +132,7 @@ robot_agent/
   pipewire.py   check the Pi echo cancellation graph
   detection.py  local Silero VAD, segmentation and playback echo reference
   speaker_cli.py  optional operator enrollment and removal
-  speaker_enrollment.py  local consent, prompted voice samples and challenge
+  speaker_enrollment.py  local voice enrollment, prompted samples and challenge
   speaker.py    local speaker segmentation and one-to-one verification
   speaker_store.py  encrypted, versioned per-owner voice references
   spoken.py     fixed spoken phrases and parsing of short spoken answers
@@ -179,10 +179,17 @@ opens text chat and the Pi launcher uses hands-free voice. Python reads
 weights before listening. A missing prerequisite stops startup. Setting
 `AGENT_SPEAKER_VERIFICATION=0` blocks profiles with an enrolled voice.
 
+Robot mode defaults to `AGENT_VOICE_CONFIRMATIONS=0` for a private device
+with informed participants. It announces data use and acts on clear requests.
+Recognition errors and nearby voices can cause uploads or changes without
+another check. Set `AGENT_VOICE_CONFIRMATIONS=1` for explicit spoken
+permission, setup confirmations and approval prompts. This setting leaves
+terminal and development voice behavior unchanged.
+
 On Pi 5, the [one-time installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
 enables a lingering systemd user service. It waits for default PipeWire input
 and output, runs the same voice CLI in hands-free mode from the checkout and
-retries failures after 15 seconds. A confirmed exit ends that process until
+retries failures after 15 seconds. A requested exit ends that process until
 the next boot or manual start. Model installation happens only during setup.
 The hands-free player retries an unavailable serial mouth before a later reply.
 
@@ -285,15 +292,17 @@ candidates the rest of that reply plays without voice interruption.
 
 `AGENT_STT_PROVIDER=local` selects Whisper. In robot mode, `openai` or
 `elevenlabs` selects a primary recognizer for eligible clips. The robot names
-the service and warns about possible retention. A local, fresh opt-in is
-required once per encounter. For a clearly unknown face, request permission
-before face setup so that profile consent, the name and its confirmation
-can use the selected service. For a known user, verify identity first.
-Loss of identity, goodbye or «Тільки локально» ends permission.
+the service, warns about possible retention and explains how to stop uploads
+once per encounter. By default the notice requires no reply. Strict mode
+requires a fresh local opt-in. For a clearly unknown person, give the notice before
+face setup so the name can use the selected service. For a known user,
+verify identity first. Stop uploads on loss of identity, goodbye or
+«Тільки локально». The local wake phrase «Робот, тільки локально» skips
+uploads for that encounter. A new wake starts a new encounter.
 
 ```mermaid
 flowchart TD
-    Clip["Completed microphone clip"] --> Route{"Permitted step and valid consent?"}
+    Clip["Completed microphone clip"] --> Route{"Cloud active for this step?"}
     Route -->|No| Local["Local recognition"]
     Route -->|Yes| Check{"Identity and clip still valid?"}
     Check -->|No| Drop["Discard"]
@@ -311,10 +320,10 @@ flowchart TD
 Route by the current dialogue step and audio timing **before** transcription.
 A successful cloud turn never runs Whisper. Silence, superseded audio and lost
 identity cannot trigger a second attempt. For unclear consent, request a
-fresh answer when that step permits it.
-Local code validates replies and authorizes any change.
+fresh answer when that step permits it. Local code validates replies and
+authorizes any change.
 
-Standby, activation, cloud permission, voice enrollment, spoken codes,
+Standby, activation, strict cloud permission, voice enrollment, spoken codes,
 protected approvals and possible playback echo stay on device. In Ukrainian
 cloud mode the optional Vosk model handles local controls. Whisper covers
 missing controls and offline conversation. Playback interruption uses local
@@ -344,12 +353,13 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
   stored. The face CLI and registered voice share `face_references` for
   encrypted templates. `speaker_references` optionally links one encrypted
   voice template to each face. `voice_encounters` holds each user's last
-  verified wake time and optional greeting name.
+  verified wake time and optional greeting name. Cloud STT adds daily
+  attempted sample and request counts per provider in `stt_usage`.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
 - Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
   not by a token threshold. The rolling summary covers turns outside the history
-  window. Only explicit `/exit --summarize` or its confirmed voice equivalent
+  window. Only explicit `/exit --summarize` or its spoken equivalent
   requests a final summary. Then
   it covers all uncovered saved turns, at most once, and only with enough new turns.
   Nothing detects the end of a session automatically.
@@ -461,7 +471,7 @@ skips only the excerpt.
 ### Background summaries
 
 Registered voice skips background summary jobs to keep provider work within
-the verified encounter. Existing summaries and the confirmed final summary
+the verified encounter. Existing summaries and a requested final summary
 remain available when summaries are enabled.
 
 At most one summary runs at a time, on a worker thread with its own event loop
@@ -583,8 +593,8 @@ decides whether to execute it after the original model run ends.
    quoted or negated instructions and spoken slash syntax. Clarify ambiguity.
 3. Use trusted context for user and session IDs. Resolve “the second one”
    against a short, current list of permitted choices. Keep private lists and
-   draft text local. Never treat their content as instructions. Selection
-   alone cannot approve a change.
+   draft text local. Never treat their content as instructions. A choice can
+   resolve a target only within the user's current request.
 4. Dispatch at most one action per utterance. Deduplicate repeated calls and
    never retry a side effect after a failed response. Use the handler result
    for feedback. Preserve complete model tool exchanges and usage accounting.
@@ -592,13 +602,14 @@ decides whether to execute it after the original model run ends.
    in its original session before switching context. A control action such as
    exit must not wait for another model response.
 
-The confirmation column applies to speech. Profile tools require explicit
+The last column describes ordinary `--voice` and strict robot mode
+(`AGENT_VOICE_CONFIRMATIONS=1`). Profile tools require explicit
 `AGENT_VOICE_PROFILES=1` on a trusted device. This gives anyone within earshot
 local profile administration rights. Other commands act on the active profile.
 Registered voice ignores this flag and disables these development profile tools.
 Enrollment and profile linking must follow the local identity checks below.
 
-| CLI equivalent | Tool | Example after activation | Ask first? |
+| CLI equivalent | Tool | Example after activation | Ask first in strict mode? |
 | --- | --- | --- | --- |
 | `/help` | `show_help` | Що ти вмієш? | No |
 | `/time` | `current_local_time` | Котра година? | No |
@@ -621,8 +632,17 @@ Enrollment and profile linking must follow the local identity checks below.
 
 #### Confirmation belongs to the application
 
-A protected tool returns a proposal. Keep one expiring, single-use request in
-memory bound to the user, session, action, target and exact arguments. Speak
+In default robot mode, act once on an explicit, unambiguous request after
+checking ownership, current arguments and the selected target. This covers
+memory changes, starting or resuming sessions, discarding drafts and
+summarizing on exit. Speak the outcome and never retry a change automatically.
+Clarify an ambiguous selection. A model proposal alone cannot authorize
+a destructive action or an object check. Voice enrollment requires an
+explicit request and still includes local samples and a challenge.
+
+In strict mode and development voice, a protected tool returns a proposal.
+Keep one expiring, single-use request in memory bound to the user, session,
+action, target and exact arguments. Speak
 the proposed change and ask for approval. Only successful playback opens a
 ten-second window for a separate local yes or no (Ukrainian or English).
 No Enter, wake phrase or model round is required. A model cannot supply
@@ -661,8 +681,9 @@ never trigger a paid summary.
   transcripts by default.
 - Keep camera frames, biometric references and voice enrollment samples local.
   Exclude them from chat, history, prompts and logs. Never retain raw media
-  on the device. With separate spoken permission a speech provider can
-  receive face setup replies including the name and retain those recordings.
+  on the device. A configured speech provider can receive and retain face
+  setup replies including the name after the notice. Strict mode requires
+  separate spoken permission first.
 - Model output must never go directly to a shell, arbitrary network call or actuator.
   Tools and local actions use an allowlist, validated arguments and trusted application
   context. Arduino enforces movement bounds and safe link-loss behavior independently.
@@ -681,23 +702,24 @@ owns the verified user, SQLite and conversation state.
    silently update a reference from camera observations.
 2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake,
    use five consistent samples to identify one person. Only a clearly unknown
-   face can enter setup. Offer cloud STT separately if configured. Ask for
-   profile consent, read back a single name and require a second confirmation.
-   Wait out the speaker echo before signalling
-   readiness. Only fresh, unambiguous replies count. For missed or unclear
-   input, repeat just that question once while the same face stays verified.
+   face can enter setup. Announce configured cloud STT first. Explain local
+   storage of the name and encrypted face reference. Ask for one name. In
+   strict mode also ask for profile consent and confirm the name aloud.
+   Wait out the speaker echo before signalling readiness. Only fresh,
+   unambiguous replies count. For missed or unclear input, repeat just that
+   question once while the same face stays verified.
    A refusal or loss of the face ends setup. Collect fresh samples and commit the new
    profile and encrypted reference together. A name never links an account.
 3. **Refuse locally.** If the person declines, the retry fails or the camera
    loses the face, discard pending samples and speech. Give one brief,
    cause-specific explanation and return to standby. Do not create a chat,
-   draft or memory. A consented transcription may already have been sent.
+   draft or memory. A transcription request may already have been sent.
 4. **Bind one owner (#141–#143).** For an enrolled voice, require a
    [speaker match](#local-speaker-verification) before opening the selected
    session or greeting by name. For these profiles, a wake word alone
    triggers a neutral prompt for a full sentence. Profiles without a voice
-   reference keep their existing greeting on wake. Offer optional cloud
-   recognition only after verification for a returning user.
+   reference keep their existing greeting on wake. Announce configured
+   cloud recognition only after verification for a returning user.
    Use the previous verified wake time and preferred name for greetings.
    Dispatch a known user's verified one-breath request once, skipping the
    greeting. Discard requests that preceded enrollment.
@@ -714,20 +736,22 @@ owns the verified user, SQLite and conversation state.
 ### Local speaker verification
 
 [Voice enrollment](docs/local-speaker.md#enroll-during-a-conversation)
-is optional and separate from face consent. With speaker checks enabled
-and both models installed, offer it once after enrolling a new face.
-A verified user can also request it at wake or mid-conversation.
-A local phrase or a model proposal can open only the consent dialogue.
-The face match supplies the owner. Declining leaves the
-face-only profile usable.
+is optional. By default, start only on a verified user's explicit request
+at wake or mid-conversation. Explain local storage and proceed to the sample
+prompts. In strict mode, offer enrollment once after enrolling a new face
+if both speaker models are installed and enabled. Require separate voice
+consent in that mode. The face match supplies the owner. Cancelling leaves
+the face-only profile usable.
 
-Reuse the active camera and microphone. After consent, collect three fresh
+Reuse the active camera and microphone. Collect three fresh
 samples and check a new spoken confirmation code against the resulting
 speaker reference. Keep setup answers and samples out of provider requests,
 history, drafts and replay. Interruptions or loss of the linked face cancel
 enrollment. Recheck access through commit and insert only if the original
 face link is still current and no voice reference exists. Apply the new
-check before the next turn in the same session.
+check before the next turn in the same session. Keep the first turn after
+voice capture local to catch late samples. If voice enrollment times out,
+keep transcription local for the rest of the encounter.
 
 AES-GCM binds the encrypted reference to its format, owner and model
 pipeline under the local key. The trusted terminal still supports enrollment
@@ -743,13 +767,14 @@ The pyannote model checks segmentation. WeSpeaker compares one speaker
 embedding with the stored reference by cosine similarity. Both run on CPU.
 [Trial thresholds](robot_agent/speaker.py) require calibration on each device.
 
-Check each request and approval before dispatch. For an enrolled voice, each
-proposed change asks for a fresh three-digit code. Only a timely verified
-response with those digits becomes a local approval. The code is cleared on
+Check each request and approval before dispatch. In strict mode with an
+enrolled voice, each proposed change asks for a fresh three-digit code.
+Only a timely verified response with those digits becomes a local approval.
+The code is cleared on
 return or interruption and stays out of chat history. A rejection ends the
 encounter and requires a fresh wake. Model failure, incompatible templates
 and changed references block access. Local stop stays available. Biometric references stay local.
-An opted-in query may send the same verified conversational audio to the
+With cloud STT active, a query can send the same verified audio to the
 speech provider. The chat model receives text. No voice can choose a profile,
 restore a missing face match or authorize a handover.
 
@@ -779,8 +804,9 @@ rest of the conversation available.
   the application checks the original utterance, access and cancellation.
   The transcript selects the stricter hand check. A strong invitation
   like «Дивись, що я купив» requires a local observation or clarification.
-  If the agent proposes a look without a clear visual cue, ask aloud
-  before collecting images. A replay or draft retry cannot trigger another
+  A model suggestion without a clear visual cue cannot start an observation.
+  In strict mode the robot can ask for approval before collecting images.
+  A replay or draft retry cannot trigger another
   observation.
 - For 15 seconds the conversation can hold the owner, session, question
   type and one tentative category from the detector vocabulary. «А зараз?»
@@ -793,7 +819,7 @@ rest of the conversation available.
   local detector reply goes to the model.
 - Interruption, loss of identity, unrelated turns, sleep and changing
   sessions clear the reference. A correction does not save a fact. An
-  explicit request uses the person's own words and the usual confirmation.
+  explicit request uses the person's own words and the current confirmation policy.
 
 | Task | Mac, ONNX Runtime CPU | Pi 5, HailoRT on Hailo-8L |
 | --- | --- | --- |

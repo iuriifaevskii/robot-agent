@@ -36,6 +36,14 @@ class SpeechSession:
     voice: "DuplexVoice"
     busy: Event = field(default_factory=Event, init=False, repr=False)
 
+    def notice(self, *, new: bool) -> str:
+        name = _DESTINATIONS[self.client.provider]
+        clips = "Ім'я й репліки" if new else "Репліки й команди"
+        return (
+            f"{clips} розпізнає {name} і може зберігати записи. "
+            "Для вимкнення скажи «Тільки локально»."
+        )
+
     def consent(self, verify: Callable[[], None], check_voice) -> bool:
         """Only a fresh, locally confirmed answer can enable uploads."""
         name = _DESTINATIONS[self.client.provider]
@@ -44,7 +52,7 @@ class SpeechSession:
                 f"Дозволяєш надсилати до {name} аудіо твоїх реплік, "
                 "зокрема команд та імені під час реєстрації? "
                 "Сервіс може зберігати записи. Дозвіл діє до кінця розмови. "
-                "Для згоди скажи «Так, я згоден» або «Так, я згодна»."
+                "Для згоди скажи «Так, я згоден» чи «Так, я згодна»."
             )
             capture = self.voice.capture
             after = time.monotonic()

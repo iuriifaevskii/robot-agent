@@ -1,4 +1,4 @@
-"""Local, explicit enrollment for one stable face. No session or provider access."""
+"""Enroll one stable face after the person supplies a name."""
 # Ukrainian consent, names and stop words.
 # ruff: noqa: RUF001
 
@@ -17,9 +17,14 @@ _EXPLANATION = (
     "і зашифрований шаблон обличчя. Відповідай після короткої паузи. "
 )
 _CONSENT = "Погоджуєшся створити профіль?"
+_NOTICE = "Збережу на пристрої твоє ім'я й зашифрований шаблон обличчя. "
 _NAME = "Як тебе називати? Скажи лише ім'я."
 _RETRY_CHOICE = "Після паузи скажи «Так, погоджуюся» або «Стоп, стоп, стоп»."
 _RETRY_NAME = "Повтори, будь ласка, через пів секунди після запитання."
+_NOT_NAME = re.compile(
+    r"привіт|добре|окей|дякую|слухаю|повтори|зачекай|робот|robot|hello|ok|okay",
+    re.IGNORECASE,
+)
 INTERRUPTED = "Реєстрацію перервано. Поклич мене ще раз і дочекайся кінця запитання."
 _DECLINED = "Enrollment not confirmed."
 _NAME_PREFIX = re.compile(r"^(?:мене звати|я|my name is)\s+", re.IGNORECASE)
@@ -73,7 +78,7 @@ def preferred_name(answer: str) -> str:
         not valid
         or declined(name)
         or confirms(name)
-        or name.casefold() in {"робот", "robot"}
+        or _NOT_NAME.fullmatch(name)
     ):
         raise PreviewError(_DECLINED)
     return name
@@ -110,6 +115,7 @@ def enroll_by_voice(
     *,
     expected: list[tuple[str, str, bytes]],
     cancelled: Callable[[], bool] | None = None,
+    confirmations: bool = True,
 ) -> UserProfile:
     """Create a new ID only. Linking an existing account requires the local CLI."""
     from robot_agent.face_store import FaceVault
@@ -127,9 +133,13 @@ def enroll_by_voice(
         finally:
             guard()
 
-    _question(guarded_ask, _CONSENT, intro=_EXPLANATION)
-    name = _question(guarded_ask, _NAME, name=True)
-    _question(guarded_ask, f"Запам'ятати тебе під іменем {name}?")
+    if confirmations:
+        _question(guarded_ask, _CONSENT, intro=_EXPLANATION)
+    name = _question(
+        guarded_ask, _NAME, intro="" if confirmations else _NOTICE, name=True
+    )
+    if confirmations:
+        _question(guarded_ask, f"Запам'ятати тебе під іменем {name}?")
     samples = watch.samples()
     guard()
     vault = FaceVault(key_directory(), create=not expected)

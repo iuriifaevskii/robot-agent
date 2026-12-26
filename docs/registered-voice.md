@@ -5,9 +5,13 @@ Say «Робот» to open the camera and check one face locally. No profile is
 selected before verification. Ordinary `--voice` and text mode use the
 development profile. The Pi launcher defaults to ordinary voice.
 
-**Limits.** A photo or video can fool the camera. With face checks alone,
-someone outside the frame can speak or confirm a change while your face is
-visible. [Optional local speaker verification](local-speaker.md) compares each
+**Use the default on a private device with informed participants.** The
+robot can create a profile from a spoken name and delete data on a clear
+request without asking for a second answer. With cloud recognition enabled,
+audio can leave the device after a spoken notice. A misheard command can
+change data. A photo or video can fool the camera. With face checks alone,
+someone outside the frame can give commands while your face is visible.
+[Optional local speaker verification](local-speaker.md) compares each
 request with the visible person's voice reference. A recording can still
 fool it. Keep sensitive actions behind separate authorization. Device
 calibration and Pi 5 validation remain open.
@@ -46,9 +50,9 @@ export OPENAI_API_KEY='' OPENAI_MODEL='' AGENT_STT_PROVIDER=local
 
 **New person.** For optional voice enrollment, run
 `bash scripts/setup-speaker.sh` once before [starting the agent](#start).
-The spoken setup creates a new profile and face reference with consent.
-Saying an existing name cannot restore or link an account. Voice enrollment
-has its own consent prompt.
+The robot explains that it will store your name and an encrypted face
+template locally. Give one name to create a new profile. Saying an existing
+name cannot restore or link an account. Voice enrollment is a separate step.
 
 **Existing profile.** To keep history from the development account, use its
 original database. In a trusted terminal, check the exact ID and enrollment
@@ -71,7 +75,7 @@ name can serve as the default. The robot skips generic names like `Local user`.
 **Optional voice check.** Install the speaker models once as described
 above. Say «Робот, запам’ятай мій голос» and follow the
 [spoken enrollment steps](local-speaker.md#enroll-during-a-conversation).
-The robot checks requests and approvals immediately after enrollment.
+The robot checks the speaker on the next request after enrollment.
 
 **Optional object questions.** Install [YOLOv8s and pose](local-objects.md)
 to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
@@ -79,11 +83,12 @@ camera stays under the face worker's control. Local stop remains available.
 
 ## Start
 
-Set the mode once in the project `.env`. The three feature flags below
-default to `1` when omitted.
+Set the mode once in the project `.env`. The remaining entries show the
+robot mode defaults.
 
 ```dotenv
 AGENT_MODE=robot
+AGENT_VOICE_CONFIRMATIONS=0
 AGENT_FACE_RECOGNITION=1
 AGENT_SPEAKER_VERIFICATION=1
 AGENT_OBJECT_RECOGNITION=1
@@ -95,11 +100,12 @@ From the project root, start the robot the same way every time.
 .venv/bin/python -m robot_agent
 ```
 
-Say «Робот, привіт, давай поговоримо». Once identified, speak normally
-until goodbye or the idle timeout. A new person can give consent and a
-name aloud. With both speaker models installed and verification enabled,
-the robot then offers to enroll the voice. Linking a development account
-or removing a voice still requires a trusted terminal.
+Say «Робот». For a new face, wait for the explanation and name prompt.
+Say «Юра» once and stay in view. No «Так» or name confirmation is needed.
+Say «Стоп» to cancel. Without a clear name and one stable face the robot
+cannot create a profile. Once identified, speak normally until goodbye or
+the idle timeout. To enroll a voice, ask «Запам’ятай мій голос». Linking a
+development account or removing a voice still requires a trusted terminal.
 
 The face check is required. Turning off speaker verification blocks people
 who enrolled a voice. Turning off object recognition or omitting the detector
@@ -113,6 +119,21 @@ Robot mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
 voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
 to a nonnegative index (default `0`). For the standalone face tool, pass
 the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
+
+## When the robot asks again
+
+With `AGENT_VOICE_CONFIRMATIONS=0`, a clear request runs once and the robot
+reports the result. This includes saving, editing and deleting memories,
+starting or resuming a conversation, discarding a draft and requesting a
+final summary. A final summary can cost a chat request. When several facts
+match, specify which one you mean. A model suggestion alone cannot authorize
+a deletion or start the camera check for an object.
+
+Set `AGENT_VOICE_CONFIRMATIONS=1` and restart for separate spoken permission
+to upload audio, create a profile and confirm the name. This also restores
+the optional voice enrollment offer after face setup and approval prompts
+before changes. An enrolled speaker confirms changes with a fresh code.
+Text chat and ordinary `--voice` keep their existing behavior.
 
 ## Optional cloud recognition
 
@@ -148,7 +169,7 @@ AGENT_STT_TIMEOUT_SECONDS=5
 ### Use a small Ukrainian recognizer for local controls
 
 With a cloud provider selected, run this once from the project root to use
-Vosk for Ukrainian wake detection, cloud permission, playback controls and
+Vosk for Ukrainian wake detection, strict approvals, playback controls and
 other private prompts.
 
 ```bash
@@ -161,34 +182,42 @@ Without this optional model the local steps use Whisper. Keep Whisper
 installed for offline conversations and fallback. Piper still speaks every
 reply locally. Measure latency and memory on the target Pi before deployment.
 
+Run `.venv/bin/python -m eval.voice_smoke --controls` to check the default
+Vosk model with synthetic Ukrainian wake, approval, refusal, opt-out and
+stop phrases. Review each result. A successful exit can include missed words.
+
 ### What the provider hears
 
 1. Start with `.venv/bin/python -m robot_agent` or restart the configured Pi
    service. Say «Робот» and wait. The wake phrase, including any question in
-   the same breath, is transcribed locally.
-2. The robot names the provider and asks permission for this encounter. For
-   a new face it asks **before profile setup**. For a returning user it asks
-   after local identity checks. Answer the cloud question separately from
-   the question about saving a profile. Say «Так, я згоден» or «Так, я згодна»
-   to opt in. A missing or unclear answer keeps recognition local. With a
-   linked voice, permission also requires a local speaker match.
-3. After opt-in, each eligible recording goes straight to the provider.
-   **No Whisper pass runs first.** This includes your answers during face
-   setup, your spoken name, its confirmation and ordinary requests. Camera
-   frames, face and voice templates, voice enrollment samples, spoken codes
-   and approval replies for protected actions stay on the device.
-4. Say «Тільки локально» to disable uploads for the rest of this encounter.
-   A fresh command, including «Стоп» or this opt-out, can itself reach the
-   provider before the robot knows its meaning. Interruptions during
-   playback are detected locally. Goodbye or loss of identity clears
-   permission. Set `AGENT_STT_PROVIDER=local` and restart for local speech
-   recognition on every wake.
+   the same breath, is transcribed locally. To keep this encounter local
+   from the start, say «Робот, тільки локально» in one breath and listen
+   for the local recognition cue.
+2. Before uploading audio, the robot names the service, warns it may keep
+   recordings and explains how to turn it off. For a new face the notice
+   comes **before the name prompt**. Returning users hear it after identity checks.
+   By default no «Так» is needed. With `AGENT_VOICE_CONFIRMATIONS=1`, the
+   robot instead asks for permission locally. Say «Так, я згоден» or
+   «Так, я згодна» to allow uploads. A missing or unclear answer keeps STT
+   local. An enrolled voice must also match.
+3. Eligible recordings go straight to the provider. **Whisper does not run
+   first.** This includes your spoken name, other face setup answers and
+   ordinary requests. Camera frames, face and voice templates, voice
+   enrollment samples, spoken codes and protected action approvals stay
+   on the device. The first turn after voice capture also stays local to
+   catch late samples. A voice enrollment timeout keeps STT local.
+4. Say «Тільки локально» to stop subsequent uploads. At the first name
+   prompt in default mode, this lets you give your name locally when the
+   robot asks again. During strict face setup it cancels enrollment.
+   A fresh command, including «Стоп» or the opt-out itself, can reach the
+   provider before the robot knows its meaning. Playback interruptions
+   are detected locally. A fresh wake can enable uploads again. Set
+   `AGENT_STT_PROVIDER=local` and restart to keep all recognition local.
 
-Only robot mode uses cloud STT. Ordinary `--voice` keeps recognition local.
-Use a private room. Nearby voices can enter a clip even when only one face
-is visible. Check the selected service's retention policy before consenting.
-An upload already sent cannot be withdrawn by cancelling or declining
-profile creation.
+Only robot mode uses cloud STT. Check the service's retention policy and
+tell everyone in the room before enabling it. Nearby voices can enter a
+clip even when only one face is visible. Cancelling profile creation or
+ending the conversation cannot recall an upload already sent.
 
 ### Fallback and cost
 
@@ -241,30 +270,32 @@ the project root if you previously changed it to 96.
 AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent
 ```
 
-After a face setup question, a choice prompt or the separate request for
-voice consent, the first reply can start after three speech frames (96 ms
-at the defaults). An answer that overlaps the enrollment prompt
-or its echo cannot approve anything. During playback, a possible interruption
-must meet the stricter [speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
+In the default robot setup **say your name** when asked. A bare «Так» is
+not a name. Keep one face in view. Wait about half a second after the
+question or watch for `Face setup: listening.` in the terminal. If the
+answer is unclear, repeat the name when prompted. Say «Стоп» to cancel.
 
-Keep one face in view. After each question, wait about half a second or
-watch for `Face setup: listening.` in the terminal. Say «Так, погоджуюся»,
-give one name when asked, then repeat «Так, погоджуюся» only if the robot
-reads it back correctly. «Так, я згоден», «Так, я згодна» and a clearly
-recognized «Так» also work. A missed or unclear answer gets one more
-attempt at that step. Say «Стоп, стоп, стоп» to decline if the recognizer
-struggles with a short «Ні».
+With `AGENT_VOICE_CONFIRMATIONS=1`, say «Так, погоджуюся» for profile
+creation, give one name and agree to the read-back only if correct.
+«Так, я згоден», «Так, я згодна» and a clearly recognized «Так» also work.
+A missed or unclear setup answer gets one more attempt at that step.
+
+After a face setup question, choice prompt or strict consent prompt, the
+first reply can start after three speech frames (96 ms at the defaults).
+An answer that overlaps the prompt or its echo cannot count. During
+playback, a possible interruption must meet the stricter
+[speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
 
 | What you see or hear | What to try |
 | --- | --- |
 | `no speech detected` | Check microphone input and try the longer phrase. |
 | `possible speaker echo` or `speech started before the prompt ended` | Wait for the listening cue and answer again. Lower speaker volume if this keeps happening. |
-| `no words recognized` or `reply timed out` | Use a longer, clear confirmation as soon as listening starts. |
+| `no words recognized` or `reply timed out` | Answer the current question as soon as listening starts. For a name try «Мене звати Юра». |
 | `local transcription failed` | Check the local Whisper setup with `python -m eval.voice_smoke --duplex`. |
-| The robot asks you to stay alone in frame | Face the camera in even light and say «Робот» again. The previous consent is discarded. |
+| The robot asks you to stay alone in frame | Face the camera in even light and say «Робот» again. Setup starts over. |
 
 These diagnostics omit the transcript, name and audio. The optional
-speaker check after face enrollment has its own consent and sample rules.
+speaker check after face enrollment has its own sample and code checks.
 
 For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
 It generates Ukrainian replies with Piper and shows how the default
@@ -276,11 +307,10 @@ or pronunciation.
 
 ## Manual checks
 
-For the first five checks use `AGENT_STT_PROVIDER=local` and face checks
-alone. With an enrolled voice,
+For the first five checks use `AGENT_STT_PROVIDER=local`,
+`AGENT_VOICE_CONFIRMATIONS=0` and face checks alone. With an enrolled voice,
 «Робот» prompts for a longer phrase before personal access. Try «Робот,
-привіт, давай поговоримо» for a greeting. To approve a change, repeat
-«Підтверджую код» and the three requested digits. See the
+привіт, давай поговоримо» for a greeting. See the
 [speaker test cases](local-speaker.md#talk-to-the-robot).
 
 1. **Standby and refusal.** Look at the camera in silence. Expect no greeting.
@@ -289,25 +319,22 @@ alone. With an enrolled voice,
    answer «Ні» or stay silent through both attempts. Check `face_cli profiles`
    afterwards. No new user or chat should appear.
 2. **New enrollment.** Say «Робот, котра година?» with a single unknown face.
-   Wait for each prompt to finish. Answer «Так», give one name, then confirm
-   the spoken name with «Так». If it sounds wrong, say «Ні» and start over
-   with a fresh wake. Stay in view for five new face samples. If offered
-   voice enrollment, say «Ні» to continue this face-only trial. The
-   original question is discarded. Ask it again without the wake word.
-   On the next wake, expect no repeated offer.
+   After the notice, give one name and stay in view for five new face
+   samples. Expect no read-back question or voice enrollment offer.
+   The original question is discarded. Ask it again without the wake word.
 3. **Return.** Say «До побачення», then wake the robot with «Робот» alone.
    Expect one local greeting or a short «Слухаю.» on a quick return.
    The first wake with the preference above gives «Привіт, Юро!». The time
    since the last verified wake survives restart. After another goodbye,
    try «Робот, котра година?» as a known user. Expect the time once, with
    no greeting. Try «Повтори відповідь» while still verified.
-4. **Loss.** Start «Запам’ятай, що я люблю каву». Leave the frame during
-   confirmation or have another consenting person enter. Playback should
-   stop. The same known user can resume by re-verifying within three seconds.
-   A late «Так» must have no effect. Check that replay is empty. Repeat with
-   a longer absence or a different known person. Expect standby and a new
+4. **Loss.** Ask «Що ти вмієш?». Leave the frame during the reply or
+   have another consenting person enter. Playback should stop. The same
+   known user can resume by re-verifying within three seconds. Check that
+   replay is empty. Repeat with a longer absence or a different known person.
+   Expect standby and a new
    wake. Silence for `AGENT_IDLE_SECONDS` also ends the encounter.
-5. **Isolation.** Save a harmless fact and confirm it while alone. After
+5. **Isolation.** Save a harmless fact and listen for the result. After
    goodbye, let a second consenting user wake the robot and ask «Що ти
    пам’ятаєш?». They should hear only their own facts. Return as the first
    user and check again. Neither user should inherit pending approvals,
@@ -316,11 +343,14 @@ alone. With an enrolled voice,
    away while waiting for a chat answer and again during playback. Expect
    no late reply or automatic retry. A completed turn can already be in
    history. Cancellation cannot undo a request sent to the provider.
-7. **Optional cloud setup check.** Use a new test profile and a consenting
-   speaker. Decline cloud recognition, then finish face setup locally.
-   Repeat in a fresh database with permission. Check the provider diagnostic
-   for each face setup reply, including the name. After setup, say
-   «Тільки локально» and verify that the next question stays local for STT.
+7. **Optional cloud setup check.** With a consenting speaker and the
+   selected provider, expect one disclosure before the name prompt.
+   Check the provider diagnostic for the name. Say «Тільки локально» and
+   verify the next question stays local for STT.
+8. **Strict mode.** Set `AGENT_VOICE_CONFIRMATIONS=1` and restart. Decline
+   cloud recognition, then complete profile setup locally. Verify the
+   name is read back before saving. Decline a proposed memory change and
+   check that nothing was saved.
 
 Press **Ctrl+C** to quit. To remove a reference from the selected database,
 use `python -m robot_agent.face_cli forget --user-id local-user` with the exact
@@ -337,12 +367,12 @@ voice reference is encrypted too. See [key storage and
 removal](local-faces.md#what-stays-on-the-device). Chats, facts and greeting
 preferences in SQLite do not share the template encryption.
 
-Wake, cloud permission, biometric matching and greetings run locally. With
-explicit opt-in, the speech service can receive face setup replies and
+Wake, strict cloud permission, biometric matching and greetings run locally.
+When enabled, the speech service can receive face setup replies and
 conversational audio and retain them under its own policies. SQLite stores
 daily STT counters by provider. Chat can send
 transcribed text and selected context to OpenAI. For a related follow-up,
 this can include the [recent object category](local-objects.md#what-runs)
 during a 15-second window. Registered voice skips
-background summaries. Existing summaries and an explicitly confirmed final
+background summaries. Existing summaries and an explicitly requested final
 summary remain available when enabled.

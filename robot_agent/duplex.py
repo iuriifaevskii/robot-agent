@@ -343,7 +343,9 @@ class DuplexVoice:
                 return self.controls(pcm)
             except TranscriptionError:
                 self.report("Local controls failed, using Whisper.")
-        return self.engine.transcribe_pcm(pcm, prompt)
+        if prompt:
+            return self.engine.transcribe_pcm(pcm, prompt)
+        return self.engine.transcribe_pcm(pcm)
 
     def listen(
         self,

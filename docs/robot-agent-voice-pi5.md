@@ -32,7 +32,9 @@ requires a working local face setup. The installer covers audio and both
 serial controllers. Camera Module 3 and Hailo-8L integration still need Pi validation.
 Check registered startup with `./scripts/pi.sh run` before enabling it at
 boot. A missing face setup stops startup. The service rejects `text` mode
-because it runs without a terminal. For
+because it runs without a terminal. On a private device, robot mode defaults
+to immediate changes on clear requests. For separate spoken approvals set
+`AGENT_VOICE_CONFIRMATIONS=1`. For
 [cloud recognition](registered-voice.md#optional-cloud-recognition), install
 the optional Ukrainian Vosk controls separately in the voice environment.
 Compare wake latency and peak memory on the Pi with the camera running.
@@ -65,7 +67,7 @@ started, say “Робот, котра година?” and listen for the local
 Try booting with the mic unplugged, reconnect it and repeat the test. The
 service retries missing audio and process failures every 15 seconds. The
 microphone stays open in standby. Ordinary conversation can use paid API
-calls. A confirmed voice exit stops listening until the next start or boot.
+calls. A voice exit stops listening until the next start or boot.
 
 From the checkout, use these commands as the same account:
 
@@ -313,6 +315,10 @@ within earshot can issue commands or cause paid text requests. Wake-up and confi
 
 ### Try it
 
+These checks use ordinary `--voice`. In [robot mode](registered-voice.md#when-the-robot-asks-again)
+a clear request saves or deletes a fact immediately by default. Use
+`AGENT_VOICE_CONFIRMATIONS=1` to test approval prompts in robot mode.
+
 1. Say «Робот» and wait for «Слухаю», then «Котра година?». Try «Робот, котра
    година?» without a pause. Follow up with «Повтори» without pressing Enter.
 2. Say «Що ти вмієш?» and interrupt the reply with «Котра година?». The first
@@ -376,8 +382,9 @@ distance. Check the first word and one action per request. On exit compare
 `AudioStats` counts across routes. A suspected echo can include a person
 speaking during playback. A false pause is audible even when playback resumes.
 Record median and worst time to silence for intentional interruptions. Include interruptions during generation,
-synthesis, replay and confirmation. Start a yes just before the prompt ends,
-then try an unrelated question in place of yes. Neither should save the fact.
+synthesis and replay. In ordinary voice and strict robot mode, start a yes
+just before a confirmation prompt ends, then try an unrelated question in
+place of yes. Neither should save the fact.
 After an interrupted reply, restart and check that completed turns appear
 once and that rejected facts stay out of context. During generation press
 Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,

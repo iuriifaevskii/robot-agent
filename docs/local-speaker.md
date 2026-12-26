@@ -31,17 +31,16 @@ verification blocks profiles that already require a voice match.
 
 ### Enroll during a conversation
 
-- **New face.** Complete the [spoken face setup](registered-voice.md#manual-checks).
-  With speaker checks enabled and both models installed, the robot offers
-  voice enrollment once. Answer «Ні» to keep using face checks alone.
-  You can ask again later.
-- **Returning user.** Say «Робот, запам’ятай мій голос» at wake or
-  «Зареєструй мій голос» during a conversation. The robot uses the active
-  face profile. You never have to say an ID.
+Complete [face setup](registered-voice.md#manual-checks) first. The default
+robot setup waits for your request. Say «Робот, запам’ятай мій голос» at
+wake or «Зареєструй мій голос» during a conversation. The verified face
+selects the profile. You never have to say an ID.
 
-1. Listen to the explanation. Pause half a second and say «Так, погоджуюся»
-   only if you agree to store an encrypted voice template on this device.
-   A clearly recognized «Так» also works.
+1. Listen to the notice about storing an encrypted voice template on this
+   device. By default, the robot goes directly to the sample prompts.
+   With `AGENT_VOICE_CONFIRMATIONS=1`, it also offers enrollment once after
+   creating a face profile and asks for separate permission. Say «Так,
+   погоджуюся» to proceed or «Ні» to keep face checks alone.
 2. Repeat each of the three Ukrainian sentences aloud. Wait for the
    robot to finish each prompt, then pause half a second before speaking
    to avoid the echo window. Keep your face in view.
@@ -55,11 +54,12 @@ capturing inconsistent samples also cancels enrollment. After a successful
 attempt, try the [checks below](#talk-to-the-robot) in the same session
 and again after a fresh wake.
 
-The phrases above skip the chat model. With [cloud recognition](registered-voice.md#optional-cloud-recognition)
-enabled and permitted, a request to start enrollment during conversation
-can still reach the speech provider. A less direct request may send its
-text to the chat model, which can only propose opening the consent dialogue.
-Voice consent, samples and code stay local. Whisper uses temporary files.
+With [cloud recognition](registered-voice.md#optional-cloud-recognition)
+enabled, a request to start enrollment during conversation can reach the
+speech provider after notice. Voice setup answers, samples and code stay
+local. The first turn after voice capture stays local to catch late samples.
+If enrollment times out, recognition stays local for the encounter.
+Whisper uses temporary files.
 The agent keeps no audio recordings or enrollment transcripts in history,
 drafts, memory or replay. SQLite stores one encrypted reference using the
 [existing local key](local-faces.md#what-stays-on-the-device). Ordinary
@@ -93,19 +93,20 @@ Continue in the same conversation or start robot mode with
 `.venv/bin/python -m robot_agent`. For a local trial without paid calls, run
 `export AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL=''` first.
 [Optional cloud transcription](registered-voice.md#optional-cloud-recognition)
-has separate consent and never replaces speaker verification.
+starts after a notice by default. Speaker verification still applies.
 
 | Try | Expected behavior for an enrolled voice |
 | --- | --- |
 | Say «Робот» alone. | A neutral prompt asks for a longer phrase. No personal greeting or chat yet. |
 | Say «Робот, привіт, давай поговоримо» in one breath. | A successful face and voice check allows the local greeting. |
 | Ask «Робот, скажи, яка зараз година, будь ласка?» | A clear match lets the agent answer the request once. |
-| Request a harmless memory change. Wait for the prompt, then repeat «Підтверджую код» followed by the three digits you just heard. | The voice must match and the digits must be correct. A fixed «Так» or a different code cancels the proposal. |
+| Say «Запам’ятай, що я люблю чай». | After speaker verification the robot saves the fact and reports the result by default. |
+| With `AGENT_VOICE_CONFIRMATIONS=1`, request a harmless memory change. Repeat «Підтверджую код» followed by the three digits you just heard. | The voice must match and the digits must be correct. A fixed «Так» or a different code cancels the proposal. |
 | Have another consenting person speak outside the frame, then try speaking together. | Expect no command, approval or saved turn from an uncertain clip. Record any false acceptance. |
 | Say «Стоп» during playback. | Local stop remains available without speaker verification. |
 
 For example, if the robot says 372, answer «Підтверджую код три сім два».
-Say the digits separately. Each proposed change gets a new random prompt.
+Say the digits separately. In strict mode each change gets a new random prompt.
 This makes an old approval harder to reuse. An external recording can still
 match a regular request or a repeated code.
 

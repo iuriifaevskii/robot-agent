@@ -31,6 +31,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_MODE",
         "AGENT_FACE_RECOGNITION",
         "AGENT_SPEAKER_VERIFICATION",
+        "AGENT_VOICE_CONFIRMATIONS",
         "AGENT_OBJECT_RECOGNITION",
         "AGENT_MAX_HISTORY_TURNS",
         "AGENT_MAX_REQUEST_INPUT_TOKENS",

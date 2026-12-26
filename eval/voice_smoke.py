@@ -115,7 +115,7 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Так, я згоден", "yes"),
         ("Так, я згодна", "yes"),
         ("Тільки локально", "local"),
-        ("Ні", "no"),
+        (REFUSALS[0], "no"),
         ("Стоп", "stop"),
     )
     detected = 0

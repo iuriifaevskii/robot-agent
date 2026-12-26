@@ -44,6 +44,14 @@ class OnboardingTests(TestCase):
         self.assertEqual(self.store.list_users(), [])
         self.assertEqual(self.store.face_references(), [])
 
+    def test_direct_setup_ignores_a_greeting_and_retries_only_the_name(self):
+        user = self.enroll(("Привіт!", "Мене звати Юрій."), confirmations=False)
+        self.assertEqual(user.display_name, "Юрій")
+        first, retry = [call.args[0] for call in self.ask.call_args_list]
+        self.assertIn("зашифрований шаблон обличчя", first)
+        self.assertNotIn("шаблон", retry)
+        self.assertIn("ім'я", retry)
+
     def test_readback_creates_only_a_new_encrypted_profile(self):
         existing = self.store.create_user("Мар'яна")
         user = self.enroll()

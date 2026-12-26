@@ -872,7 +872,7 @@ def _speech_provider():
         reason = "missing credentials" if not client.key else "zero daily budget"
         _report(f"STT {client.provider} unavailable ({reason}). Using local Whisper.")
         return None
-    _report(f"STT local until separate consent for {client.provider}.")
+    _report(f"STT {client.provider} configured. Standby stays local.")
     return client
 
 
@@ -894,6 +894,7 @@ def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.registered import RegisteredVoice, check_face_setup
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
+    confirmations = _flag("AGENT_VOICE_CONFIRMATIONS")
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
     objects = _flag("AGENT_OBJECT_RECOGNITION", default=1)
     index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
@@ -932,6 +933,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 store,
                 open_dialog,
                 index,
+                confirmations=confirmations,
                 speaker_verification=speaker,
                 object_recognition=objects,
                 speech=_speech_session(client, voice),

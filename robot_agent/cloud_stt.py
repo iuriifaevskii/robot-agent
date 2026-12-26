@@ -1,4 +1,4 @@
-"""One consented, verified utterance per request. Never retry an audio upload."""
+"""One eligible utterance per request. Never retry an audio upload."""
 
 import io
 import json
@@ -202,7 +202,7 @@ def _limit(env: Mapping[str, str], name: str, default: int, bounds: range) -> in
 
 
 def cloud_stt(env: Mapping[str, str], database: Path) -> CloudSTT | None:
-    """Provider selection never implies the speaker's consent."""
+    """Only an explicit provider setting enables the optional network client."""
     provider = env.get("AGENT_STT_PROVIDER", "").strip().lower()
     if provider in ("", "local"):
         return None

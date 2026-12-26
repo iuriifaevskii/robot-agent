@@ -22,11 +22,8 @@ from robot_agent.voice_tools import normalize, shortcut
 DEFAULT_WAKE = "Robot,Робот"
 MAX_STOP_WORDS = 3
 MAX_TRANSCRIPTION_FAILURES = 3
-# Whisper may echo this on noise, so it has no approval, retry or question.
-COMMAND_PROMPT = (
-    "Робот. Запам'ятай. Що ти пам'ятаєш. Забудь про каву. "
-    "Прочитай чернетку. До побачення."
-)
+# Whisper may repeat its own prompt on noise. Never suggest executable commands.
+COMMAND_PROMPT = "Розмова українською мовою."
 
 
 def wake_request(text: str, aliases: str) -> str | None:
@@ -151,14 +148,17 @@ class VoiceLoop:
         if self.duplex:
             with self.voice.capture.short_reply(after):
                 answer = self._listen_for_choice()
+            capture = self.voice.capture
+            if answer and (
+                capture.received < after or capture.gate.may_be_echo(capture.received)
+            ):
+                raise Interrupted
             if (
                 answer
                 and not self.dialog.approves(answer)
                 and _replacement(answer, self.aliases)
             ):
                 self.pending = answer
-                raise Interrupted
-            if answer and self.voice.capture.received < after:
                 raise Interrupted
         else:
             answer = self.voice.listen()
@@ -271,7 +271,13 @@ class VoiceLoop:
             problem = NOT_HEARD
         else:
             self.transcription_failures = 0
-            return self._handle_opt_out(text)
+            text = self._handle_opt_out(text)
+            if text and self.dialog.registered and not self.dialog.confirmations:
+                capture = self.voice.capture
+                if capture.gate.may_be_echo(capture.received):
+                    # Barge-in stopped playback. Do not act on possible speaker bleed.
+                    return None
+            return text
         # In standby the speech was probably not meant for the robot.
         if not sleeping:
             self.eyes(Eye.ERROR)
