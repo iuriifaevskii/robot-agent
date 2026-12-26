@@ -1172,8 +1172,10 @@ def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeyp
 
 
 @pytest.mark.parametrize("known", [False, True])
-def test_local_only_in_wake_blocks_all_uploads(devices, cloud, monkeypatch, known):
+@pytest.mark.parametrize("wake", ["Робот, тільки локально", "робот кілька локально"])
+def test_local_wake_blocks_all_uploads(devices, cloud, monkeypatch, known, wake):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
+    cloud.controls.side_effect = [wake]
     if known:
         devices.known()
     cloud.whisper.side_effect = ["Як справи?"] if known else ["Юра", "Як справи?"]

@@ -192,7 +192,9 @@ stop phrases. Review each result. A successful exit can include missed words.
    service. Say «Робот» and wait. The wake phrase, including any question in
    the same breath, is transcribed locally. To keep this encounter local
    from the start, say «Робот, тільки локально» in one breath and listen
-   for the local recognition cue. A shorter option is «Робот, локально».
+   for the local recognition cue. You can also say «Робот, вимкни хмару».
+   The agent favors privacy if it hears a two-word instruction ending
+   in «локально» but misses the first word. The wake word is still required.
    If you hear a provider notice instead, wait for standby or switch the
    configured provider to `local` before saying anything private.
 2. Before uploading audio, the robot names the service, warns it may keep

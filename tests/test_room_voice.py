@@ -365,6 +365,8 @@ def test_only_a_command_the_robot_did_not_say_is_accepted(text, spoken, expected
 def test_only_a_direct_opt_out_disables_cloud():
     for text in ("Робот, локально", "Лише локально", "Без хмари", "Вимкни хмару"):
         assert local_only(text, DEFAULT_WAKE)
+    assert local_only("кілька локально", DEFAULT_WAKE)
+    assert not local_only("Працюєш локально?", DEFAULT_WAKE)
     assert not local_only("Що працює локально?", DEFAULT_WAKE)
 
 

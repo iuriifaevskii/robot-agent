@@ -42,7 +42,13 @@ def wake_request(text: str, aliases: str) -> str | None:
 def local_only(text: str, aliases: str) -> bool:
     while (tail := wake_request(text, aliases)) is not None:
         text = tail
-    return normalize(text) in LOCAL_ONLY
+    phrase = normalize(text)
+    if phrase in LOCAL_ONLY:
+        return True
+    # Local STT can miss the qualifier in «тільки локально». Prefer privacy
+    # on a two-word instruction, without treating longer questions as controls.
+    words = phrase.split()
+    return len(words) == 2 and words[-1] == "локально" and "?" not in text
 
 
 def wake_name(aliases: str) -> str:

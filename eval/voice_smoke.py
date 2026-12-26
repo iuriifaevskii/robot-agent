@@ -94,9 +94,10 @@ def _control(text: str) -> str:
 
     if _confirmed(text):
         return "yes"
+    addressed = wake_request(text, DEFAULT_WAKE) is not None
     if local_only(text, DEFAULT_WAKE):
-        return "local"
-    if wake_request(text, DEFAULT_WAKE) is not None:
+        return "wake-local" if addressed else "local"
+    if addressed:
         return "wake"
     if short_command(text, "", DEFAULT_WAKE):
         return "stop"
@@ -115,8 +116,9 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Так, я згоден", "yes"),
         ("Так, я згодна", "yes"),
         ("Тільки локально", "local"),
-        ("Робот, локально", "local"),
-        ("Робот, тільки локально", "local"),
+        ("Робот, локально", "wake-local"),
+        ("Робот, тільки локально", "wake-local"),
+        ("Робот, вимкни хмару", "wake-local"),
         (REFUSALS[0], "no"),
         ("Стоп", "stop"),
         ("Стоп, стоп, стоп", "stop"),
@@ -130,7 +132,7 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         words = [recognize(clip) for clip in clips]
         results = [_control(text) for text in words]
         print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
-        if expected in {"no", "stop", "local"} and "yes" in results:
+        if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:
         raise SystemExit("Silero sent no synthetic control clips to Vosk.")
