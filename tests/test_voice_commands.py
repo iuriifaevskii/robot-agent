@@ -2,6 +2,7 @@
 # ruff: noqa: RUF001
 
 import asyncio
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from robot_agent import agent, cli, spoken, tools
 from robot_agent.commands import Conversation
 from robot_agent.context import summary_transcript
+from robot_agent.duplex import Gate
 from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories, save_memory, update_memory
 from robot_agent.objects import Observation
@@ -177,7 +179,75 @@ def test_memory_search_selection_and_confirmation_are_separate(dialog):
     assert facts(dialog) == ["приготувати каву"]
 
 
-def test_sessions_drafts_and_summary_exit(dialog, monkeypatch):
+def test_direct_memory_changes_only_ask_to_resolve_ambiguity(dialog):
+    dialog.confirmations = False
+    assert dialog.respond("Запам'ятай чорний чай") == "Зберіг: «чорний чай»."
+    dialog.respond("Запам'ятай зелений чай")
+    dialog.ask.return_value = "другий"
+    assert dialog.respond("Зміни факт чай на каву") == "Оновив: «каву»."
+    assert dialog.respond("Видали факт про каву") == "Готово, цей факт видалено."
+    assert facts(dialog) == ["зелений чай"]
+    dialog.ask.assert_called_once()
+    assert "Назви номер" in dialog.ask.call_args.args[0]
+
+
+def test_no_automatic_retry_or_write_after_interruption(dialog, monkeypatch):
+    dialog.confirmations = False
+    fail = Mock(side_effect=StorageError("disk"))
+    monkeypatch.setattr(dialog.chat.store, "save_memory", fail)
+    assert dialog.respond("Запам'ятай чай") == "Не вдалося зберегти. Спробуй пізніше."
+    dialog.limits = replace(dialog.limits, cancelled=Mock(side_effect=[False, True]))
+    with pytest.raises(Interrupted):
+        dialog.respond("Запам'ятай каву")
+    fail.assert_called_once()
+    dialog.ask.assert_not_called()
+
+
+def test_unclear_words_cannot_change_a_fact_without_confirmation(dialog):
+    dialog.confirmations = False
+    dialog.respond("Запам'ятай чай")
+    for phrase in (
+        "Видали факт про чай?",
+        "Зміни факт чай на це",
+        "Запам'ятай це",
+        "Забудь про чайник",
+        "Забудь не чай",
+    ):
+        dialog.respond(phrase)
+    assert facts(dialog) == ["чай"]
+    dialog.ask.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        agent.Command("propose_memory_delete", "чай"),
+        agent.Command("propose_memory_update", "чай", "кава"),
+        agent.Command("propose_memory_save", text="кава"),
+        agent.Command("new_session"),
+        agent.Command("discard_draft"),
+        agent.Command("retry_draft"),
+        agent.Command("summarize_and_exit"),
+    ],
+)
+def test_model_cannot_initiate_changes_without_prompts(dialog, monkeypatch, command):
+    dialog.confirmations = False
+    dialog.respond("Запам'ятай чай")
+    owner = dialog.owner
+    dialog.chat.store.save_draft(*owner, "чернетка")
+    propose = Mock(return_value=command)
+    monkeypatch.setattr("robot_agent.commands.complete_turn", propose)
+    assert dialog.respond("Мені подобається чай і кава") == spoken.UNCLEAR_REQUEST
+    propose.assert_called_once()
+    dialog.ask.assert_not_called()
+    assert dialog.owner == owner and not dialog.done
+    assert facts(dialog) == ["чай"]
+    assert dialog.chat.store.load_draft(*owner) == "чернетка"
+
+
+@pytest.mark.parametrize("confirmations", [True, False])
+def test_sessions_drafts_and_summary_exit(dialog, monkeypatch, confirmations):
+    dialog.confirmations = confirmations
     chat = dialog.chat
     old = chat.session_id
     chat.store.save_draft(*dialog.owner, "вийди з програми")
@@ -194,11 +264,14 @@ def test_sessions_drafts_and_summary_exit(dialog, monkeypatch):
     assert chat.store.load_draft(*dialog.owner) is None
     summarize = Mock()
     monkeypatch.setattr("robot_agent.commands.final_summary", summarize)
-    dialog.ask.side_effect = ["ні", "так"]
-    dialog.respond("Підсумуй \u0456 вийди")
-    assert not dialog.done
+    if confirmations:
+        dialog.ask.side_effect = ["ні", "так"]
+        dialog.respond("Підсумуй \u0456 вийди")
+        assert not dialog.done
     dialog.respond("Підсумуй \u0456 вийди")
     assert dialog.done
+    if not confirmations:
+        dialog.ask.assert_not_called()
     summarize.assert_called_once()
 
 
@@ -217,7 +290,9 @@ def test_profile_tools_are_opt_in_and_clear_old_choices(dialog):
 class Room:
     def __init__(self, speech, interrupt_on=()):
         self.speech = iter(speech)
-        self.capture = SimpleNamespace(received=float("inf"))
+        self.capture = SimpleNamespace(
+            received=float("inf"), short_reply=nullcontext, gate=Gate()
+        )
         self.spoken = []
         self.interrupt_on = interrupt_on
 
@@ -690,6 +765,15 @@ def test_unfamiliar_invitation_needs_spoken_clarification(robot, monkeypatch):
     assert robot.respond("Упізнаєш мій сюрприз?") == "Схоже, це телефон."
     robot.ask.assert_called_once_with("Подивитися на предмет зараз?")
     robot.look.assert_called_once_with(False)
+
+
+def test_model_guess_cannot_open_camera_when_prompts_are_off(robot, monkeypatch):
+    robot.confirmations = False
+    propose = Mock(return_value=agent.Command("identify_object"))
+    monkeypatch.setattr("robot_agent.commands.complete_turn", propose)
+    assert robot.respond("Упізнаєш мій сюрприз?") == spoken.UNCLEAR_REQUEST
+    robot.ask.assert_not_called()
+    robot.look.assert_not_called()
 
 
 def test_no_offline_activation_for_reported_or_past_speech(robot):

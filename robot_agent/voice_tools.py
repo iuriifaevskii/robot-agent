@@ -446,8 +446,13 @@ _PHRASES = {
 }
 
 
+def normalize_control(text: str) -> str:
+    """A recognizer can join repeated stops with hyphens. Keep other words intact."""
+    return re.sub(r"\b(стоп|stop)(?:[-\u2010-\u2014]\1)+\b", r"\1", normalize(text))
+
+
 def shortcut(text: str) -> Command | None:
-    phrase = normalize(text)
+    phrase = normalize_control(text)
     phrase = re.sub(r"^(?:будь ласка|please|(?:\u0430 )?скажи)[, ]+", "", phrase)
     phrase = re.sub(r"[, ]+(?:будь ласка|please)$", "", phrase)
     phrase = re.sub(r"\b(\w+)(?:[, ]+\1\b)+", r"\1", phrase)

@@ -22,18 +22,36 @@ The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand
 Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
 speaker, two GC9A01 eye displays and a dedicated ESP32 for the two neck servos.
 
-**Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
-with two consenting people, one at a time. Check refusal, enrollment, owner
-isolation, interruptions and returning greetings (#140–#142). Try
-[spoken enrollment](docs/local-speaker.md#enroll-during-a-conversation)
-with separate consent (#159). Test speaker verification against a second
-voice, overlap and playback (#143). Capture live face calibration in #139
-and combined acceptance for #109, #141 and #143 in #145. Test the
-[Mac object questions](docs/local-objects.md) while tracking face continuity
-and Ukrainian speech accuracy. Voice device checks (#103 and #104) can proceed
-independently. Set `AGENT_MODE=robot` once and launch with
-`python -m robot_agent`. The Pi service honors the same setting. It defaults
-to ordinary voice until the local camera stack is ready and configured.
+## Current priority
+
+Make the robot usable through its own speakers. Use a Mac for development
+and repeat measurements on the 4 GB Pi with its fan and camera running.
+
+1. Verify [profile setup](docs/registered-voice.md#manual-checks) in
+   [PR #167](https://github.com/iuriifaevskii/robot-agent/pull/167). On a
+   private device, test «Робот», the notice and one name. Try silence, a
+   refusal, an unclear name and a reply during playback. In strict mode test
+   [short setup replies](docs/registered-voice.md#if-the-robot-misses-так) (#162).
+   Keep normal onset at 256 ms and check interruptions through speakers.
+2. Compare the built-in echo filter, [PipeWire WebRTC AEC](docs/pi-audio-connections.md)
+   on Pi and an echo-cancelling speakerphone (#164). Log false pauses, missed
+   interruptions, stop latency, CPU and peak memory under #103, #104 and #145.
+3. Compare [local and cloud recognition](docs/registered-voice.md#compare-recognizers)
+   on the same approved Ukrainian recordings. Keep the local model comparison
+   in #107. Under #165 test the disclosure before face setup, spoken
+   opt-out, strict permission, names, refusal, cancellation, offline
+   fallback and cost for OpenAI and ElevenLabs.
+   Confirm a successful cloud turn skips Whisper. Measure end-of-speech to
+   first reply, idle CPU and peak memory with and without local Vosk controls
+   before changing any Pi defaults.
+4. Check [registered voice](docs/registered-voice.md) with two consenting
+   people, one at a time. Verify enrollment, refusal, owner isolation, face
+   calibration and greetings (#139–#142), [speaker checks](docs/local-speaker.md)
+   (#143, #159) and [object questions](docs/local-objects.md). Test loss of
+   identity during playback and recognition.
+
+Set `AGENT_MODE=robot` before `./scripts/pi.sh setup` for registered voice
+at boot. With no mode configured, the Pi launcher uses ordinary voice.
 
 ## 1. Usable text agent on a computer
 
@@ -145,6 +163,10 @@ memories. Recognition can later select a profile without changing the storage mo
 - [Boot the hands-free agent on Pi 5](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
   (#134). Validate cold boot without login, audio recovery, SQLite persistence
   and the optional USB mouth on the physical 4 GB board.
+- [Test registered voice on Pi](docs/robot-agent-voice-pi5.md#check-the-camera-and-service)
+  with Camera Module 3 via `rpicam-vid` and a USB camera via `opencv`.
+  Verify a name-only enrollment, repeat wake, refusal with no visible face
+  and a local-only wake. Compare cloud startup with and without Vosk.
 - Add startup/restart handling, useful logs and basic health/error reporting.
 - Check camera, microphone and speaker individually.
 - [Prepare the two GC9A01 eyes](docs/esp32-eyes.md) (#157). Verify the
@@ -159,21 +181,22 @@ choices have been validated enough to begin integration.
 
 ## 4. Voice conversation
 
-The MacBook and Pi 5 prototype uses explicit recording, local Ukrainian
-whisper.cpp and Piper, and the text agent's existing session. The guide
-includes a file-only smoke test and a real-device, two-turn acceptance check.
-Pi latency, room acoustics and the future physical activation button require
-device validation. The optional 32×16 mouth can be tested with Mac USB first,
+Hands-free capture, local Ukrainian whisper.cpp and Piper share the text
+agent's session. Enter mode remains available for diagnosis. Test hands-free
+operation with real speakers before selecting hardware defaults. The optional 32×16 mouth can be tested with Mac USB first,
 then Pi 5 GPIO UART using the same sketch on an Uno or an ESP32-WROOM-32.
 Hardware acceptance covers tile order, playback timing and link loss.
 [Uno wiring and bench test](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [Setup and first conversation](docs/robot-agent-voice-pi5.md)
 
-- Start with a button or explicit recording action: audio -> text -> agent -> speech.
-- Choose speech recognition and synthesis after the Pi feasibility checks;
-  prefer local processing where quality and latency are acceptable.
+- Keep Whisper and Piper available offline. In robot mode the chosen speech
+  provider can handle face setup replies and conversation directly after
+  a spoken notice each encounter. Strict mode requires a separate opt-in.
+  Keep wake, strict approvals, voice samples and codes on the device.
+  Measure recognition errors and latency separately from the sound of the voice.
+  Revisit cloud synthesis only if the local voice needs improvement.
 - Handle silence, unrecognized speech, audio failures and recording limits.
-- Start with turn-taking; prevent the robot from treating its own speech as user input.
+- Keep local interruption and echo rejection active during playback.
 - Send audio to a cloud service only when the selected speech feature needs it; avoid
   continuous upload and account for the cost of each cloud speech path.
 - Keep terminal input available for development and recovery.
@@ -189,8 +212,8 @@ Hardware acceptance covers tile order, playback timing and link loss.
 
 [Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
 is implemented in [PR #127](https://github.com/iuriifaevskii/robot-agent/pull/127).
-Enter mode remains available. The Mac example enables hands-free mode. Test on Mac
-before enabling hands-free listening on the 4 GB Pi. See the
+Enter mode remains available. The Mac example and Pi launcher enable hands-free
+mode. Test both setups with real speakers and the intended microphone. See the
 [setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
 
 1. Use the same local operations for spoken shortcuts and typed output tools
@@ -200,20 +223,22 @@ before enabling hands-free listening on the 4 GB Pi. See the
    година?» in one breath (#104). Continue without Enter or another wake word.
 3. Interrupt a long reply with any new question (#103). Stop alone silences the
    robot. Goodbye returns to standby. Quitting closes the microphone.
-4. Request an explicit fact save (#105), hear the exact text and confirm.
-   Use the same interaction for corrections and deletion (#122), sessions,
-   drafts and final summaries (#123) and trusted profile management (#124).
+4. Request an explicit fact save (#105), then check corrections and deletion
+   (#122), sessions, drafts and final summaries (#123). In robot mode expect
+   one result per clear command and clarification for an ambiguous target.
+   Repeat with `AGENT_VOICE_CONFIRMATIONS=1` to test approvals. Check trusted
+   profile management (#124) separately in development voice.
 5. Verify cancellation and persistence together. Interrupt before generation
    completes, during playback and during confirmation. Restart and check for
    missing completed turns, duplicates and rejected proposals in context.
    Test a new question in place of approval and speech over the capture limit.
 6. Keep hardware checks open in #103 and #104. Measure missed onsets,
    false wake-ups, echo leakage, interruption latency,
-   CPU load and peak memory with real devices. Use these results to decide
-   whether to add a dedicated wake detector or acoustic echo canceller.
+   CPU load and peak memory with real devices. Compare the three audio
+   routes before changing defaults or adding a dedicated wake detector.
 
-**Done when:** one user can wake the robot, ask a follow-up, confirm or reject
-a change, replay a reply, return to standby, wake again and quit without a
+**Done when** one user can wake the robot, ask a follow-up, make a change,
+replay a reply, return to standby, wake again and quit without a
 keyboard. Check both wake patterns, false activations, self-triggering, offline
 controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
@@ -221,7 +246,7 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
 The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
 run independently of voice. Try steps 4–9 in robot mode
-and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
+and follow the [registered voice checklist](docs/registered-voice.md#manual-checks).
 Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
 when testing loss and recovery. Step 7 adds an optional voice check to the
 same command. Real-person calibration and Pi measurements remain open.
@@ -231,13 +256,13 @@ same command. Real-person calibration and Pi measurements remain open.
 | 1 | [#138](https://github.com/iuriifaevskii/robot-agent/issues/138) | See local YuNet boxes, temporary track IDs, visual focus, count and FPS on Mac. No profile or session. |
 | 2 | [#139](https://github.com/iuriifaevskii/robot-agent/issues/139) | Measure local matching and check model compatibility before storing face references. Keep untested Pi assumptions explicit. |
 | 3 | [#109](https://github.com/iuriifaevskii/robot-agent/issues/109) | Enroll one consenting person, remove a reference and match returning users to stable IDs. |
-| 4 | [#140](https://github.com/iuriifaevskii/robot-agent/issues/140) | After wake, resolve identity or offer local setup. Decline or unresolved identity leads to one explanation and standby. |
+| 4 | [#140](https://github.com/iuriifaevskii/robot-agent/issues/140) | After wake, resolve identity or explain profile creation and ask for a name. Decline or unresolved identity leads to one explanation and standby. |
 | 5 | [#141](https://github.com/iuriifaevskii/robot-agent/issues/141) | Open only the verified owner's session. Pause personal actions on uncertainty and prevent a bystander from inheriting a turn. |
 | 6 | [#142](https://github.com/iuriifaevskii/robot-agent/issues/142) | Greet by preferred name once per encounter after wake. Respect a request spoken in the same breath. |
 | 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Check each utterance against the face-selected owner's optional voice reference. Reject uncertain approvals and keep local stop available. |
 | 8 | [#153](https://github.com/iuriifaevskii/robot-agent/issues/153) | Configure registered hands-free startup once. Wake and continue by voice without entering a mode or a command per turn. |
-| 9 | [#159](https://github.com/iuriifaevskii/robot-agent/issues/159) | Enroll a voice after face setup or during conversation. Verify the next utterance without restarting. |
-| 10 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
+| 9 | [#159](https://github.com/iuriifaevskii/robot-agent/issues/159) | Enroll a voice on request with three local samples and a challenge. Verify the next utterance without restarting. |
+| 10 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Validate headless Camera Module 3 capture and CPU face matching on a physical Pi 5. Evaluate Hailo-8L separately. |
 | 11 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
 
 For #143, [measure false accepts and rejects](docs/local-speaker.md#measure-accuracy-and-cost)
@@ -245,11 +270,12 @@ with two consenting participants. Record overlap, short wake and playback
 results separately, plus latency, CPU time and peak RSS on Mac. Repeat on
 Pi 5 and measure the combined voice and camera workload under #144 and #145.
 
-Use #107 to measure false confirmations and name errors in the Ukrainian
-setup dialogue before wider use. Confirm each name aloud. A trusted operator
-can adjust the spoken greeting separately from the profile.
-The only pre-verification dialogue is local setup or clarification. Local stop
-remains available. There is no guest session or fallback to the development user.
+Use #107 to measure mistaken registrations, name errors and false approvals
+in the Ukrainian dialogue before wider use. Check both the default name-only
+answer and strict read-back. A trusted operator can adjust the greeting
+separately from the profile. Before verification, limit interaction to the
+speech disclosure, setup and clarification. Local stop remains available.
+There is no guest session or fallback to the development user.
 
 **Done when** two enrolled people can return separately, resume their own
 conversations and never see each other's facts, drafts, replay or approvals.

@@ -71,6 +71,19 @@ _NUMBERS = (
     ("п'ять", "п'ятий", "п'яту", "five", "fifth"),
 )
 _PROFILE_HELP = " Можна показати, створити чи перемкнути профіль."
+_READ_ONLY = frozenset(
+    {
+        "current_local_time",
+        "show_help",
+        "replay_last_reply",
+        "stop_speech",
+        "list_memories",
+        "search_memories",
+        "list_sessions",
+        "show_draft",
+        "list_profiles",
+    }
+)
 
 
 def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
@@ -142,12 +155,18 @@ def _listing(items: list[Choice]) -> str:
     return ". ".join(f"{n}. {item.label}" for n, item in enumerate(items, 1))
 
 
-def _matches(target: str, items: list[Choice]) -> list[Choice]:
-    """Return the exact text alone, or every item with these words in some form."""
+def _matches(
+    target: str, items: list[Choice], *, whole_words: bool = False
+) -> list[Choice]:
+    """Prefer the exact text. Only search and confirmed choices may use word stems."""
     phrase = normalize(target)
     exact = [item for item in items if normalize(item.label) == phrase]
     if exact or not phrase:
         return exact
+    if whole_words:
+        # A stem match for «чай» could otherwise delete a fact about «чайник».
+        words = re.compile(rf"(?<!\w){re.escape(phrase)}(?!\w)")
+        return [item for item in items if words.search(normalize(item.label))]
     literal = re.compile(rf"(?<!\w){re.escape(phrase)}")
     records = [MemoryRecord(item.key, item.label, "", "") for item in items]
     found = {record.memory_id for record in matching_facts(target, records)}
@@ -208,6 +227,7 @@ class Conversation:
     enrollment_reply: bool = field(default=False, init=False)
     look: Callable[[bool], Observation] | None = field(default=None, repr=False)
     object_followup: RecentObject | None = field(default=None, repr=False)
+    confirmations: bool = True
 
     @property
     def owner(self) -> tuple[str, str]:
@@ -242,7 +262,7 @@ class Conversation:
             self.neck.stop()
         if result.name == "request_voice_enrollment":
             return self._enroll()
-        return self._finish(result, text)
+        return self._finish(result, text, explicit=True)
 
     def _enroll(self) -> str:
         self.reset()
@@ -309,6 +329,8 @@ class Conversation:
         if not showing_now(text):
             # A novel invitation can still work without a phrase dictionary.
             # A model guess alone must not initiate a camera burst.
+            if not self.confirmations:
+                return spoken.UNCLEAR_REQUEST
             try:
                 self._confirm("Подивитися на предмет зараз?", "подивись|поглянь|look")
             except Cancelled:
@@ -352,7 +374,9 @@ class Conversation:
         )
         return result.reply
 
-    def _finish(self, result: str | Command, text: str) -> str | None:
+    def _finish(
+        self, result: str | Command, text: str, *, explicit: bool = False
+    ) -> str | None:
         if not isinstance(result, Command):
             return result
         if result.name in {
@@ -362,6 +386,13 @@ class Conversation:
         }:
             return spoken.UNCLEAR_REQUEST
         if not direct_request(text) or not _grounded(result, text):
+            return spoken.UNCLEAR_REQUEST
+        # A model proposal (including a replayed draft) cannot authorize a write.
+        if (
+            not self.confirmations
+            and result.name not in _READ_ONLY
+            and (not explicit or "?" in text)
+        ):
             return spoken.UNCLEAR_REQUEST
         return self._dispatch(result)
 
@@ -446,13 +477,14 @@ class Conversation:
         self.done = True
         self.reset()
 
-    def _summarize(self) -> None:
-        self._confirm(
+    def _summarize(self) -> str | None:
+        self._confirm_change(
             "Підсумувати розмову та вийти? Це може бути платний запит.",
             spoken.SUMMARIZE,
         )
         final_summary(self.model, self.limits, self.chat)
         self._exit()
+        return None if self.confirmations else "Завершую розмову."
 
     def approves(self, answer: str) -> bool:
         return spoken.approves(answer, self.verbs)
@@ -472,6 +504,12 @@ class Conversation:
         if not self.approves(answer):
             raise Cancelled(spoken.unchanged(answer))
 
+    def _confirm_change(self, question: str, verbs: str) -> None:
+        if self.confirmations:
+            self._confirm(question, verbs)
+        else:
+            self.limits.check_active()
+
     def _attempt(self, action: Callable[[], object], failed: str) -> None:
         """Run a change. After a storage failure only the person can repeat it."""
         for remaining in reversed(range(MAX_ATTEMPTS)):
@@ -482,6 +520,8 @@ class Conversation:
                 if exc.args == (MEMORY_UNAVAILABLE,):
                     raise
                 self.chat.report(str(exc))
+                if not self.confirmations:
+                    break
             if remaining:
                 self._confirm(f"{failed} Спробувати ще раз?", spoken.RETRY)
         raise Cancelled(f"{failed} Спробуй пізніше.")
@@ -506,7 +546,7 @@ class Conversation:
                 raise Cancelled(spoken.STALE_LIST)
             return self.choices[number - 1]
         if target:
-            items = _matches(target, items)
+            items = _matches(target, items, whole_words=not self.confirmations)
         if not items:
             raise Cancelled(spoken.MISSING[kind])
         if len(items) == 1 and target:
@@ -520,7 +560,11 @@ class Conversation:
         if number and number <= len(self.choices):
             return self.choices[number - 1]
         # A name can narrow the choice too, but never one the person excluded.
-        named = [] if _NEGATION.search(normalize(answer)) else _matches(answer, items)
+        named = (
+            []
+            if _NEGATION.search(normalize(answer))
+            else _matches(answer, items, whole_words=not self.confirmations)
+        )
         if len(named) != 1:
             raise Cancelled(
                 spoken.unchanged(answer)
@@ -551,6 +595,9 @@ class Conversation:
                 normalize(item.label) == normalize(text) for item in self._records()
             ):
                 return f"Я вже це пам'ятаю: «{text}»."
+            if not self.confirmations:
+                self.limits.check_active()
+                break
             answer = self._answer(f"Зберегти факт «{text}»?", spoken.SAVE)
             if self.approves(answer):
                 break
@@ -577,19 +624,27 @@ class Conversation:
 
     def _change(self, cmd: Command, *, delete: bool) -> str:
         records, target = self._records(), cmd.target
+        if not self.confirmations and (
+            spoken.vague(target)
+            or normalize(target) in {"все", "усе", "all", "everything"}
+            or (not delete and spoken.vague(cmd.text))
+        ):
+            return spoken.WHICH_FACT
         # Whisper often joins the preposition: «забудь прочай».
         joined = re.fullmatch(r"про(\w{3,})", normalize(target))
-        if joined and not _matches(target, records):
+        if self.confirmations and joined and not _matches(target, records):
             target = joined[1]
         record = self._pick("memory", target, records)
         store, uid = self.chat.store, self.chat.user_id
         if delete:
-            self._confirm(f"Видалити факт «{record.label}»?", spoken.DELETE)
+            self._confirm_change(f"Видалити факт «{record.label}»?", spoken.DELETE)
             self._attempt(lambda: self._erase(record), "Не вдалося видалити.")
         else:
             if not cmd.text:
                 return "Який новий текст факту?"
-            self._confirm(f"Замінити «{record.label}» на «{cmd.text}»?", spoken.UPDATE)
+            self._confirm_change(
+                f"Замінити «{record.label}» на «{cmd.text}»?", spoken.UPDATE
+            )
             self._attempt(
                 lambda: update_memory(
                     store, uid, record.key, cmd.text, expected=record.label
@@ -618,7 +673,7 @@ class Conversation:
         return self._show("session", self._conversations())
 
     def _new(self) -> str:
-        self._confirm("Почати нову розмову?", spoken.START)
+        self._confirm_change("Почати нову розмову?", spoken.START)
         chat = self.chat
         chat.session_id = create_session(chat.store, chat.user_id, chat.display_name)
         chat.history = []
@@ -637,7 +692,7 @@ class Conversation:
             item = self._pick("session", target, items)
         if chat.session_id == item.key:
             return "Ця розмова вже активна."
-        self._confirm(f"Відкрити розмову від {item.label}?", spoken.OPEN)
+        self._confirm_change(f"Відкрити розмову від {item.label}?", spoken.OPEN)
         chat.history = resume_session(
             chat.store, chat.user_id, item.key, self.limits.max_history_turns
         )
@@ -655,7 +710,7 @@ class Conversation:
                 f"Чернетка: «{draft}». Скажи «спробуй ще раз», щоб надіслати її, "
                 "або «видали чернетку»."
             )
-        self._confirm(f"Видалити чернетку «{draft}»?", spoken.DELETE)
+        self._confirm_change(f"Видалити чернетку «{draft}»?", spoken.DELETE)
         removed = []
         self._attempt(
             lambda: removed.append(store.delete_draft(*self.owner, expected=draft)),

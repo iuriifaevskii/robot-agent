@@ -69,6 +69,19 @@ check_models() {
     "$python" -m eval.voice_smoke --duplex
 }
 
+install_robot() {
+    local camera=$1 controls=$2
+    if [[ $camera != opencv ]] && ! command -v rpicam-vid >/dev/null; then
+        sudo apt-get install -y rpicam-apps-lite
+    fi
+    bash scripts/setup-camera.sh --robot
+    case "$controls" in
+        default) CONTROL_PYTHON="$python" bash scripts/setup-controls.sh ;;
+        custom) "$python" -m pip install -r requirements-controls.txt ;;
+        none) return ;;
+    esac || echo "Optional Vosk setup failed. Local Whisper remains available." >&2
+}
+
 setup() {
     [[ $EUID != 0 ]] || fail "Run setup as your normal Pi user, without sudo."
     [[ $(uname -s) == Linux && $(dpkg --print-architecture) == arm64 ]] ||
@@ -86,12 +99,19 @@ setup() {
         install -m 600 .env.example .env
     fi
     chmod 600 .env
+    local plan mode camera controls groups=audio,dialout
+    plan=$("$python" -m scripts.pi_setup)
+    read -r mode camera controls <<< "$plan"
+    if [[ $mode == robot ]]; then
+        install_robot "$camera" "$controls"
+        groups+=,video
+    fi
     check_models
 
     local account unit_dir state
     account=$(id -un)
-    # Access to sound devices before an interactive seat and serial ports for the eyes and mouth.
-    sudo usermod -aG audio,dialout "$account"
+    # Allow the boot service to access hardware before an interactive login.
+    sudo usermod -aG "$groups" "$account"
     sudo loginctl enable-linger "$account"
     unit_dir="$HOME/.config/systemd/user"
     state="$HOME/.local/share/robot-agent"
@@ -102,7 +122,7 @@ setup() {
     systemctl --user enable "$service"
     systemctl --user restart "$service"
     echo "Boot service enabled. Run scripts/pi.sh check for audio and service status."
-    echo "Reboot once to apply any new audio or dialout group membership."
+    echo "Reboot once to apply any new hardware group membership ($groups)."
 }
 
 check_audio() {
@@ -120,6 +140,8 @@ case "${1:-}" in
     check)
         systemctl --user show "$service" -p UnitFileState -p ActiveState -p SubState -p NRestarts
         wpctl status
+        pid=$(systemctl --user show "$service" -p MainPID --value)
+        "$python" -m scripts.check_audio "${pid:-0}"
         ls /dev/serial/by-id/ 2>/dev/null || echo "No USB serial ID found."
         for port in /dev/ttyAMA0 /dev/ttyAMA2 /dev/ttyAMA4; do
             if [[ -r $port && -w $port ]]; then

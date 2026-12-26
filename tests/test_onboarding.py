@@ -11,8 +11,9 @@ from robot_agent.camera import PreviewError
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, SAMPLES
 from robot_agent.interrupt import Interrupted
-from robot_agent.onboarding import enroll_by_voice
+from robot_agent.onboarding import FaceQuestions, enroll_by_voice
 from robot_agent.storage import StorageError, connect
+from robot_agent.voice import SpeechTooLong, TranscriptionError
 
 _VECTOR = (1.0,) + (0.0,) * (DIMENSION - 1)
 _YES = ("Так.", "Мене звати Мар'яна.", "так!")
@@ -29,12 +30,12 @@ class OnboardingTests(TestCase):
         self.watch.valid.return_value = True
         self.watch.samples.return_value = [_VECTOR] * SAMPLES
 
-    def enroll(self, answers=_YES, **kwargs):
+    def enroll(self, answers=_YES, *, confirmations=True, **kwargs):
         self.ask = Mock(side_effect=answers)
         return enroll_by_voice(
             self.store,
             self.watch,
-            self.ask,
+            FaceQuestions(self.ask, confirmations),
             expected=self.store.face_references(),
             **kwargs,
         )
@@ -42,6 +43,14 @@ class OnboardingTests(TestCase):
     def assert_no_enrollment(self):
         self.assertEqual(self.store.list_users(), [])
         self.assertEqual(self.store.face_references(), [])
+
+    def test_direct_setup_ignores_a_greeting_and_retries_only_the_name(self):
+        user = self.enroll(("Привіт!", "Мене звати Юрій."), confirmations=False)
+        self.assertEqual(user.display_name, "Юрій")
+        first, retry = [call.args[0] for call in self.ask.call_args_list]
+        self.assertIn("зашифрований шаблон обличчя", first)
+        self.assertNotIn("шаблон", retry)
+        self.assertIn("ім'я", retry)
 
     def test_readback_creates_only_a_new_encrypted_profile(self):
         existing = self.store.create_user("Мар'яна")
@@ -59,25 +68,78 @@ class OnboardingTests(TestCase):
         self.assertEqual(len(self.store.list_users()), 2)
         self.assertEqual(self.store.face_references(), [row])
 
+    def test_each_step_can_recover_once_and_repeats_the_correct_name(self):
+        user = self.enroll(
+            (
+                "",
+                "Так, погоджуюся.",
+                "Юра К.",
+                "Мене звати Юрій.",
+                "Так?",
+                "Підтверджую!",
+            )
+        )
+        prompts = [call.args[0] for call in self.ask.call_args_list]
+        self.assertEqual(len(prompts), 6)
+        self.assertIn("Стоп, стоп, стоп", prompts[1])
+        self.assertIn("Юрій", prompts[4])
+        self.assertIn("Юрій", prompts[5])
+        self.assertNotEqual(prompts[4], prompts[5])
+        self.assertEqual(self.store.list_users(), [(user.user_id, "Юрій")])
+        self.assertEqual(len(self.store.face_references()), 1)
+        self.watch.samples.assert_called_once_with()
+
+    def test_local_speech_errors_allow_fresh_answers(self):
+        user = self.enroll(
+            (
+                TranscriptionError(),
+                "Погоджуюсь!",
+                "Юра",
+                SpeechTooLong(),
+                "Так, підтверджую.",
+            )
+        )
+        self.assertEqual(self.ask.call_count, 5)
+        self.assertEqual(user.display_name, "Юра")
+        self.watch.samples.assert_called_once_with()
+
     def test_no_samples_without_both_confirmations_and_a_valid_name(self):
         cases = (
             ("Ні",),
-            ("Так?",),
+            ("Стоп, стоп, стоп!",),
+            ("Так?", "Так?"),
             ("так, але не зараз",),
-            ("Робот, так",),
-            ("",),
+            ("Так, не погоджуюся.",),
+            ("Робот, так", "Робот, так"),
+            ("", ""),
+            (TranscriptionError(), SpeechTooLong()),
             ("так", "Стоп"),
             ("так", "Зупинись!"),
-            ("так", "/user use test"),
-            ("так", "A" * 65),
+            ("так", "/user use test", "A" * 65),
+            ("так", "Погоджуюсь!", "Підтверджую."),
+            ("так", "Погоджуюся", "Так"),
             ("так", "Юра", "Ні, Юрій"),
-            ("так", "Юра", ""),
+            ("так", "Юра", "", "Скасуй"),
+            ("так", "Юра", "", ""),
         )
         for answers in cases:
-            with self.subTest(answers=answers), self.assertRaises(PreviewError):
-                self.enroll(answers)
+            with self.subTest(answers=answers):
+                with self.assertRaises(PreviewError):
+                    self.enroll(answers)
+                self.assertEqual(self.ask.call_count, len(answers))
         self.watch.samples.assert_not_called()
         self.assertFalse(self.keys.exists())
+        self.assert_no_enrollment()
+
+    def test_lost_face_during_transcription_prevents_a_retry(self):
+        def leave(prompt):
+            self.watch.valid.return_value = False
+            raise TranscriptionError
+
+        with self.assertRaises(PreviewError):
+            self.enroll(leave)
+        self.assertEqual(self.ask.call_count, 1)
+        self.watch.samples.assert_not_called()
         self.assert_no_enrollment()
 
     def test_interrupted_prompt_and_lost_subject_do_not_enroll(self):
@@ -121,5 +183,6 @@ class OnboardingTests(TestCase):
     def test_changed_snapshot_since_wake_cannot_create_a_profile(self):
         user = self.enroll()
         with self.assertRaises(StorageError):
-            enroll_by_voice(self.store, self.watch, Mock(side_effect=_YES), expected=[])
+            questions = FaceQuestions(Mock(side_effect=_YES), confirmations=True)
+            enroll_by_voice(self.store, self.watch, questions, expected=[])
         self.assertEqual(self.store.list_users(), [(user.user_id, user.display_name)])

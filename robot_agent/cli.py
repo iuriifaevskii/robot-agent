@@ -766,13 +766,49 @@ def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
         _report("Voice stopped.")
 
 
+def _audio_route():
+    from robot_agent.audio_routing import AudioRoute
+
+    return AudioRoute(
+        os.getenv("AGENT_AUDIO_AEC", "local").strip().lower(),
+        os.getenv("AGENT_AUDIO_INPUT_DEVICE", "").strip(),
+        os.getenv("AGENT_AUDIO_OUTPUT_DEVICE", "").strip(),
+    )
+
+
+@contextmanager
+def _audio_environment(route):
+    """Select the paired Pulse endpoints before PortAudio discovers devices."""
+    if route.aec != "pipewire":
+        yield
+        return
+    previous = {name: os.getenv(name) for name in ("PULSE_SOURCE", "PULSE_SINK")}
+    try:
+        os.environ["PULSE_SOURCE"] = route.input_device
+        os.environ["PULSE_SINK"] = route.output_device
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 @contextmanager
 def _duplex(engine, device):
+    route = _audio_route()
+    with _audio_environment(route), _audio_session(engine, device, route) as session:
+        yield session
+
+
+@contextmanager
+def _audio_session(engine, device, route):
     try:
         import_module("onnxruntime")
         import_module("sounddevice")
 
-        from robot_agent.detection import DEFAULT_VAD, Detection
+        from robot_agent.detection import DEFAULT_MIN_SPEECH_MS, DEFAULT_VAD, Detection
         from robot_agent.duplex import DuplexVoice, microphone
     except (ImportError, OSError) as exc:
         raise VoiceError(
@@ -787,7 +823,7 @@ def _duplex(engine, device):
         config = Detection(
             float(os.getenv("AGENT_VAD_THRESHOLD", "0.5")),
             int(os.getenv("AGENT_VAD_SILENCE_MS", "600")),
-            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", "96")),
+            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", str(DEFAULT_MIN_SPEECH_MS))),
             int(os.getenv("AGENT_VAD_PRE_ROLL_MS", "256")),
         )
     except ValueError as exc:
@@ -796,7 +832,7 @@ def _duplex(engine, device):
         asyncio.Runner() as runner,
         _eyes(device) as eyes,
         mouth_player(device, _report) as player,
-        microphone(config, model) as capture,
+        microphone(config, model, route) as capture,
     ):
         voice = DuplexVoice(
             engine,
@@ -812,7 +848,11 @@ def _duplex(engine, device):
             voice.prepare(WAITING)
         except (Interrupted, VoiceError):
             _report("The waiting cue is not ready yet. Voice will continue.")
-        yield voice, runner, aliases, idle
+        _report(f"Hands-free audio: {route.aec} echo cancellation.")
+        try:
+            yield voice, runner, aliases, idle
+        finally:
+            _report(str(capture.stats))
 
 
 def _hands_free(engine, device, dialog):
@@ -823,20 +863,49 @@ def _hands_free(engine, device, dialog):
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)
 
 
+def _speech_provider():
+    from robot_agent.cloud_stt import cloud_stt
+
+    client = cloud_stt(os.environ, _database_path())
+    if client is None:
+        return None
+    if not client.available:
+        reason = "missing credentials" if not client.key else "zero daily budget"
+        _report(f"STT {client.provider} unavailable ({reason}). Using local Whisper.")
+        return None
+    _report(f"STT {client.provider} configured. Standby stays local.")
+    return client
+
+
+def _speech_session(client, voice):
+    if client is None:
+        return None
+    from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
+    from robot_agent.speech_session import SpeechSession
+
+    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
+    voice.controls = load_controls(path, client.language, _report)
+    if voice.controls:
+        _report("Using Vosk for private voice controls.")
+    return SpeechSession(client, voice)
+
+
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
+    from robot_agent.face_watch import camera_backend
     from robot_agent.registered import RegisteredVoice, check_face_setup
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
+    confirmations = _flag("AGENT_VOICE_CONFIRMATIONS")
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
     objects = _flag("AGENT_OBJECT_RECOGNITION", default=1)
-    index = _parse_limit(
-        _LimitSpec("AGENT_CAMERA_INDEX", 0, -1, None, "-1 or a nonnegative index")
-    )
+    index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     settings = _chat_settings()
     try:
+        client = _speech_provider()
         check_face_setup()
+        backend = camera_backend(os.getenv("AGENT_CAMERA_BACKEND", "auto"))
         engine = LocalVoice(*_voice_models())
         engine.check()
         with (
@@ -872,9 +941,12 @@ def _registered_voice(limits: ModelLimits) -> None:
                 store,
                 open_dialog,
                 index,
+                camera_backend=backend,
+                confirmations=confirmations,
                 speaker_verification=speaker,
                 object_recognition=objects,
                 neck_link=neck_link,
+                speech=_speech_session(client, voice),
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

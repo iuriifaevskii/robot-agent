@@ -215,8 +215,8 @@ Run `python -m robot_agent --voice` for the development profile.
 For wake and interruption tests, complete the
 [hands-free setup](robot-agent-voice-pi5.md#6-hands-free-mode) and run
 `AGENT_HANDS_FREE=1 python -m robot_agent --voice`. With a configured
-[registered profile](registered-voice.md), keep your usual
-`python -m robot_agent --registered` command. See the
+[registered profile](registered-voice.md) and `AGENT_MODE=robot`, run
+`.venv/bin/python -m robot_agent`. See the
 [conversation checks](#8-check-a-conversation) below.
 
 ## 7. Connect two ESP32 boards to Pi 5

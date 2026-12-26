@@ -2,10 +2,23 @@
 
 ## Pi 5 automatic start
 
-Use 64-bit Raspberry Pi OS on the Pi 5 (4 GB), a regular account with sudo
-access and an internet connection for installation. Connect a USB headset
-or a USB microphone and headphones on a USB audio output.
-[Audio connections](pi-audio-connections.md)
+Use 64-bit Raspberry Pi OS on a Pi 5 (4 GB), a normal account with sudo
+access and an internet connection for installation. Connect a microphone
+and speaker or an echo-cancelling USB speakerphone. For robot mode connect
+Camera Module 3 or a USB camera. See [audio connections](pi-audio-connections.md).
+
+### Prepare the Pi
+
+Sign in directly as the account that will run the service. SSH is fine.
+Check that the first command reports `arm64` and the second reaches the
+user service manager.
+
+```bash
+dpkg --print-architecture
+systemctl --user show -p Version
+```
+
+If you already have this version, start at `cp -n` in the project root.
 
 ```bash
 sudo apt-get update
@@ -14,27 +27,63 @@ git clone https://github.com/iuriifaevskii/robot-agent.git
 cd robot-agent
 cp -n .env.example .env
 nano .env
+```
+
+### Configure before installing
+
+Set these entries once in `.env` for registered conversations using Camera
+Module 3. For a **USB camera on the Pi** change `AGENT_CAMERA_BACKEND` to
+`opencv`. The index selects a device on the chosen backend.
+
+```dotenv
+AGENT_MODE=robot
+AGENT_CAMERA_BACKEND=auto
+AGENT_CAMERA_INDEX=0
+AGENT_STT_PROVIDER=local
+```
+
+For [cloud recognition](registered-voice.md#optional-cloud-recognition),
+choose `openai` or `elevenlabs` and set its key before setup. Speech and
+chat settings are the same on Pi and Mac. General chat needs `OPENAI_API_KEY`
+and `OPENAI_MODEL`. Leave both empty and use `local` for an offline trial.
+
+Use robot mode on a private device with informed participants. By default,
+a spoken name can create a profile, a clear request can change stored data
+and an enabled speech provider can receive audio after a notice. Set
+`AGENT_VOICE_CONFIRMATIONS=1` to require spoken approvals. Leave
+`AGENT_MODE` unset or use `voice` for audio only with the development
+profile. The Pi service rejects `text` mode.
+
+### Install and reboot
+
+Run setup as the normal Pi user. It starts the service immediately and
+enables it at boot. Reboot once to apply device group memberships.
+
+```bash
 ./scripts/pi.sh setup
 sudo reboot
 ```
 
-For an existing checkout start at the `cp -n` line from its root. Set
-`OPENAI_API_KEY` and `OPENAI_MODEL` for ordinary conversations. Leave both
-empty for an offline trial. The launcher sets `AGENT_HANDS_FREE=1` for its
-own process. Other settings, including wake words, use the usual dotenv
-loader. Use Linux paths on the Pi. The default SQLite database and downloaded
-models live in this checkout. Keep it available at boot.
+Setup installs Python 3.12 in `.venv`, Whisper, Piper, Silero, PipeWire
+ALSA support and serial dependencies. It runs a local speech test, grants
+audio and dialout access and enables [user lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
 
-Both foreground and boot launches use `AGENT_MODE` from Python's dotenv
-loader. Leave it unset or use `voice` for the default development profile.
-`AGENT_MODE=robot` selects [registered voice](registered-voice.md) and
-requires a working local face setup. The installer covers audio and serial
-dependencies. See [Camera Module 3 and the two-axis neck](esp32-neck.md)
-for the separate camera setup, wiring and first run. Pi hardware and
-Hailo-8L validation remain open.
-Check registered startup with `./scripts/pi.sh run` before enabling it at
-boot. A missing face setup stops startup. The service rejects `text` mode
-because it runs without a terminal.
+Robot mode adds headless OpenCV, cryptography, YuNet, SFace and membership
+in the `video` group. For `auto` or `rpicam`, setup installs the camera
+tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. For Ukrainian cloud
+STT it tries to install Vosk and its default model. If you set a custom
+`AGENT_CONTROLS_MODEL` path, supply the model yourself. If Vosk is
+unavailable, local controls use Whisper.
+
+[Speaker verification](local-speaker.md) and [object detection](local-objects.md)
+need separate optional models. Stop the Pi service before adding them in the
+voice environment. Face checks use the CPU. Hailo-8L integration and physical
+Pi validation remain open.
+
+Keep the checkout available at boot. Use Linux paths in `.env`. Setup
+preserves settings and sessions. Rerun it after switching to robot mode,
+changing installation requirements or a failed download. If a cached model
+is corrupt, move that file aside first.
 
 **Optional Arduino Uno.** Upload the [mouth sketch](led-mouth.md#2-flash-the-uno-and-test-tile-order-on-the-mac)
 once, connect the Uno to the Pi with a USB data cable and run
@@ -46,42 +95,60 @@ For GPIO UART, follow the [separate wiring and port instructions](led-mouth.md).
 With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-esp32-boards-to-pi-5).
 Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
 enabling both overlays. Setup already installs the serial dependencies.
+For a third ESP32 on UART4, follow the [two-axis neck guide](esp32-neck.md).
+Leave `AGENT_NECK_PORT` empty until you have tested the camera and calibrated
+both axes.
 `./scripts/pi.sh check` reports access to UART0, UART2 and UART4 without opening them.
 The boot service uses the same settings as the foreground run.
 
-Setup installs the Python 3.12 venv, speech tools, default Ukrainian voice,
-multilingual Whisper base, Silero, PipeWire ALSA support and serial packages.
-It runs the local voice smoke test, grants this account audio and dialout
-access and enables [user lingering](https://www.freedesktop.org/software/systemd/man/latest/loginctl.html).
-The service starts immediately and at each boot. Reboot once so new group
-memberships apply. Rerun setup after dependency changes or a failed download.
-It preserves existing settings and sessions. If a cached model is corrupt,
-move that file aside first.
+### Check the camera and service
 
-**Cold boot test.** Leave SSH and the desktop logged out. Once the Pi has
-started, say “Робот, котра година?” and listen for the local time. Say
-“Повтори”. Watch the mouth animate during speech and settle after interruption.
-Try booting with the mic unplugged, reconnect it and repeat the test. The
-service retries missing audio and process failures every 15 seconds. The
-microphone stays open in standby. Ordinary conversation can use paid API
-calls. A confirmed voice exit stops listening until the next start or boot.
-
-From the checkout, use these commands as the same account:
+After reboot, return to the checkout as the same user. Check service
+and audio status. Stop the service before a foreground trial so only one
+process uses the microphone and camera.
 
 ```bash
-./scripts/pi.sh check                          # service, devices and default local models
-systemctl --user restart robot-agent.service  # apply .env changes
+./scripts/pi.sh check
+systemctl --user stop robot-agent.service
+rpicam-vid --list-cameras  # Camera Module 3 only
+./scripts/pi.sh run
+```
+
+For Camera Module 3 check that the [camera list](https://www.raspberrypi.com/documentation/accessories/camera-software.html#list-cameras)
+includes the selected index. If absent, check the camera connection before
+testing recognition. With multiple cameras, set `AGENT_CAMERA_INDEX` to the
+desired camera number. Use `AGENT_CAMERA_BACKEND=rpicam` to select the native
+path explicitly.
+
+1. In robot mode, say «Робот» and look at the camera alone. For a new face,
+   listen to the notice, say one name and stay in view. In strict mode
+   follow the additional prompts. Try «Котра година?» and «Повтори».
+2. Say «До побачення», wake again and check that the same profile returns.
+   After another goodbye, cover the camera and wake again. Expect a refusal
+   and standby. With cloud STT, try «Робот, тільки локально» in one breath.
+   Listen for the local cue. See [manual checks](registered-voice.md#manual-checks).
+3. Press **Ctrl+C**, then run `systemctl --user start robot-agent.service`.
+   Reboot and leave SSH and the desktop logged out. Say «Робот, котра година?»
+   as a known user or in ordinary voice. Check playback and interruption.
+   Repeat with the microphone unplugged at boot, then reconnect it.
+
+The Pi launcher forces hands-free mode. Both the foreground run and the
+boot service use the same `.env` with no additional mode flags. The service
+retries missing audio and process failures every 15 seconds. The microphone
+stays open in standby. A voice exit stops listening until the next start or boot.
+
+```bash
+systemctl --user restart robot-agent.service  # apply runtime .env changes
 systemctl --user stop robot-agent.service     # stop until next boot
 systemctl --user disable --now robot-agent.service  # turn off autostart
 systemctl --user enable --now robot-agent.service   # restore it
 ```
 
 If audio goes to HDMI, use `wpctl status` and then `wpctl set-default ID`
-for the desired sink and source. Restart the service. For local debugging,
-stop it first, run `./scripts/pi.sh run`, then press Ctrl+C and start the
-service again. Foreground mode shows transcripts. The service keeps CLI
-output out of the journal. Check service events with
-`journalctl --user -u robot-agent.service -b`. The smoke test uses generated
+for the desired sink and source. Restart the service. Foreground mode
+shows transcripts. The service keeps CLI output out of the journal. Check
+service events with `journalctl --user -u robot-agent.service -b`.
+The smoke test uses generated
 audio. Verify physical input and output with the spoken test above.
 
 ## Manual setup
@@ -173,7 +240,7 @@ editing any configuration files.
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `AGENT_WHISPER_MODEL` | `.voice-models/ggml-base.bin` | Local whisper.cpp model path |
-| `AGENT_STT_LANGUAGE` | `uk` | Language passed to Whisper for transcription |
+| `AGENT_STT_LANGUAGE` | `uk` | Language for the selected speech recognizer |
 | `AGENT_PIPER_MODEL` | `.voice-models/uk_UA-ukrainian_tts-medium.onnx` | Local TTS voice path |
 | `AGENT_REPLY_LANGUAGE` | `uk` | Existing language setting for the chat model |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Operator configuration | Required for ordinary conversational answers |
@@ -219,10 +286,12 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 | Save | SQLite stores each completed chat turn once. A model-selected voice action retains the paired call and proposal status with private text removed. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
 | Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
-Speech recognition and synthesis have no per-minute API charge. General
-conversation still uses the existing paid text provider, which receives the
-transcript and relevant text context. The voice adapter keeps raw audio on the
-machine. Each utterance starts the models afresh. Measure this startup cost on
+Enter mode keeps raw audio on the machine and uses free local speech
+recognition and synthesis. Only [robot mode](registered-voice.md#optional-cloud-recognition)
+supports paid transcription during face setup and conversation. General
+conversation still uses the paid text provider, which receives the transcript
+and relevant text context. In Enter mode each utterance starts the speech
+models afresh. Measure this startup cost on
 the Pi before keeping them in memory. The optional mouth follows only reply playback. Hailo, a wake word and continuously listening
 to the room are independent of the push-to-talk prototype.
 
@@ -284,21 +353,35 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
-| `AGENT_VAD_MIN_SPEECH_MS` | `96` | Continuous speech to pause a reply, from 32 to 1000 ms. Keep it low: a false start only pauses, while a high value misses people. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a normal turn, from 32 to 1000 ms. Lower values make short background sounds more likely to cancel ongoing work. |
 | `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
+While the speaker is playing, the microphone needs at least eight
+consecutive 32 ms frames with a Silero score of at least 0.75 to pause it.
+Higher configured values still apply. Shorter bursts and weak detections
+do not pause playback or start transcription. A sustained noise that resembles
+speech can still trigger a pause. For deliberate interruptions, use a clear
+«Робот, стоп» or a full question. A completed prompt for a choice, face
+setup or voice consent opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
+
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before
 the pause, the robot discards the whole clip, waits for silence and asks for a
-shorter request. In standby local Whisper transcribes speech
-segments to test the wake word. This costs local CPU even for unrelated
+shorter request. In standby a local recognizer tests speech segments for
+the wake word. Whisper handles this by default. Ukrainian robot setups with a
+cloud provider can use [Vosk controls](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
+instead. This costs local CPU even for unrelated
 speech. The application drops non-addressed standby text without logging or
 submitting it. It shows a hint without the transcript. After wake-up, others
 within earshot can issue commands or cause paid text requests. Wake-up and confirmation do not verify identity.
 
 ### Try it
+
+These checks use ordinary `--voice`. In [robot mode](registered-voice.md#when-the-robot-asks-again)
+a clear request saves or deletes a fact immediately by default. Use
+`AGENT_VOICE_CONFIRMATIONS=1` to test approval prompts in robot mode.
 
 1. Say «Робот» and wait for «Слухаю», then «Котра година?». Try «Робот, котра
    година?» without a pause. Follow up with «Повтори» without pressing Enter.
@@ -329,19 +412,49 @@ within earshot can issue commands or cause paid text requests. Wake-up and confi
 7. Ask for something slow. After 4 seconds expect one «Дай мені секунду».
    Speak over it to replace the request.
 
+### Hands-free audio routes
+
+Leave `AGENT_AUDIO_AEC=local` for ordinary Mac speakers and the built-in
+reference filter. Keep `AGENT_VAD_MIN_SPEECH_MS=256`. Test at normal volume.
+Move the mic away from the speaker and isolate it from enclosure vibrations.
+For a Pi with separate speakers, follow the [PipeWire AEC setup](pi-audio-connections.md).
+
+To compare a USB speakerphone with its own echo canceller, list devices
+with `python -m sounddevice`. Use the full input and output names without
+the index, arrows, host API or channel counts. Both directions must support
+mono 16 kHz. Example names below must match your device.
+
+```dotenv
+AGENT_AUDIO_AEC=device
+AGENT_AUDIO_INPUT_DEVICE=USB Speakerphone
+AGENT_AUDIO_OUTPUT_DEVICE=USB Speakerphone
+```
+
+With `AGENT_MODE=robot`, restart with `.venv/bin/python -m robot_agent` or use hands-free
+`--voice` without a camera. Use one echo canceller. Selecting `device` on
+an ordinary microphone bypasses the local filter even if the device does
+no processing. To revert, select `local` and clear both names. The named
+routes apply only to hands-free modes. Enter mode uses the SoX defaults.
+
 ### Device acceptance
 
 On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
-ten trials each of speaker-only playback, background noise, short pauses and
-overlapping speech at several volumes. Include interruptions during generation,
-synthesis, replay and confirmation. Start a yes just before the prompt ends,
-then try an unrelated question in place of yes. Neither should save the fact.
+20 speaker-only replies including prompts. Repeat with a fan and clicks.
+Expect zero pauses or wake-ups from playback alone. Interrupt another ten
+replies with «Стоп» and ten with a new question at the same volume and
+distance. Check the first word and one action per request. On exit compare
+`AudioStats` counts across routes. A suspected echo can include a person
+speaking during playback. A false pause is audible even when playback resumes.
+Record median and worst time to silence for intentional interruptions. Include interruptions during generation,
+synthesis and replay. In ordinary voice and strict robot mode, start a yes
+just before a confirmation prompt ends, then try an unrelated question in
+place of yes. Neither should save the fact.
 After an interrupted reply, restart and check that completed turns appear
 once and that rejected facts stay out of context. During generation press
 Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
 missed first words, latency from speech onset to silence, peak RAM and CPU.
 Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
-The reference filter estimates gain and delay from actual output samples.
+In local mode the filter estimates gain and delay from actual output samples.
 Reverberation, clipping and high-latency Bluetooth devices may still cause
 short pauses in a reply. After three in one reply the robot reports too much
 echo and finishes that reply without voice interruption. Lower the speaker

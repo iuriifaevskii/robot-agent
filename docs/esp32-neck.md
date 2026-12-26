@@ -69,14 +69,14 @@ flowchart TD
 
 ## 2. Підготуй Pi 5
 
-Спочатку налаштуй [голос і автозапуск](robot-agent-voice-pi5.md) з
-порожнім портом шиї. Зупини сервіс перед ручними перевірками.
+Спочатку налаштуй [голос і автозапуск](robot-agent-voice-pi5.md#pi-5-automatic-start).
+Перед `./scripts/pi.sh setup` вистав `AGENT_MODE=robot` і
+`AGENT_CAMERA_BACKEND=auto` у `.env`. Залиш `AGENT_NECK_PORT=` порожнім.
+Інсталятор підготує `rpicam-vid`, моделі обличчя та доступ до камери й UART.
+Зупини сервіс перед ручними перевірками.
 
 ```bash
 systemctl --user stop robot-agent.service
-sudo apt-get update
-sudo apt-get install -y python3-picamera2 rpicam-apps
-sudo usermod -aG video,dialout "$(id -un)"
 dtoverlay -h uart4-pi5
 sudo nano /boot/firmware/config.txt
 ```
@@ -97,26 +97,22 @@ GPIO й наявність саме цього пристрою. На Pi 5 `/dev
 systemctl --user stop robot-agent.service
 pinctrl get 12-13
 ls -l /dev/ttyAMA4
-rpicam-hello --list-cameras
-/usr/bin/python3 -I -c 'from picamera2 import Picamera2; import inspect; print(inspect.signature(Picamera2.capture_request))'
+rpicam-vid --list-cameras
 ```
 
-Перевір параметр `flush` в останньому рядку. Системний Python обслуговує
-Picamera2, агент працює у своєму Python 3.12. З кореня проєкту виконай
+Звір індекс Camera Module 3 у списку з `AGENT_CAMERA_INDEX`. Для першої
+камери це `0`. Робот використовує один потік для перевірки обличчя,
+стеження й розпізнавання предметів. Для тесту з предметами додатково
+встанови моделі YOLO та оцінки пози з кореня проєкту.
 
 ```bash
 source .venv/bin/activate
-python -m pip install -r requirements-camera.txt -r requirements-mouth.txt
-python -m eval.voice_smoke --duplex
-bash scripts/setup-camera.sh
 bash scripts/setup-objects.sh
 ```
 
-Якщо обидві моделі обличчя вже перевірені в `.vision-models`, можна
-пропустити `setup-camera.sh`. Скрипт для предметів потрібен тільки для
-YOLO та оцінки пози. Спершу запускаємо ONNX на CPU. Коли обробка кадру
-триває 750 мс або довше, результат відкидається. На Pi 5 з 4 ГБ заміряй
-час під навантаженням. За потреби вимкни `AGENT_OBJECT_RECOGNITION`,
+Моделі ONNX працюють на CPU. Якщо обробка кадру триває 750 мс або
+довше, робот відкидає результат. На Pi 5 з 4 ГБ заміряй час обробки
+під навантаженням. За потреби вимкни `AGENT_OBJECT_RECOGNITION`,
 щоб перевірити обличчя й шию окремо. Прискорення Hailo-8L ще потребує
 окремої перевірки.
 
@@ -159,9 +155,10 @@ YOLO та оцінки пози. Спершу запускаємо ONNX на CPU
 
 ### Перевірка без камери й мікрофона
 
-З активованого середовища запусти цей тест для одного порту. Він не
-виконує автоматичного проходу від краю до краю. На Mac підстав свій
-`/dev/cu.*`. Після кожного кроку тест зупиняє рух і чекає нову команду.
+Активуй середовище командою `source .venv/bin/activate`. На Mac установи
+залежності командою `python -m pip install -r requirements-mouth.txt` і
+підстав свій порт `/dev/cu.*` замість `/dev/ttyAMA4`. На Pi ці залежності
+вже встановлено. Після кожного кроку тест зупиняє рух і чекає нову команду.
 
 ```bash
 python - /dev/ttyAMA4 <<'PY'
@@ -204,25 +201,32 @@ PY
 
 Спершу випробуй [режим робота](registered-voice.md) без руху. Для Pi
 вкажи в `.env` такі параметри. Останній рядок заповни **після** перевірки
-камери, напрямків та обмежень. На Mac використовуй індекс OpenCV, наприклад
-`0`, та окремий USB-порт із прошивкою для USB.
+камери, напрямків та обмежень. Режим `auto` вибирає `rpicam-vid` на Pi
+та OpenCV на Mac. Для USB-камери на Pi вкажи `AGENT_CAMERA_BACKEND=opencv`.
+На Mac вибери окремий USB-порт із прошивкою для USB.
 
 ```dotenv
 AGENT_MODE=robot
-AGENT_CAMERA_INDEX=-1
+AGENT_CAMERA_BACKEND=auto
+AGENT_CAMERA_INDEX=0
 AGENT_OBJECT_RECOGNITION=1
 AGENT_NECK_PORT=/dev/ttyAMA4
 ```
 
-Для локального тесту без запитів до чат-моделі запусти
+Ця команда залишає розпізнавання голосу на пристрої та вимикає чат
+на час тесту. Якщо [хмарне розпізнавання](registered-voice.md#optional-cloud-recognition)
+увімкнене у `.env`, після перезапуску сервісу провайдер знову зможе
+отримувати голосові команди, зокрема команди руху.
 
 ```bash
-OPENAI_API_KEY='' OPENAI_MODEL='' ./scripts/pi.sh run
+AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL='' ./scripts/pi.sh run
 ```
 
-Скажи «Робот, привіт, давай поговоримо». Після перевірки обличчя
-рухайся повільно в обидва боки та змінюй висоту. У центральній зоні
-±6% ширини й висоти кадру відповідна вісь має залишатися нерухомою.
+Скажи «Робот». Якщо профілю ще немає, після повідомлення про збереження
+даних назви своє ім’я. У режимі `AGENT_VOICE_CONFIRMATIONS=1` дай відповіді
+на додаткові запитання. Після привітання рухайся повільно в обидва боки
+та змінюй висоту. У центральній зоні ±6% ширини й висоти кадру відповідна
+вісь має залишатися нерухомою.
 На початку репліки рух призупиняється, щоб дати пріоритет короткій
 команді «Стоп». Під час довшої безперервної репліки робот знову стежить
 за обличчям. Коли запис очікує розпізнавання, рух призупиняється.
@@ -285,7 +289,7 @@ UART 115200 8N1, ASCII з LF. Один активний запит. Формат
 [RP1, функції GPIO](https://datasheets.raspberrypi.com/rp1/rp1-peripherals.pdf) ·
 [Контакти Pi](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html) ·
 [Камера](https://www.raspberrypi.com/documentation/accessories/camera.html) ·
-[Picamera2](https://datasheets.raspberrypi.com/camera/picamera2-manual.pdf) ·
+[rpicam-vid](https://www.raspberrypi.com/documentation/accessories/camera-software.html#list-cameras) ·
 [ESP32-DevKitC](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32/esp32-devkitc/user_guide.html) ·
 [PCA9685](https://www.nxp.com/docs/en/data-sheet/PCA9685.pdf) ·
 [Силові й логічні контакти модуля](https://learn.adafruit.com/16-channel-pwm-servo-driver/pinouts)

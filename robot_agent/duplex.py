@@ -3,11 +3,13 @@
 import time
 from collections.abc import Callable
 from contextlib import closing, contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
+from robot_agent.audio_routing import AudioRoute
 from robot_agent.detection import (
     FRAME,
     Detection,
@@ -29,6 +31,7 @@ from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
     SpeechTooLong,
+    TranscriptionError,
     VoiceError,
     run_interruptible,
 )
@@ -38,6 +41,7 @@ ECHO_SECONDS = 0.35
 # Continuous speech in a silent room, 160 ms, that proves a person is talking.
 PERSON_FRAMES = 5
 MAX_FALSE_STARTS = 3
+DEFAULT_ROUTE = AudioRoute()
 ECHO_MESSAGE = "Too much speaker echo. Lower the volume or move the microphone."
 
 
@@ -71,10 +75,31 @@ class Gate:
     def may_be_echo(self, timestamp: float) -> bool:
         return timestamp < self.audible_until + ECHO_SECONDS
 
+    def wait_for_tail(self) -> None:
+        """Keep the listening cue off until a short reply can be used."""
+        remaining = self.audible_until + ECHO_SECONDS - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(remaining, ECHO_SECONDS))
+
+
+@dataclass
+class AudioStats:
+    """Session counters only. Suspected echo can include someone speaking."""
+
+    onsets: int = 0
+    pauses: int = 0
+    interruptions: int = 0
+    suspected_echo: int = 0
+    false_pauses: int = 0
+    dropped_frames: int = 0
+
 
 class Capture:
-    def __init__(self, config: Detection, score):
-        self.reference = SpeakerReference()
+    def __init__(self, config: Detection, score, route: AudioRoute = DEFAULT_ROUTE):
+        self.route = route
+        self.ready = route.aec != "pipewire"
+        self.reference = SpeakerReference() if route.aec == "local" else None
+        self.stats = AudioStats()
         self.gate = Gate()
         self.frames = Queue(maxsize=12)
         self.clips = Queue(maxsize=3)
@@ -86,6 +111,7 @@ class Capture:
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
+        self._reply_after = float("inf")
         self.discard_before = float("-inf")
         self._input_boundary = self.discard_before
         self.permitted: Callable[[], bool] | None = None
@@ -93,11 +119,25 @@ class Capture:
         self.doubtful = False
         self.evidence = 0
 
+    @contextmanager
+    def short_reply(self, after: float):
+        """Enable one brief answer after a completed question on the same mic."""
+        self._reply_after = after
+        try:
+            yield
+        finally:
+            self._reply_after = float("inf")
+
     def _onset(self, timestamp: float) -> None:
+        self.stats.onsets += 1
+        self._reply_after = float("inf")
         self.started = timestamp
         self.evidence = 0
         self.doubtful = self.gate.may_be_echo(timestamp)
         if self.doubtful:
+            self.stats.suspected_echo += 1
+            if self.gate.playing and not self.gate.muted:
+                self.stats.pauses += 1
             self.gate.pause()
         else:
             self._supersede()
@@ -107,6 +147,8 @@ class Capture:
         self.doubtful = False
         if self.started < self.discard_before:
             return
+        if self.gate.playing:
+            self.stats.interruptions += 1
         self.latest.set()
         self.latest = Event()
 
@@ -132,7 +174,10 @@ class Capture:
         return self.active.is_set() or self.blocked()
 
     def receive(self, data, frames, timing, status):
+        if not self.ready:
+            return
         if status.input_overflow:
+            self.stats.dropped_frames += 1
             self.failed.set()
             return
         try:
@@ -143,6 +188,7 @@ class Capture:
             start = time.monotonic() - age
             self.frames.put_nowait((start, bytes(data)))
         except Full:
+            self.stats.dropped_frames += 1
             self.failed.set()
 
     def detect(self):
@@ -163,8 +209,15 @@ class Capture:
             # Only the VAD worker owns these samples. Keep the onset timestamp
             # of ongoing speech so it still gets discarded when it ends.
             self.segmenter.pre.clear()
-        cleaned = self.reference.clean(pcm_samples(data))
-        clip = self.segmenter.feed(cleaned, timestamp)
+        samples = pcm_samples(data)
+        if self.reference is not None:
+            samples = self.reference.clean(samples)
+        clip = self.segmenter.feed(
+            samples,
+            timestamp,
+            playing=self.gate.playing,
+            reply_after=self._reply_after,
+        )
         if self.doubtful:
             self._weigh(timestamp)
         if clip is None:
@@ -175,6 +228,7 @@ class Capture:
 
     def discard(self) -> None:
         """Drop queued and in-flight speech from an earlier context."""
+        self._reply_after = float("inf")
         self.discard_before = time.monotonic()
         self.active = self.latest
         while not self.clips.empty():
@@ -207,13 +261,15 @@ class Capture:
 
 
 @contextmanager
-def microphone(config: Detection, model: Path):
+def microphone(config: Detection, model: Path, route: AudioRoute = DEFAULT_ROUTE):
     import sounddevice as audio
 
-    capture = Capture(config, Silero(model))
+    source = route.check(audio)
+    capture = Capture(config, Silero(model), route)
     worker = Thread(target=capture.detect, name="voice-activity")
     try:
         with audio.RawInputStream(
+            device=source,
             samplerate=SAMPLE_RATE,
             channels=1,
             dtype="int16",
@@ -221,6 +277,8 @@ def microphone(config: Detection, model: Path):
             latency="low",
             callback=capture.receive,
         ):
+            route.verify_streams(audio)
+            capture.ready = True
             worker.start()
             try:
                 yield capture
@@ -246,6 +304,8 @@ class DuplexVoice:
         self.clips = {}
         self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
+        self.controls: Callable[[bytes], str] | None = None
+        self.check_stop: Callable[[str], None] | None = None
         self.capture = capture
         self.player = player
         self.short_command = short_command
@@ -260,11 +320,16 @@ class DuplexVoice:
         self._sample = None
         self.capture.discard()
 
-    def listen_for_check(self, timeout=None, prompt: str = "") -> str:
+    def listen_for_check(
+        self, timeout=None, prompt: str = "", *, single: bool = False
+    ) -> str:
         """Keep only the corresponding clip until the local speaker check."""
         self._sample = None
         self._collect_sample = True
         try:
+            if single:
+                reply = self.listen_once(timeout)
+                return reply[0] if reply and not reply[1] else ""
             return self.listen(timeout, prompt)
         finally:
             self._collect_sample = False
@@ -273,7 +338,24 @@ class DuplexVoice:
         sample, self._sample = self._sample, None
         return sample
 
-    def listen(self, timeout=None, prompt: str = "") -> str:
+    def private_transcribe(self, pcm: bytes, prompt: str = "") -> str:
+        """Wake and private prompts have no remote path."""
+        if self.controls:
+            try:
+                return self.controls(pcm)
+            except TranscriptionError:
+                self.report("Local controls failed, using Whisper.")
+        if prompt:
+            return self.engine.transcribe_pcm(pcm, prompt)
+        return self.engine.transcribe_pcm(pcm)
+
+    def listen(
+        self,
+        timeout=None,
+        prompt: str = "",
+        *,
+        recognize: Callable[[bytes], str] | None = None,
+    ) -> str:
         """Return recognized words, or an empty string only after the timeout.
 
         A cough or another sound without words does not end the wait.
@@ -284,32 +366,66 @@ class DuplexVoice:
             self.eyes(Eye.PROCESSING)
             text, self.heard = self.heard, ""
             return text
-        # Only the wake listener has an unbounded wait with a prompt.
-        standby = timeout is None and bool(prompt)
         deadline = None if timeout is None else time.monotonic() + timeout
+        if not prompt and recognize is None:
+            recognize = self.private_transcribe
         while True:
             left = None if deadline is None else deadline - time.monotonic()
-            self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
-            item = self.capture.next_clip(left)
+            item = self.listen_once(left, prompt, recognize=recognize)
             if item is None:
                 return ""
-            pcm, doubtful = item
-            if not pcm and not doubtful:
-                raise SpeechTooLong("Speech exceeded the capture limit.")
-            if not standby:
-                self.eyes(Eye.PROCESSING)
-            self.capture.transcribing = True
-            try:
-                text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
-            finally:
-                self.capture.transcribing = False
-            if self.capture.blocked():
-                raise Interrupted
+            text, doubtful = item
             if doubtful:
                 text = self.short_command(text, self.spoken)
             if text:
-                self._retain_sample(pcm, doubtful)
                 return text
+
+    def listen_once(
+        self,
+        timeout,
+        prompt: str = "",
+        *,
+        recognize: Callable[[bytes], str] | None = None,
+    ) -> tuple[str, bool] | None:
+        """Return one transcript and its echo flag, or None on timeout.
+
+        Doubtful speech must never be used as an approval or a name.
+        """
+        standby = timeout is None and bool(prompt)
+        self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
+        item = self.capture.next_clip(timeout)
+        if item is None:
+            return None
+        pcm, doubtful = item
+        if not pcm and not doubtful:
+            raise SpeechTooLong("Speech exceeded the capture limit.")
+        if not standby:
+            self.eyes(Eye.PROCESSING)
+        overlap = doubtful or self.capture.gate.may_be_echo(self.capture.received)
+        private = overlap or standby or (not prompt and self._collect_sample)
+        text = self._transcribe(pcm, prompt, recognize, private, overlap)
+        if self.capture.blocked():
+            raise Interrupted
+        if text:
+            self._retain_sample(pcm, doubtful)
+        return text, doubtful
+
+    def _transcribe(self, pcm, prompt, recognize, private, overlap) -> str:
+        """Hold tracking through local recognition, remote STT and fallback."""
+        self.capture.transcribing = True
+        try:
+            if private:
+                text = self.private_transcribe(pcm, prompt) if pcm else ""
+            elif recognize:
+                text = recognize(pcm)
+            else:
+                text = self.engine.transcribe_pcm(pcm, prompt)
+            if self.check_stop and text:
+                command = self.short_command(text, self.spoken) if overlap else text
+                self.check_stop(command)
+            return text
+        finally:
+            self.capture.transcribing = False
 
     def _retain_sample(self, pcm: bytes, doubtful: bool) -> None:
         # A long barge-in may have outlasted echo suppression but still
@@ -336,10 +452,16 @@ class DuplexVoice:
         if item is None:
             return
         pcm, _ = item
-        text = self.engine.transcribe_pcm(pcm) if pcm else ""
-        self.heard = self.short_command(text, self.spoken)
-        if self.heard:
+        text = self.private_transcribe(pcm) if pcm else ""
+        command = self.short_command(text, self.spoken)
+        if command:
+            self.capture.stats.interruptions += 1
+            # Enrollment and consent discard pending replies on interruption.
+            if self.check_stop:
+                self.check_stop(command)
+            self.heard = command
             raise Interrupted
+        self.capture.stats.false_pauses += 1
         gate = self.capture.gate
         gate.false_starts += 1
         if gate.muted:
@@ -416,12 +538,14 @@ class DuplexVoice:
                 gate.playing = False
                 raise
             finally:
-                self.capture.reference.submit(bytes(out))
+                if self.capture.reference is not None:
+                    self.capture.reference.submit(bytes(out))
 
         if self.capture.cancelled():
             raise Interrupted
         with closing(
             audio.RawOutputStream(
+                device=self.capture.route.output(audio),
                 samplerate=SAMPLE_RATE,
                 channels=1,
                 dtype="int16",

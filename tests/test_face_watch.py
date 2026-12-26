@@ -1,15 +1,12 @@
-import socket
-import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import Mock, patch
 
-import numpy as np
-
-from robot_agent import face_watch, pi_camera
+from robot_agent import face_watch
 from robot_agent.camera import PreviewError
 from robot_agent.faces import DIMENSION, SAMPLES, normalize
 from robot_agent.interrupt import Interrupted
@@ -18,6 +15,24 @@ from robot_agent.objects import Box
 _A = normalize([1, 0] + [0] * (DIMENSION - 2))
 _B = normalize([0, 1] + [0] * (DIMENSION - 2))
 _WEAK = normalize([0.46, 0.89] + [0] * (DIMENSION - 2))
+
+
+class CameraBackendTests(TestCase):
+    def test_detect_pi_only_on_matching_board_and_respect_usb_override(self):
+        with TemporaryDirectory() as tmp:
+            model = Path(tmp) / "model"
+            self.assertEqual(face_watch.camera_backend("auto", model), "opencv")
+            model.write_bytes(b"Other ARM64 board")
+            self.assertEqual(face_watch.camera_backend("auto", model), "opencv")
+            model.write_bytes(b"Raspberry Pi 5 Model B Rev 1.0\0")
+            with patch("shutil.which", return_value="/usr/bin/rpicam-vid"):
+                self.assertEqual(face_watch.camera_backend("auto", model), "rpicam")
+            with patch("shutil.which", return_value=None):
+                self.assertEqual(face_watch.camera_backend("opencv", model), "opencv")
+                with self.assertRaisesRegex(PreviewError, "rpicam-vid"):
+                    face_watch.camera_backend("auto", model)
+                with self.assertRaisesRegex(PreviewError, "AGENT_CAMERA_BACKEND"):
+                    face_watch.camera_backend("unknown", model)
 
 
 class FaceWatchTests(TestCase):
@@ -45,6 +60,45 @@ class FaceWatchTests(TestCase):
     def wait_for(self, condition):
         with self.watch._changed:
             self.assertTrue(self.watch._changed.wait_for(condition, 1))
+
+    def test_pi_frames_use_the_same_identity_checks_and_release_on_exit(self):
+        self.watch = face_watch.FaceWatch(1, {"a": _A}, backend="rpicam")
+
+        stamps = []
+        stale = Mock(size=1)
+
+        def read():
+            self.watch._stop.wait(0.002)
+            stamp = face_watch.monotonic()
+            if not stamps:
+                self.camera.captured_at = stamp - face_watch.FRAME_MAX_AGE
+                stamps.append(self.camera.captured_at)
+                return True, stale
+            self.camera.captured_at = stamp
+            stamps.append(stamp)
+            return True, self.frame
+
+        self.camera.read.side_effect = read
+        with patch("robot_agent.pi_camera.PiCamera", return_value=self.camera) as pi:
+            with self.watch as current:
+                self.assertEqual(current.owner, "a")
+                after, face = current.neck_target()
+                self.assertIn(after, stamps)
+                self.assertEqual(face, Box(0.1, 0.1, 0.3, 0.35))
+                stamp, frame, box = current.next_frame(after, lambda: False)
+                self.assertIn(stamp, stamps)
+                self.assertGreater(stamp, after)
+                self.assertIs(frame, self.frame)
+                self.assertEqual(face, box)
+                self.rows = [1, 2]
+                self.wait_for(lambda: not current.valid())
+                self.assertIsNone(current.neck_target())
+            pi.assert_called_once_with(1, stop=self.watch._stop)
+        self.assertIsNone(current.neck_target())
+        observed = self.model.return_value.observe.call_args_list
+        self.assertTrue(all(call.args[0] is self.frame for call in observed))
+        self.camera.release.assert_called_once()
+        self.cv.VideoCapture.assert_not_called()
 
     def test_wake_known_pause_on_bystander_only_resume_same_owner(self):
         with self.watch as current:
@@ -208,66 +262,3 @@ class FaceWatchTests(TestCase):
         with self.assertRaises(PreviewError), self.watch:
             self.fail("Missing model")
         self.cv.VideoCapture.assert_not_called()
-
-    def test_pi_camera_serves_one_unmirrored_stream_to_face_and_object_queries(self):
-        pi = Mock()
-        bgr = np.zeros((480, 640, 3), dtype=np.uint8)
-        bgr[0, 0] = [17, 52, 43]
-        request = Mock()
-        request.make_array.return_value = bgr
-        pi.capture_request.return_value = request
-        self.enterContext(
-            patch.dict(sys.modules, picamera2=Mock(Picamera2=lambda: nullcontext(pi)))
-        )
-        pool = self.enterContext(ThreadPoolExecutor(max_workers=1))
-
-        def serve(channel):
-            with channel:
-                pi_camera._serve(channel)
-
-        def launch(args, *, pass_fds, **kwargs):
-            channel = socket.fromfd(pass_fds[0], socket.AF_UNIX, socket.SOCK_STREAM)
-            worker = MagicMock()
-            worker.__enter__.return_value = worker
-            worker.wait.side_effect = pool.submit(serve, channel).result
-            return worker
-
-        popen = self.enterContext(patch.object(subprocess, "Popen", side_effect=launch))
-        self.watch = face_watch.FaceWatch(face_watch.PICAMERA2, {"a": _A})
-        with self.watch as current:
-            self.assertEqual(current.owner, "a")
-            after, face = current.neck_target()
-            stamp, _, box = current.next_frame(after, lambda: False)
-            self.assertGreater(stamp, after)
-            self.assertEqual(face, box)
-            observed = self.model.return_value.observe.call_args.args[0]
-            self.assertEqual(observed[0, 0].tolist(), [17, 52, 43])
-        self.assertIsNone(current.neck_target())
-        pi.create_preview_configuration.assert_called_once_with(
-            main={"size": (640, 480), "format": "RGB888"}, queue=False
-        )
-        pi.capture_request.assert_called_with(flush=True)
-        self.assertEqual(pi.capture_request.call_count, request.release.call_count)
-        self.cv.VideoCapture.assert_not_called()
-        popen.assert_called_once()
-
-    def test_pi_camera_start_failure_reaps_worker_without_fallback(self):
-        worker = MagicMock()
-        worker.__enter__.return_value = worker
-        worker.wait.side_effect = subprocess.TimeoutExpired("camera", 0.3)
-        with (
-            patch.object(subprocess, "Popen", return_value=worker),
-            self.assertRaises(PreviewError),
-            face_watch.FaceWatch(face_watch.PICAMERA2, {"a": _A}),
-        ):
-            self.fail("No camera")
-        worker.kill.assert_called_once()
-        self.cv.VideoCapture.assert_not_called()
-
-    def test_pi_camera_rejects_interrupted_frame(self):
-        parent, child = socket.socketpair()
-        with parent, child:
-            child.sendall(b"short frame")
-            child.shutdown(socket.SHUT_WR)
-            with self.assertRaises(OSError):
-                pi_camera.read_frame(parent, face_watch.monotonic() + 1)

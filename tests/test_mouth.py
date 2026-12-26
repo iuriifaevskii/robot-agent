@@ -327,10 +327,13 @@ class MouthTests(unittest.TestCase):
         )
 
     def test_speaker_open_failure_leaves_gate_idle(self):
+        from robot_agent.audio_routing import AudioRoute
         from robot_agent.duplex import Gate
 
         gate = Gate()
-        capture = SimpleNamespace(gate=gate, cancelled=lambda: False)
+        capture = SimpleNamespace(
+            gate=gate, cancelled=lambda: False, route=AudioRoute()
+        )
         duplex = DuplexVoice(None, capture, None)
         self.audio.RawOutputStream = Mock(side_effect=self.audio.PortAudioError())
         with self.assertRaises(self.audio.PortAudioError):

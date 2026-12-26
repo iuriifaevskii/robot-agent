@@ -1,27 +1,56 @@
-"""Local, explicit enrollment for one stable face. No session or provider access."""
+"""Enroll one stable face after the person supplies a name."""
 # Ukrainian consent, names and stop words.
 # ruff: noqa: RUF001
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from robot_agent.camera import PreviewError
 from robot_agent.faces import MIN_SCORE, PIPELINE, Vector, reference, similarity
 from robot_agent.identity import InvalidDisplayName, UserProfile, validate_name
 from robot_agent.storage import ConversationStore
+from robot_agent.voice import SpeechTooLong, TranscriptionError
 
-_CONSENT = (
+_EXPLANATION = (
     "Щоб упізнавати тебе, я можу зберегти на цьому пристрої твоє ім'я "
-    "і зашифрований шаблон обличчя. Ти погоджуєшся створити профіль?"
+    "і зашифрований шаблон обличчя. Відповідай після короткої паузи. "
 )
+_CONSENT = "Погоджуєшся створити профіль?"
+_NOTICE = "Збережу на пристрої твоє ім'я й зашифрований шаблон обличчя. "
 _NAME = "Як тебе називати? Скажи лише ім'я."
+_RETRY_CHOICE = "Після паузи скажи «Так, погоджуюся» або «Стоп, стоп, стоп»."
+_RETRY_NAME = "Повтори, будь ласка, через пів секунди після запитання."
+_NOT_NAME = re.compile(
+    r"привіт|добре|окей|дякую|слухаю|повтори|зачекай|робот|robot|hello|ok|okay",
+    re.IGNORECASE,
+)
+INTERRUPTED = "Реєстрацію перервано. Поклич мене ще раз і дочекайся кінця запитання."
 _DECLINED = "Enrollment not confirmed."
 _NAME_PREFIX = re.compile(r"^(?:мене звати|я|my name is)\s+", re.IGNORECASE)
-_CONTROL = re.compile(
-    r"ні|не|так|стоп|скасуй|скасувати|робот|стій|зупинись|зупинися|замовкни|"
-    r"досить|відміна|відпочивай|засинай|no|yes|stop|cancel|robot|sleep|exit|quit"
+_CANCEL = re.compile(
+    r"\b(?:ні|не|стоп|скасуй|скасувати|стій|зупинись|зупинися|замовкни|"
+    r"досить|відміна|відпочивай|засинай|no|not|stop|cancel|sleep|exit|quit)\b",
+    re.IGNORECASE,
 )
+_YES = re.compile(
+    r"(?:так|yes|(?:так[, ]+)?(?:я )?(?:погоджуюс[яь]|згоден|згодна|підтверджую))"
+    r"[.!]?",
+    re.IGNORECASE,
+)
+
+
+class EnrollmentStopped(PreviewError):
+    """A fixed, speakable explanation for the person at the camera."""
+
+
+def declined(answer: str) -> bool:
+    return bool(_CANCEL.search(answer))
+
+
+def confirms(answer: str) -> bool:
+    return bool(_YES.fullmatch(answer.strip()))
 
 
 def key_directory() -> Path:
@@ -46,20 +75,61 @@ def preferred_name(answer: str) -> str:
         raise PreviewError(_DECLINED) from exc
     parts = re.split(r"[-'\u2019\u02bc]", name)
     valid = all(word.isalpha() for word in parts)
-    if not valid or _CONTROL.fullmatch(name.casefold()):
+    if not valid or declined(name) or confirms(name) or _NOT_NAME.fullmatch(name):
         raise PreviewError(_DECLINED)
     return name
 
 
-def _confirm(answer: str) -> None:
-    if not re.fullmatch(r"(?:так|yes)[.!]?", answer.strip(), re.IGNORECASE):
-        raise PreviewError(_DECLINED)
+def _question(
+    ask: Callable[[str], str], prompt: str, *, intro: str = "", name: bool = False
+) -> str:
+    """Retry only this step, never a refusal or an interrupted encounter."""
+    retry = f"{_RETRY_NAME if name else _RETRY_CHOICE} {prompt}"
+    for question in (intro + prompt, retry):
+        try:
+            answer = ask(question).strip()
+        except (SpeechTooLong, TranscriptionError):
+            continue
+        if declined(answer):
+            raise EnrollmentStopped("Добре, профіль не створюю.")
+        if name:
+            try:
+                return preferred_name(answer)
+            except PreviewError:
+                continue
+        if confirms(answer):
+            return answer
+    raise EnrollmentStopped(
+        "Не вдалося розібрати відповідь. Профіль не створено. Поклич мене ще раз."
+    )
+
+
+@dataclass(frozen=True)
+class FaceQuestions:
+    ask: Callable[[str], str]
+    confirmations: bool
+
+    def name(self, guard: Callable[[], None]) -> str:
+        def guarded_ask(prompt: str) -> str:
+            guard()
+            try:
+                return self.ask(prompt)
+            finally:
+                guard()
+
+        if self.confirmations:
+            _question(guarded_ask, _CONSENT, intro=_EXPLANATION)
+        intro = "" if self.confirmations else _NOTICE
+        name = _question(guarded_ask, _NAME, intro=intro, name=True)
+        if self.confirmations:
+            _question(guarded_ask, f"Запам'ятати тебе під іменем {name}?")
+        return name
 
 
 def enroll_by_voice(
     store: ConversationStore,
     watch,
-    ask: Callable[[str], str],
+    questions: FaceQuestions,
     *,
     expected: list[tuple[str, str, bytes]],
     cancelled: Callable[[], bool] | None = None,
@@ -68,18 +138,12 @@ def enroll_by_voice(
     from robot_agent.face_store import FaceVault
 
     def guard() -> None:
-        if watch.owner is not None or not watch.valid() or (cancelled and cancelled()):
+        if watch.owner is not None or not watch.valid():
             raise PreviewError("Enrollment interrupted.")
+        if cancelled and cancelled():
+            raise EnrollmentStopped(INTERRUPTED)
 
-    def question(prompt: str) -> str:
-        guard()
-        answer = ask(prompt)
-        guard()
-        return answer
-
-    _confirm(question(_CONSENT))
-    name = preferred_name(question(_NAME))
-    _confirm(question(f"Запам'ятати тебе під іменем {name}?"))
+    name = questions.name(guard)
     samples = watch.samples()
     guard()
     vault = FaceVault(key_directory(), create=not expected)

@@ -1,0 +1,85 @@
+name: PipeWire speakerphone
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/pipewire.yml
+      - robot_agent/audio_routing.py
+      - robot_agent/pipewire.py
+      - robot_agent/cli.py
+      - robot_agent/duplex.py
+      - scripts/80-robot-aec.conf
+      - scripts/check_audio.py
+      - scripts/pi.sh
+      - tests/test_pipewire.py
+
+permissions:
+  contents: read
+
+jobs:
+  virtual-pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install local audio runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y pipewire pipewire-pulse wireplumber libasound2-plugins libportaudio2
+          python -m pip install -r requirements.txt -r requirements-duplex.txt
+      - name: Verify actual links with a synthetic microphone and a null speaker
+        env:
+          AGENT_AUDIO_AEC: pipewire
+          AGENT_AUDIO_INPUT_DEVICE: robot_aec_source
+          AGENT_AUDIO_OUTPUT_DEVICE: robot_aec_sink
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)" XDG_CONFIG_HOME="$(mktemp -d)"
+          conf="$XDG_CONFIG_HOME/pipewire/pipewire.conf.d"
+          mkdir -p "$conf"
+          cat > "$conf/70-test.conf" <<'PW'
+          context.spa-libs = { audiotestsrc = audiotestsrc/libspa-audiotestsrc }
+          context.objects = [
+            { factory = adapter args = {
+              factory.name = audiotestsrc node.name = MIC_NODE_NAME
+              media.class = Audio/Source audio.position = [ MONO ]
+            } }
+            { factory = adapter args = {
+              factory.name = support.null-audio-sink node.name = SPEAKER_NODE_NAME
+              media.class = Audio/Sink audio.position = [ MONO ]
+            } }
+          ]
+          PW
+          cp scripts/80-robot-aec.conf "$conf/"
+          dbus-run-session -- bash -eu <<'SH'
+          pipewire &
+          for attempt in {1..30}; do
+            if [[ -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then break; fi
+            sleep 0.2
+          done
+          wireplumber &
+          pipewire-pulse &
+          trap 'kill $(jobs -pr) 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if pw-link -l | grep -q robot_aec_playback; then break; fi
+            sleep 0.2
+          done
+          pw-link -l
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from unittest.mock import patch
+          from robot_agent.cli import _audio_environment, _audio_route
+          from robot_agent.duplex import Detection, microphone
+          from scripts.check_audio import check_audio
+
+          route = _audio_route()
+          with _audio_environment(route), patch("robot_agent.duplex.Silero", return_value=lambda x: 0.0):
+              with microphone(Detection(), Path("unused"), route), patch("scripts.check_audio.load_dotenv"):
+                  check_audio(os.getpid())
+          PY
+          SH

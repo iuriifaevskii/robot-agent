@@ -29,8 +29,11 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "OPENAI_API_KEY",
         "OPENAI_MODEL",
         "AGENT_MODE",
+        "AGENT_CAMERA_INDEX",
+        "AGENT_CAMERA_BACKEND",
         "AGENT_FACE_RECOGNITION",
         "AGENT_SPEAKER_VERIFICATION",
+        "AGENT_VOICE_CONFIRMATIONS",
         "AGENT_OBJECT_RECOGNITION",
         "AGENT_MAX_HISTORY_TURNS",
         "AGENT_MAX_REQUEST_INPUT_TOKENS",
@@ -43,10 +46,20 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_SESSION_MAX_REQUESTS",
         "AGENT_SESSION_MAX_TOKENS",
         "AGENT_DB_PATH",
+        "ELEVENLABS_API_KEY",
+        "AGENT_STT_PROVIDER",
+        "AGENT_STT_MODEL",
+        "AGENT_STT_FALLBACK",
+        "AGENT_STT_LANGUAGE",
+        "AGENT_STT_DAILY_SECONDS",
+        "AGENT_STT_TIMEOUT_SECONDS",
+        "AGENT_CONTROLS_MODEL",
+        "AGENT_AUDIO_AEC",
+        "AGENT_AUDIO_INPUT_DEVICE",
+        "AGENT_AUDIO_OUTPUT_DEVICE",
         "AGENT_MOUTH_PORT",
         "AGENT_EYES_PORT",
         "AGENT_NECK_PORT",
-        "AGENT_CAMERA_INDEX",
         "AGENT_REPLY_LANGUAGE",
         "AGENT_STYLE_FILE",
     ):
@@ -1202,3 +1215,23 @@ def test_blank_exit_and_eof_add_no_turn(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_paired_audio_route_is_scoped_to_the_robot(monkeypatch):
+    import os
+
+    _isolate_env(monkeypatch)
+    monkeypatch.setenv("PULSE_SOURCE", "original")
+    monkeypatch.delenv("PULSE_SINK", raising=False)
+    with cli._audio_environment(cli._audio_route()):
+        assert os.environ["PULSE_SOURCE"] == "original"
+        assert "PULSE_SINK" not in os.environ
+    monkeypatch.setenv("AGENT_AUDIO_AEC", "pipewire")
+    monkeypatch.setenv("AGENT_AUDIO_INPUT_DEVICE", "robot_aec_source")
+    monkeypatch.setenv("AGENT_AUDIO_OUTPUT_DEVICE", "robot_aec_sink")
+    with pytest.raises(cli.VoiceError), cli._audio_environment(cli._audio_route()):
+        assert os.environ["PULSE_SOURCE"] == "robot_aec_source"
+        assert os.environ["PULSE_SINK"] == "robot_aec_sink"
+        raise cli.VoiceError("device lost")
+    assert os.environ["PULSE_SOURCE"] == "original"
+    assert "PULSE_SINK" not in os.environ
