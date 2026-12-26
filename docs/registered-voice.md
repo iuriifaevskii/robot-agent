@@ -31,9 +31,12 @@ dependencies in the same environment that runs the voice agent.
 source .venv/bin/activate
 python -m pip install -r requirements-camera.txt
 python -m eval.voice_smoke --duplex
+bash scripts/setup-controls.sh
 bash scripts/setup-camera.sh
 ```
 
+Skip `setup-controls.sh` if you already installed or disabled
+[Ukrainian local controls](#use-a-small-ukrainian-recognizer-for-local-controls).
 Skip the last command if you already installed both YuNet and SFace for
 [local matching](local-faces.md). The script downloads the models into
 `.vision-models` and tests them in a separate `.venv-camera`. Keep using
@@ -175,6 +178,7 @@ AGENT_MODE=robot
 AGENT_STT_PROVIDER=openai
 AGENT_STT_MODEL=
 AGENT_STT_LANGUAGE=uk
+AGENT_LOCAL_CONTROLS=1
 AGENT_STT_FALLBACK=local
 AGENT_STT_DAILY_SECONDS=1800
 AGENT_STT_TIMEOUT_SECONDS=5
@@ -188,11 +192,12 @@ AGENT_STT_TIMEOUT_SECONDS=5
 
 ### Use a small Ukrainian recognizer for local controls
 
-With a cloud provider selected, Vosk can handle Ukrainian wake detection,
-strict approvals, playback controls and other private prompts. Pi setup
-tries to install it in robot mode with `AGENT_STT_LANGUAGE=uk` and the
-default controls path. On Mac or to retry on Pi, run this once from the
-project root.
+`AGENT_LOCAL_CONTROLS=1` (default) enables installed Ukrainian controls
+for hands-free `voice` and `robot` modes with any conversation provider.
+Vosk handles wake detection, playback controls and private prompts.
+With `AGENT_MODE=robot`, `AGENT_STT_LANGUAGE=uk` and the default controls
+path, `./scripts/pi.sh setup` attempts installation on the Pi. On Mac
+or to retry on Pi, run this once from the project root.
 
 ```bash
 bash scripts/setup-controls.sh
@@ -200,9 +205,13 @@ bash scripts/setup-controls.sh
 
 The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
 Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
-Without this optional model the local steps use Whisper. Keep Whisper
-installed for offline conversations and fallback. Piper still speaks every
-reply locally. Measure latency and memory on the target Pi before deployment.
+With the model loaded, a short «Робот» can qualify for a wake check after
+128 ms of strong speech. During playback a brief «Стоп» can be checked
+without pausing for every short noise. Keep `AGENT_VAD_MIN_SPEECH_MS=256`
+for ordinary speech. If controls are unavailable or you set
+`AGENT_LOCAL_CONTROLS=0`, Whisper handles full local clips and the extra
+short checks are disabled. Keep Whisper installed for offline conversation
+and fallback. Piper speaks replies locally.
 
 Run `.venv/bin/python -m eval.voice_smoke --controls` to check the default
 Vosk model with synthetic Ukrainian wake, approval, refusal, opt-out and

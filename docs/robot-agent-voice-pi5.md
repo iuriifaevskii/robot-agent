@@ -40,6 +40,8 @@ AGENT_MODE=robot
 AGENT_CAMERA_BACKEND=auto
 AGENT_CAMERA_INDEX=0
 AGENT_STT_PROVIDER=local
+AGENT_STT_LANGUAGE=uk
+AGENT_LOCAL_CONTROLS=1
 ```
 
 For [cloud recognition](registered-voice.md#optional-cloud-recognition),
@@ -70,10 +72,10 @@ audio and dialout access and enables [user lingering](https://www.freedesktop.or
 
 Robot mode adds headless OpenCV, cryptography, YuNet, SFace and membership
 in the `video` group. For `auto` or `rpicam`, setup installs the camera
-tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. For Ukrainian cloud
-STT it tries to install Vosk and its default model. If you set a custom
-`AGENT_CONTROLS_MODEL` path, supply the model yourself. If Vosk is
-unavailable, local controls use Whisper.
+tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. With the Ukrainian
+settings above, setup tries to install Vosk and its default model for both
+local and cloud STT. If you set a custom `AGENT_CONTROLS_MODEL` path,
+supply the model yourself.
 
 [Speaker verification](local-speaker.md) and [object detection](local-objects.md)
 need separate optional models. Stop the Pi service before adding them in the
@@ -338,6 +340,13 @@ mkdir -p .voice-models
 curl -fL --retry 3 -o .voice-models/silero_vad.onnx \
   https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
 python -m eval.voice_smoke --duplex
+```
+
+For Ukrainian [local controls](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
+on Mac or a manual Pi install, run `bash scripts/setup-controls.sh` once
+from the project root. Then launch ordinary hands-free voice.
+
+```bash
 AGENT_HANDS_FREE=1 python -m robot_agent --voice
 ```
 
@@ -349,7 +358,8 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `AGENT_HANDS_FREE` | `0` | Set to `1` for wake-up, follow-ups and natural interruption. |
-| `AGENT_WAKE_WORDS` | `Robot,Робот` | Comma-separated addresses matched only at the start of the transcript. |
+| `AGENT_LOCAL_CONTROLS` | `1` | Use installed Ukrainian controls for wake and playback in both hands-free modes. Set to `0` to disable. |
+| `AGENT_WAKE_WORDS` | `Robot,Робот,Робут,Роботе` | Comma-separated addresses matched only at the start of the transcript. Your list replaces the defaults. |
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
@@ -358,22 +368,23 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
-While the speaker is playing, the microphone needs at least eight
-consecutive 32 ms frames with a Silero score of at least 0.75 to pause it.
-Higher configured values still apply. Shorter bursts and weak detections
-do not pause playback or start transcription. A sustained noise that resembles
-speech can still trigger a pause. For deliberate interruptions, use a clear
-«Робот, стоп» or a full question. A completed prompt for a choice, face
-setup or voice consent opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
+Keep `AGENT_VAD_MIN_SPEECH_MS=256` for the first speaker test. With local
+controls loaded, four strong 32 ms frames (128 ms) in standby can qualify
+for a wake check. During playback an isolated burst can be checked locally
+for «Стоп» while the reply continues. Missing or disabled controls leave
+full local clips to Whisper and disable these short checks.
+
+A normal interruption still needs at least eight consecutive frames with a
+Silero score of at least 0.75 to pause playback. Higher configured values
+still apply. A sustained noise that resembles speech can trigger a pause.
+A completed prompt for a choice, face setup or voice consent opens a
+[short reply window](registered-voice.md#if-the-robot-misses-так).
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before
 the pause, the robot discards the whole clip, waits for silence and asks for a
-shorter request. In standby a local recognizer tests speech segments for
-the wake word. Whisper handles this by default. Ukrainian robot setups with a
-cloud provider can use [Vosk controls](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
-instead. This costs local CPU even for unrelated
-speech. The application drops non-addressed standby text without logging or
+shorter request. The local wake check uses CPU even for unrelated speech.
+The application drops non-addressed standby text without logging or
 submitting it. It shows a hint without the transcript. After wake-up, others
 within earshot can issue commands or cause paid text requests. Wake-up and confirmation do not verify identity.
 
@@ -387,9 +398,8 @@ a clear request saves or deletes a fact immediately by default. Use
    година?» without a pause. Follow up with «Повтори» without pressing Enter.
 2. Say «Що ти вмієш?» and interrupt the reply with «Котра година?». The first
    reply and mouth should stop before transcription finishes. Say «Повтори»
-   and interrupt again with «Стоп, стоп, стоп» or «Робот, стоп». Expect silence and
-   continued listening. The base Whisper model often misses a single short «Стоп».
-   The reply then pauses for about a second and resumes.
+   and interrupt again with a single «Стоп». Expect silence and continued
+   listening. If missed, try «Робот, стоп» or «Стоп, стоп, стоп».
 3. Say «Запам’ятай, що я люблю чай». Let the robot read it back, then say «Так».
    «Так, збережи» also works, and «Ні, чорний чай» corrects the fact. Say «Що ти
    пам'ятаєш?», then «Забудь про чай». Try «Ні» first. For changes
@@ -414,8 +424,10 @@ a clear request saves or deletes a fact immediately by default. Use
 
 ### Hands-free audio routes
 
-Leave `AGENT_AUDIO_AEC=local` for ordinary Mac speakers and the built-in
-reference filter. Keep `AGENT_VAD_MIN_SPEECH_MS=256`. Test at normal volume.
+Start with `AGENT_AUDIO_AEC=local` on Mac and Pi. The built-in filter
+aligns the microphone with recent speaker output and adapts to early room
+reflections. Leave both audio device names empty for the system defaults.
+Test at normal volume.
 Move the mic away from the speaker and isolate it from enclosure vibrations.
 For a Pi with separate speakers, follow the [PipeWire AEC setup](pi-audio-connections.md).
 
@@ -454,9 +466,9 @@ once and that rejected facts stay out of context. During generation press
 Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
 missed first words, latency from speech onset to silence, peak RAM and CPU.
 Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
-In local mode the filter estimates gain and delay from actual output samples.
 Reverberation, clipping and high-latency Bluetooth devices may still cause
-short pauses in a reply. After three in one reply the robot reports too much
-echo and finishes that reply without voice interruption. Lower the speaker
+short pauses in a reply. After three false pauses the robot reports too much
+echo and suppresses further pauses for that reply. The local short stop
+check stays available when enabled. Lower the speaker
 volume or move the mic before retesting. Keep Enter mode for
 devices that fail this check. Automated simulations do not validate acoustics.

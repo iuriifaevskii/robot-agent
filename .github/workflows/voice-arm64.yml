@@ -10,9 +10,13 @@ on:
       - robot_agent/pi_camera.py
       - robot_agent/*stt.py
       - robot_agent/local_controls.py
+      - tests/test_local_controls.py
       - robot_agent/speech_session.py
       - robot_agent/duplex.py
       - robot_agent/detection.py
+      - tests/test_echo_filter.py
+      - tests/test_room_voice.py
+      - tests/test_duplex.py
       - eval/voice_smoke.py
       - robot_agent/voice*.py
       - scripts/pi*
@@ -51,7 +55,7 @@ jobs:
         run: bash scripts/setup-camera.sh --robot
       - name: Check scripted robot dialogue and synthetic camera frames
         run: |
-          .venv/bin/python -m pytest tests/test_pi*.py tests/test_registered.py tests/test_face_watch.py tests/test_onboarding.py tests/test_cloud_stt.py tests/test_room_voice.py
+          .venv/bin/python -m pytest tests/test_pi*.py tests/test_registered.py tests/test_face_watch.py tests/test_onboarding.py tests/test_cloud_stt.py tests/test_room_voice.py tests/test_echo_filter.py tests/test_local_controls.py tests/test_duplex.py
       - name: Run Piper, Silero and Vosk on generated Ukrainian audio
         run: |
           bash scripts/setup-controls.sh

@@ -20,7 +20,7 @@ from robot_agent.spoken import (
 from robot_agent.voice import SpeechTooLong, TranscriptionError, VoiceError
 from robot_agent.voice_tools import normalize, normalize_control, shortcut
 
-DEFAULT_WAKE = "Robot,Робот"
+DEFAULT_WAKE = "Robot,Робот,Робут,Роботе"
 MAX_STOP_WORDS = 3
 MAX_TRANSCRIPTION_FAILURES = 3
 # Whisper may repeat its own prompt on noise. Never suggest executable commands.
@@ -29,6 +29,7 @@ COMMAND_PROMPT = "Розмова українською мовою."
 
 def wake_request(text: str, aliases: str) -> str | None:
     """Return None for no address, an empty string for a wake-only call."""
+    text = text.lstrip()
     for alias in aliases.split(","):
         if alias.strip():
             match = re.match(
@@ -36,6 +37,12 @@ def wake_request(text: str, aliases: str) -> str | None:
             )
             if match:
                 return text[match.end() :].strip()
+    # Vosk sometimes joins the final vowel to the address. Accept these
+    # forms only before an explicit local-only request, never a normal turn.
+    if "робот" in {a.strip().casefold() for a in aliases.split(",")}:
+        match = re.fullmatch(r"робот[уи][, ]+(.+)", normalize(text))
+        if match and match[1] in LOCAL_ONLY and "?" not in text:
+            return match[1]
     return None
 
 
@@ -72,7 +79,7 @@ def short_command(text: str, spoken: str, aliases: str) -> str:
     Words from the reply being spoken are the robot's own voice.
     """
     words = normalize_control(text).split()
-    if not words:
+    if not words or "не" in words or "not" in words:
         return ""
     command = shortcut(words[-1])
     if len(words) <= MAX_STOP_WORDS and command and command.name == "stop_speech":
@@ -80,6 +87,13 @@ def short_command(text: str, spoken: str, aliases: str) -> str:
     elif (control := shortcut(text)) and control.name == "stop_speech":
         phrase = result = normalize(text)
     elif wake_request(text, aliases) is not None:
+        # A clipped prefix of our own wake example is also speaker bleed.
+        if any(
+            re.search(rf"(?<!\w){re.escape(a.strip())}(?!\w)", spoken, re.IGNORECASE)
+            for a in aliases.split(",")
+            if a.strip()
+        ):
+            return ""
         phrase, result = normalize(text), text
     else:
         return ""

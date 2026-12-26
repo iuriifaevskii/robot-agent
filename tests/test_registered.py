@@ -98,6 +98,7 @@ def devices(monkeypatch, tmp_path):
     database = _isolate_env(monkeypatch)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "1")
+    monkeypatch.setenv("AGENT_CONTROLS_MODEL", str(tmp_path / "absent"))
     monkeypatch.setenv("AGENT_VOICE_PROFILES", "1")
     monkeypatch.setenv("AGENT_CAMERA_INDEX", "2")
     monkeypatch.setenv("AGENT_CAMERA_BACKEND", "opencv")
@@ -141,6 +142,7 @@ def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explic
         ("AGENT_FACE_RECOGNITION", "0"),
         ("AGENT_SPEAKER_VERIFICATION", "yes"),
         ("AGENT_VOICE_CONFIRMATIONS", "yes"),
+        ("AGENT_LOCAL_CONTROLS", "yes"),
         ("AGENT_OBJECT_RECOGNITION", "2"),
         ("AGENT_CAMERA_INDEX", "-1"),
     ],
@@ -1417,6 +1419,7 @@ def test_local_profile_with_confirmations_off_needs_only_a_name(
 ):
     monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "0")
     monkeypatch.setenv("AGENT_STT_PROVIDER", "local")
+    monkeypatch.setenv("AGENT_LOCAL_CONTROLS", "0")
     cloud.whisper.side_effect = ["Робот", "Юра", "Покажи мої факти"]
     cloud.run(b"wake", b"name", b"facts", None)
     assert cloud.uploads == []
@@ -1717,14 +1720,18 @@ def test_cloud_interruption_checks_the_new_clip_locally(
         devices.provider.assert_not_called()
 
 
-def test_cloud_missing_key_skips_consent_and_uses_local(devices, cloud, monkeypatch):
+@pytest.mark.parametrize("provider", ["local", "elevenlabs"])
+def test_no_cloud_uses_local_controls_and_whisper_for_chat(
+    devices, cloud, monkeypatch, provider
+):
     devices.known()
-    monkeypatch.setenv("AGENT_STT_PROVIDER", "elevenlabs")
-    cloud.whisper.side_effect = ["Робот", "Яка погода?"]
+    monkeypatch.setenv("AGENT_STT_PROVIDER", provider)
+    cloud.whisper.side_effect = ["Яка погода?"]
     cloud.run(b"wake", b"ordinary", None)
     assert devices.spoken == ["Привіт, Юра!", "answer", STANDBY]
     assert cloud.uploads == []
-    assert cloud.local == [b"wake", b"ordinary"]
+    cloud.controls.assert_called_once_with(b"wake")
+    assert cloud.local == [b"ordinary"]
 
 
 def test_cloud_opt_out_during_choice_also_cancels_local_write(devices, cloud):

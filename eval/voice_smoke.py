@@ -148,21 +148,17 @@ def _features(samples):
 
 def _classifier():
     import hashlib
-    import json
     from urllib.request import urlopen
 
     import onnxruntime as ort
 
     name = "ketiswp/mlcommons-DS-CNN-SpeechCommands-fp32-onnx"
-    with urlopen(f"https://huggingface.co/api/models/{name}?blobs=true", timeout=20) as r:
-        info = json.load(r)
-    sha = info["sha"]
-    target = next(f for f in info["siblings"] if f["rfilename"] == "model.onnx")
-    print("DS-CNN", sha, target)
+    sha = "fdd61f531aa2657e9387a937dfac6496d58f8319"
+    digest = "10afdb020b0e892ab3b5842d23c2f764608e35d2accb5c29b9dbe6598d534270"
     url = f"https://huggingface.co/{name}/resolve/{sha}/model.onnx"
     with urlopen(url, timeout=20) as r:
         data = r.read(200000)
-    if hashlib.sha256(data).hexdigest() != target["lfs"]["sha256"]:
+    if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("Unexpected model")
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
@@ -171,7 +167,7 @@ def _classifier():
     print("Input", spec.name, spec.shape, spec.type)
 
     def scores(x):
-        return session.run(None, {spec.name: _features(x).reshape(spec.shape)})[0][0]
+        return session.run(None, {spec.name: _features(x).reshape(1, 49, 10, 1)})[0][0]
 
     return scores
 

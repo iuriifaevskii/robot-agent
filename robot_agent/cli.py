@@ -856,7 +856,10 @@ def _audio_session(engine, device, route):
 
 
 def _hands_free(engine, device, dialog):
+    controls = _local_controls(engine.language)
     with _duplex(engine, device) as (voice, runner, aliases, idle):
+        if controls:
+            voice.enable_controls(controls)
         dialog.limits = replace(
             dialog.limits, runner=runner, cancelled=voice.capture.cancelled
         )
@@ -877,16 +880,25 @@ def _speech_provider():
     return client
 
 
-def _speech_session(client, voice):
-    if client is None:
-        return None
+def _local_controls(language):
     from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
+
+    if not _flag("AGENT_LOCAL_CONTROLS", default=1):
+        return
+    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
+    recognize = load_controls(path, language, _report)
+    if recognize:
+        _report("Using Vosk for private voice controls and short stops.")
+    return recognize
+
+
+def _speech_session(client, voice, controls):
     from robot_agent.speech_session import SpeechSession
 
-    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
-    voice.controls = load_controls(path, client.language, _report)
-    if voice.controls:
-        _report("Using Vosk for private voice controls.")
+    if controls:
+        voice.enable_controls(controls)
+    if client is None:
+        return None
     return SpeechSession(client, voice)
 
 
@@ -904,9 +916,11 @@ def _registered_voice(limits: ModelLimits) -> None:
     settings = _chat_settings()
     try:
         client = _speech_provider()
+        models = _voice_models()
+        controls = _local_controls(models[2])
         check_face_setup()
         backend = camera_backend(os.getenv("AGENT_CAMERA_BACKEND", "auto"))
-        engine = LocalVoice(*_voice_models())
+        engine = LocalVoice(*models)
         engine.check()
         with (
             closing(connect(_database_path())) as store,
@@ -946,7 +960,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 speaker_verification=speaker,
                 object_recognition=objects,
                 neck_link=neck_link,
-                speech=_speech_session(client, voice),
+                speech=_speech_session(client, voice, controls),
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

@@ -18,10 +18,12 @@ def setup_plan() -> str:
     camera = os.getenv("AGENT_CAMERA_BACKEND", "auto").strip().lower()
     if camera not in {"auto", "opencv", "rpicam"}:
         raise SystemExit("Choose auto, opencv or rpicam for AGENT_CAMERA_BACKEND.")
-    provider = os.getenv("AGENT_STT_PROVIDER", "").strip().lower()
     language = os.getenv("AGENT_STT_LANGUAGE", "").strip().lower() or "uk"
+    enabled = os.getenv("AGENT_LOCAL_CONTROLS", "1").strip()
+    if enabled not in {"0", "1"}:
+        raise SystemExit("Set AGENT_LOCAL_CONTROLS to 0 or 1.")
     controls = "none"
-    if provider in {"openai", "elevenlabs"} and language == "uk":
+    if enabled == "1" and language == "uk":
         model = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS)
         controls = "default" if model == DEFAULT_CONTROLS else "custom"
     return f"robot {camera} {controls}"
