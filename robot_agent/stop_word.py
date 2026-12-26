@@ -114,7 +114,7 @@ def playback_text(text: str, pcm: bytes, match) -> str:
     # A clipped initial consonant can leave only a fragment. If Vosk did
     # hear a word, require the vowel and a bilabial stop (possibly voiced).
     # A similar vowel alone also matches «сток» or «стовп».
-    if word and "оп" not in word and "об" not in word:
+    if word and "оп" not in word and "\u043e\u0431" not in word:
         return text
     if match(pcm):
         return "стоп"
