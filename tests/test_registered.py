@@ -1123,6 +1123,18 @@ def test_first_full_request_after_wake_checks_speaker_before_cloud(
         devices.provider.assert_not_called()
 
 
+def test_failed_recognizers_do_not_report_identity_loss(devices, cloud, monkeypatch):
+    monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
+    devices.known()
+    cloud.remote.return_value = Result("", "timeout", fallback=True)
+    cloud.whisper.side_effect = TranscriptionError("private")
+    cloud.run(b"wake", b"one", b"two", b"three")
+    assert cloud.uploads == cloud.local == [b"one", b"two", b"three"]
+    assert "розібрати мовлення" in devices.spoken[-1]
+    assert registered.REFUSAL not in devices.spoken
+    devices.provider.assert_not_called()
+
+
 def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeypatch):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     owner = devices.known()

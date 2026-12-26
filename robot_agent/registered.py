@@ -323,13 +323,9 @@ class RegisteredVoice:
             notice = _VOICE_REFUSAL
         except onboarding.EnrollmentStopped as exc:
             notice = str(exc)
-        except (
-            PreviewError,
-            StorageError,
-            Interrupted,
-            SpeechTooLong,
-            TranscriptionError,
-        ):
+        except (SpeechTooLong, TranscriptionError):
+            notice = "Не вдалося розібрати мовлення. Поклич мене ще раз."
+        except (PreviewError, StorageError, Interrupted):
             notice = REFUSAL
         finally:
             self.store.check_access = None
@@ -512,7 +508,6 @@ class RegisteredVoice:
             access.local_only = True
             self.voice.speak("Хмарне розпізнавання вимкнено.")
             return ""
-
 
         return ask
 
