@@ -18,8 +18,8 @@ frame takes 750 ms or more, close other CPU-heavy applications and run
 setup again. A warning for pose alone still allows testing «Що це?».
 The measurement excludes camera, audio and face checks. Registered voice already supplies
 OpenCV, NumPy and ONNX Runtime. Weights stay in the ignored
-`.vision-models` directory. To test without any paid chat requests, start
-the last command with `OPENAI_API_KEY='' OPENAI_MODEL=''` in the same shell.
+`.vision-models` directory. For a fully local speech and object trial, run
+`AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL='' python -m robot_agent`.
 
 ## Try it
 

@@ -14,7 +14,13 @@ from robot_agent.interrupt import Interrupted
 from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.voice import SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import local_only, wake_request
-from robot_agent.voice_tools import enrollment_request, normalize, shortcut
+from robot_agent.voice_tools import (
+    enrollment_request,
+    normalize,
+    object_question,
+    shortcut,
+    showing_now,
+)
 
 if TYPE_CHECKING:
     from robot_agent.duplex import DuplexVoice
@@ -38,6 +44,8 @@ def _private(text: str, aliases: str) -> bool:
         or prompt_reply(text)
         or _confirmed(text)
         or enrollment_request(text)
+        or object_question(text) is not None
+        or showing_now(text)
         or local_only(text, aliases)
         or text.lstrip().startswith("/")
         or bool(shortcut(text))

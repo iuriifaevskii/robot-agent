@@ -1200,3 +1200,58 @@ def test_cloud_never_sends_an_addressed_question_after_voice_check(
     )
     cloud.assert_called_once()
     assert devices.provider.call_count == 2
+
+
+def test_hand_question_stays_local_with_cloud(devices, cloud, monkeypatch):
+    devices.known()
+    look = Mock(return_value=Observation("чашка"))
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот", ("Так", b"yes"), ("Що в мене в руці?", b"look"), "")
+    cloud.assert_not_called()
+    devices.provider.assert_not_called()
+    assert look.call_args.args[1] is True
+
+
+def test_cloud_wait_deadline_falls_back_once_and_drops_late_success(
+    devices, cloud, monkeypatch
+):
+    from threading import Event
+
+    release = Event()
+    finished = Event()
+    monkeypatch.setenv("AGENT_STT_TIMEOUT_SECONDS", "1")
+    devices.known()
+
+    def slow(_pcm, allowed):
+        if release.wait(4) and not allowed():
+            finished.set()
+        return Result("late", "success")
+
+    def finish():
+        release.set()
+        return ""
+
+    cloud.side_effect = slow
+    devices.run("Робот", ("Так", b"yes"), ("Де мій чай?", b"question"), finish)
+    assert finished.wait(2)
+    cloud.assert_called_once()
+    devices.provider.assert_called_once()
+    assert devices.provider.call_args.args[2].text == "Де мій чай?"
+    assert devices.spoken.count("answer") == 1
+
+
+def test_cloud_consent_expires_at_standby(devices, cloud):
+    devices.known()
+    devices.run(
+        "Робот",
+        ("Так", b"consent"),
+        ("Яка погода?", b"first"),
+        "",
+        "Робот",
+        ("Ні", b"refusal"),
+        ("Як справи?", b"second"),
+        "",
+    )
+    cloud.assert_called_once()
+    assert cloud.call_args.args[0] == b"first"
+    assert devices.provider.call_count == 2

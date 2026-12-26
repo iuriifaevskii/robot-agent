@@ -89,8 +89,10 @@ The terminal tool opens no chat session.
 ## Talk to the robot
 
 Continue in the same conversation or start robot mode with
-`python -m robot_agent`. For a local trial without paid chat, export
-`OPENAI_API_KEY=''` and `OPENAI_MODEL=''` in the same shell before starting.
+`python -m robot_agent`. For a local trial without paid calls, run
+`export AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL=''` first.
+[Optional cloud transcription](registered-voice.md#optional-cloud-recognition)
+has separate consent and never replaces speaker verification.
 
 | Try | Expected behavior for an enrolled voice |
 | --- | --- |
