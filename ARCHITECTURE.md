@@ -125,6 +125,8 @@ robot_agent/
   face_capture.py  one-person capture with cancellation
   faces.py      YuNet alignment, SFace features and match decisions
   face_store.py local template encryption and owner binding
+  audio_routing.py  select and validate hands-free input and output
+  pipewire.py   check the Pi echo cancellation graph
   detection.py  local Silero VAD, segmentation and playback echo reference
   speaker_cli.py  optional operator enrollment and removal
   speaker_enrollment.py  local consent, prompted voice samples and challenge
@@ -250,11 +252,26 @@ detection in three frames. The first onset, timeout,
 discard or interruption ends this exception. Keep the original onset time
 for echo and freshness checks.
 
-The playback callback copies the actual outgoing samples into a short history.
-Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
-subtracts matched sound and suppresses near-pure echo. This is a local reference
-filter. It cannot remove dense room reverberation, so an onset within 350 ms of
-speaker output is only a candidate. It pauses playback without moving the clip
+### Speakerphone audio
+
+One hands-free route carries every prompt, reply, notice and replay.
+`AGENT_AUDIO_AEC` selects where echo cancellation happens before Silero.
+
+| Mode | Capture and playback | Echo processing |
+| --- | --- | --- |
+| `local` (default) | Default devices or named PortAudio endpoints | Correlate recent output with the mic, estimate delay and gain for up to three paths and subtract matching samples. |
+| `device` | Named input and output of an echo-cancelling device | The speakerphone processes the signal. |
+| `pipewire` | Paired virtual source and sink on Pi | PipeWire WebRTC AEC uses the sink as playback reference and delivers cleaned input through its source. |
+
+External routes bypass the software reference subtraction. The robot still
+uses one microphone stream, one Silero session and the same interruption and
+consent rules. An unavailable selected endpoint is a setup error. PipeWire
+uses process-local Pulse device names. See [Pi audio](docs/pi-audio-connections.md)
+for the paired nodes and a reversible setup. On exit, aggregate counts show
+the difference between a possible echo, a pause and a confirmed interruption.
+
+Even with echo cancellation, treat an onset within 350 ms of speaker output
+as a candidate. It pauses playback without moving the clip
 cursor. Echo then dies out, while 160 ms of continuous speech after that window
 confirms a person and cancels the reply. A shorter clip is transcribed locally.
 A stop word or leading address cancels, unless the reply contains those words.

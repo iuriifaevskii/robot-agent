@@ -765,8 +765,44 @@ def _voice_chat(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
         _report("Voice stopped.")
 
 
+def _audio_route():
+    from robot_agent.audio_routing import AudioRoute
+
+    return AudioRoute(
+        os.getenv("AGENT_AUDIO_AEC", "local").strip().lower(),
+        os.getenv("AGENT_AUDIO_INPUT_DEVICE", "").strip(),
+        os.getenv("AGENT_AUDIO_OUTPUT_DEVICE", "").strip(),
+    )
+
+
+@contextmanager
+def _audio_environment(route):
+    """Select the paired Pulse endpoints before PortAudio discovers devices."""
+    if route.aec != "pipewire":
+        yield
+        return
+    previous = {name: os.getenv(name) for name in ("PULSE_SOURCE", "PULSE_SINK")}
+    try:
+        os.environ["PULSE_SOURCE"] = route.input_device
+        os.environ["PULSE_SINK"] = route.output_device
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 @contextmanager
 def _duplex(engine, device):
+    route = _audio_route()
+    with _audio_environment(route), _audio_session(engine, device, route) as session:
+        yield session
+
+
+@contextmanager
+def _audio_session(engine, device, route):
     try:
         import_module("onnxruntime")
         import_module("sounddevice")
@@ -795,7 +831,7 @@ def _duplex(engine, device):
         asyncio.Runner() as runner,
         _eyes(device) as eyes,
         mouth_player(device, _report) as player,
-        microphone(config, model) as capture,
+        microphone(config, model, route) as capture,
     ):
         voice = DuplexVoice(
             engine,
@@ -811,7 +847,11 @@ def _duplex(engine, device):
             voice.prepare(WAITING)
         except (Interrupted, VoiceError):
             _report("The waiting cue is not ready yet. Voice will continue.")
-        yield voice, runner, aliases, idle
+        _report(f"Hands-free audio: {route.aec} echo cancellation.")
+        try:
+            yield voice, runner, aliases, idle
+        finally:
+            _report(str(capture.stats))
 
 
 def _hands_free(engine, device, dialog):
