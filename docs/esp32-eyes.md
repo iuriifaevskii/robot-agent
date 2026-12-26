@@ -14,6 +14,7 @@ wired the eyes, [flash the eye board](#5-flash-the-eye-esp32-on-mac), then
 try [both boards on Mac](#6-test-both-boards-on-mac) or
 [the two Pi 5 UARTs](#7-connect-two-esp32-boards-to-pi-5).
 Keep the [mouth wiring and 5 V LED buffer](esp32-mouth.md) on its own board.
+The optional [two-axis neck](esp32-neck.md) uses a third ESP32 on UART4.
 
 **Hardware validation is pending.** Verify module voltage, polarity and pin
 labels on your boards before applying power.

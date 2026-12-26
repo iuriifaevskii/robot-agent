@@ -20,7 +20,7 @@ The application runs on Raspberry Pi; conversational model inference uses OpenAI
 Develop on Mac for the [Raspberry Pi 5 (4 GB) deployment target](ARCHITECTURE.md#raspberry-pi-deployment-target).
 The Camera Module 3 and Raspberry Pi AI Kit (M.2 HAT+ with Hailo-8L) are on hand.
 Run stage 3 hardware checks alongside Mac development. Other planned peripherals include a microphone,
-speaker, two GC9A01 eye displays and an Arduino for the head servo.
+speaker, two GC9A01 eye displays and a dedicated ESP32 for the two neck servos.
 
 **Current priority.** Test [registered voice on Mac](docs/registered-voice.md)
 with two consenting people, one at a time. Check refusal, enrollment, owner
@@ -258,17 +258,24 @@ enrollment preserves the face-only profile. Losing the speaker pauses
 access immediately. Recovery requires the same verified person within a
 short grace period or a new wake after the interaction ends.
 
-## 6. Head movement through Arduino
+## 6. Two-axis neck through ESP32 and PCA9685
 
-- Connect Pi to Arduino and define a small command/acknowledgement protocol.
-- Start with one servo axis, calibrated limits, bounded speed and safe startup.
-- Add bounded voice tools for turning, centering and stopping (#108). Keep stop
-  local and immediate. Reject raw motor values and never retry movement silently.
-- Only after calibration consider following the selected face with bounded steps.
-  Stop on ambiguity, stale observations, lost target or link failure.
+[#168](https://github.com/iuriifaevskii/robot-agent/issues/168) implements
+the [neck firmware, Pi link and commissioning guide](docs/esp32-neck.md).
+The third ESP32 handles both axes. The initial controller stays locked until
+the operator configures calibration. Robot mode follows one verified face,
+accepts local steps, center, stop and resume, and can glance at a held item.
 
-**Done when** the head performs allowed movements reliably and handles a lost
-connection without uncontrolled or repeated motion.
+- Bench-check each axis, direction, load, cable clearance, physical power
+  cutoff, stop latency and UART loss before mounting the head.
+- Check simple local directions from #108 with the chat provider offline.
+  Model-proposed movement remains out of scope for this controller.
+- Validate Camera Module 3 with voice and both displays under #144 and #145.
+  Record timing, identity gaps and peak RAM. Keep continuous selected-object
+  tracking with its own explicit request under #111.
+
+**Done when** the assembled head stays within its calibrated limits and
+stops reliably on command, lost identity, camera failure or link loss.
 
 ## 7. Physical eyes and visual feedback
 
@@ -307,14 +314,15 @@ on the 4 GB Pi.
    the previous item briefly. Within 15 seconds «Як ним користуватися?»
    can refer to its category and «А зараз?» always requests a fresh look.
    Verify that a correction alone saves nothing and that changing speakers
-   clears the reference. Physical tracking stays separate under #111.
+   clears the reference. #168 allows a brief look at the verified hand.
+   Continuous tracking stays separate under #111.
 
 **Done when** the robot can name supported objects or explain uncertainty
 without losing the speaker, leaking camera data or delaying local stop.
 
 ## 10. Integrated robot-head MVP
 
-- Assemble the stationary head, eyes, mouth, camera, audio and servo into a usable unit.
+- Assemble the stationary head, eyes, mouth, camera, audio and neck into a usable unit.
 - Validate the full scenario: wake -> verify -> talk with personal memory ->
   local command -> identify a presented object -> goodbye -> save -> next encounter.
 - Check startup, restarts, network loss, API limits, audio feedback, identity ambiguity,

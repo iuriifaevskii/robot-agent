@@ -955,3 +955,16 @@ def test_only_verified_hand_geometry_drives_a_glance(devices, monkeypatch):
     assert moves == [("M", 0, 100)]
     assert devices.spoken == ["книга", "книга", STANDBY]
     devices.provider.assert_not_called()
+
+
+def test_stop_during_voice_setup_halts_neck(devices, setup_voice, monkeypatch):
+    devices.known()
+    link = Mock(failed=False, sent=time.monotonic())
+    devices.watch.neck_target.return_value = (time.monotonic(), Box(0.4, 0.4, 0.6, 0.6))
+    monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(link))
+    devices.run("Робот, запам'ятай мій голос", "Стоп", "")
+    assert [c.args for c in link.send.call_args_list if c.args[0] == "S"] == [
+        ("S",),
+        ("S",),
+    ]
+    devices.provider.assert_not_called()

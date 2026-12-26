@@ -77,6 +77,11 @@ The robot checks requests and approvals immediately after enrollment.
 to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
 camera stays under the face worker's control. Local stop remains available.
 
+**Optional neck and Pi camera.** Follow the [wiring and setup guide](esp32-neck.md).
+In robot mode, `AGENT_CAMERA_INDEX=-1` selects the Pi OS Picamera2 helper.
+Use a nonnegative index for the Mac and standalone OpenCV diagnostics.
+Leave `AGENT_NECK_PORT` empty until both axes are calibrated.
+
 ## Start
 
 Set the mode once in the project `.env`. The three feature flags below

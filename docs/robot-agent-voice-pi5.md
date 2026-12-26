@@ -28,8 +28,10 @@ models live in this checkout. Keep it available at boot.
 Both foreground and boot launches use `AGENT_MODE` from Python's dotenv
 loader. Leave it unset or use `voice` for the default development profile.
 `AGENT_MODE=robot` selects [registered voice](registered-voice.md) and
-requires a working local face setup. The installer covers audio and both
-serial controllers. Camera Module 3 and Hailo-8L integration still need Pi validation.
+requires a working local face setup. The installer covers audio and serial
+dependencies. See [Camera Module 3 and the two-axis neck](esp32-neck.md)
+for the separate camera setup, wiring and first run. Pi hardware and
+Hailo-8L validation remain open.
 Check registered startup with `./scripts/pi.sh run` before enabling it at
 boot. A missing face setup stops startup. The service rejects `text` mode
 because it runs without a terminal.
@@ -44,7 +46,7 @@ For GPIO UART, follow the [separate wiring and port instructions](led-mouth.md).
 With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-esp32-boards-to-pi-5).
 Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
 enabling both overlays. Setup already installs the serial dependencies.
-`./scripts/pi.sh check` reports access to both UARTs without opening them.
+`./scripts/pi.sh check` reports access to UART0, UART2 and UART4 without opening them.
 The boot service uses the same settings as the foreground run.
 
 Setup installs the Python 3.12 venv, speech tools, default Ukrainian voice,

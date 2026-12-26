@@ -80,8 +80,12 @@ A speaker with an enrolled voice approves using the fresh code.
 - Each observation uses three fresh, unmirrored frames from the existing
   face camera. Each frame must finish processing within 750 ms. A single
   worker gets 3.5 seconds, with a fresh window after the spoken motion cue.
-  Slow work can cause a refusal. No second camera, frame backlog, automatic
-  retry or movement command is involved.
+  Slow work can cause a refusal. There is no second camera or automatic retry.
+  With the optional [calibrated neck](esp32-neck.md), a successful hand
+  observation can also direct a brief glance. The head stays still during
+  the initial burst. A label alone cannot move it. Up to four more fresh
+  frames check the same item and wrist for two seconds. A new request can
+  interrupt this work. If native inference is still busy, ask again later.
 - For 15 seconds, the question type and one tentative category can stay
   in RAM for the same speaker and session. A related question may send
   the category as text to OpenAI with the usual conversation context.

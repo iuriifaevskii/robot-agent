@@ -43,7 +43,15 @@ session, loads a memory or sends a provider request. Device calibration is
 outstanding. The [registered voice trial](docs/registered-voice.md) reuses
 these references after a deliberate wake.
 
-### Planned local vision path on Pi
+### Local vision on Pi
+
+For Camera Module 3, select `AGENT_CAMERA_INDEX=-1` in robot mode.
+The [Pi guide](docs/esp32-neck.md) uses the system Python and Picamera2
+for capture so libcamera matches the OS. The Python 3.12 agent requests one
+640×480 BGR frame at a time over a private socket. Frame age includes
+capture and transfer. The helper exits with the encounter. A nonnegative
+index still selects OpenCV. The shared CPU path works with synthetic
+frames. The accelerator path below and physical timing remain to be verified.
 
 ```mermaid
 flowchart TD
@@ -112,6 +120,8 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
+  pi_camera.py  one local Picamera2 helper using Raspberry Pi OS bindings
+  neck.py       verified targets, local overrides and acknowledged UART commands
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
@@ -453,13 +463,40 @@ General conversation uses OpenAI. Natural-language tool calls may request only
 explicitly allowed actions, with arguments validated by the application; never execute
 arbitrary model text.
 
-Pi owns the application, camera/audio/display orchestration and SQLite. Arduino owns
-servo execution with calibrated bounds, speed limits, acknowledgements and defined
-link-loss behavior. Stop commands take priority over ongoing conversational work.
-Movement must not depend on a successful cloud response.
+Pi owns the application, camera, audio, displays, SQLite and target selection.
+A dedicated ESP32 controls both neck servos through a PCA9685. Movement
+does not depend on a successful chat response.
 
 Display and motion controllers react to application states without extra model calls.
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
+
+### Two-axis neck (#168)
+
+[Wiring, calibration, protocol and tests](docs/esp32-neck.md) cover the
+third ESP32. A blank `AGENT_NECK_PORT` disables the link. The Pi example
+reserves UART4 for the neck. Use a head-mounted unmirrored camera.
+
+- After verification the neck reads only the newest face box from
+  `FaceWatch`. It never opens a second camera, samples identity vectors or
+  calls SQLite. Each fresh frame permits one proportional correction per
+  axis outside a ±6% deadband. Missing, ambiguous or expired evidence,
+  speech interruption and encounter teardown halt movement.
+- Direct spoken directions override face focus for three seconds. Stop
+  cancels pending corrections and latches until an explicit resume or a
+  new verified encounter. Manual moves remain available. The chat model
+  cannot supply a motor command. Mouth playback and eye animations never
+  issue neck commands.
+- Hold the camera steady during an object burst. Only a wrist-associated
+  hand result can redirect the head. For two seconds at most, the existing
+  reader can refine that target on four more frames while the reply plays.
+  Require consistent hand, item and relative motion. Never reacquire a
+  missing item or replay geometry from conversation. Fresh face focus can
+  return after 2.5 seconds.
+- The ESP32 enforces calibration, travel and slew limits. ACK means accepted.
+  After 450 ms of silence it cancels the remaining slew and holds the last
+  pulse. Missing or mismatched ACK disables host movement until restart.
+  I²C faults disable the PWM outputs until controller reset. The mechanism
+  must tolerate loss of holding torque.
 
 ### Two GC9A01 eyes
 
@@ -585,7 +622,7 @@ never trigger a paid summary.
   only for an explicitly selected cloud speech feature outside identity checks.
 - Model output must never go directly to a shell, arbitrary network call or actuator.
   Tools and local actions use an allowlist, validated arguments and trusted application
-  context. Arduino enforces movement bounds and safe link-loss behavior independently.
+  context. The neck ESP32 independently enforces motion bounds and a link watchdog.
 - Before persisting transcripts, face data or other personal data, define who can read
   it, how long it is kept, and how it can be deleted.
 
