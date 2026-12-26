@@ -42,6 +42,7 @@ from robot_agent.voice_tools import (
     ObjectQuestion,
     allow_visual_proposal,
     direct_request,
+    discuss_held_item,
     enrollment_request,
     hand_request,
     named_object_fact,
@@ -253,6 +254,12 @@ class Conversation:
     def _registered_turn(self, text: str, previous: RecentObject | None) -> str | None:
         if self.registered and (action := neck_action(text)):
             return self.neck.command(action) if self.neck else NECK_UNAVAILABLE
+        if discuss_held_item(text):
+            answer = self._observe(True)
+            fresh = self.object_followup
+            if fresh and fresh.available() and not self.chat.missing_config:
+                return self._discuss(text, fresh)
+            return answer
         return self._visual_turn(text, previous)
 
     def _visual_turn(self, text: str, previous: RecentObject | None) -> str | None:
@@ -666,7 +673,9 @@ class Conversation:
             return f"{spoken.NO_DRAFT} Повтори, будь ласка, свій запит."
         if enrollment_request(draft):
             return "Для реєстрації голосу попроси мене про це ще раз."
-        if self.registered and (object_question(draft) or showing_now(draft)):
+        if self.registered and (
+            object_question(draft) or showing_now(draft) or discuss_held_item(draft)
+        ):
             return "Покажи предмет і запитай ще раз, будь ласка."
         result = self._converse(draft)
         self.limits.check_active()

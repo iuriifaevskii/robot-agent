@@ -14,6 +14,7 @@ from robot_agent.objects_runtime import ObjectReader
 _MAX_SEQUENCE = 2147483647
 _HEARTBEAT = 0.15
 _MANUAL_SECONDS = 3.0
+_SHORT_SPEECH = 1.0
 _GLANCE_SECONDS = 2.5
 _STEPS = {"left": (-100, 0), "right": (100, 0), "up": (0, -100), "down": (0, 100)}
 UNAVAILABLE = "Керування головою зараз недоступне."
@@ -182,19 +183,31 @@ class Neck:
         if stamp <= self._last:
             return
         self._last = stamp
+        self._lost = False
         x, y = map(_step, box.center)
         if x or y:
             self.link.send("M", x, y)
 
+    def _interrupting(self) -> bool:
+        audio = self.capture
+        if audio.doubtful or audio.transcribing or audio.gate.paused:
+            return True
+        if not audio.active.is_set():
+            return False
+        # Freeze at onset for short stops. While the person keeps speaking,
+        # allow face focus only, never a manual slew or an old hand target.
+        return (
+            monotonic() - audio.started < _SHORT_SPEECH
+            or monotonic() < self._hold_until
+            or audio.gate.playing
+            or not audio.segmenter.speech
+            or bool(audio.segmenter.quiet)
+            or not audio.clips.empty()
+        )
+
     def _tick(self) -> None:
         face = self._face()
-        interrupted = (
-            self.capture.doubtful
-            or self.capture.active.is_set()
-            or self.capture.transcribing
-            or self.capture.gate.paused
-        )
-        if interrupted or not _fresh(face):
+        if self._interrupting() or not _fresh(face):
             if not self._lost:
                 self._lost = True
                 self._glance = None
@@ -237,6 +250,7 @@ class Neck:
                 or self.link.failed
                 or speech.is_set()
                 or self.capture.doubtful
+                or self.capture.transcribing
                 or monotonic() >= self._hold_until
                 or not _fresh(self._face())
             )

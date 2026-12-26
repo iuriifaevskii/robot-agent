@@ -120,8 +120,8 @@ def normalize(text: str) -> str:
 
 
 _DIRECTIONS = {
-    "left": ("ліворуч", "наліво", "вліво", "в ліво", "уліво"),
-    "right": ("праворуч", "направо", "вправо", "в право", "управо"),
+    "left": ("ліворуч", "наліво", "на ліво", "вліво", "в ліво", "уліво"),
+    "right": ("праворуч", "направо", "на право", "вправо", "в право", "управо"),
     "up": ("вгору", "вверх", "в верх", "в гору", "угору", "наверх"),
     "down": ("вниз", "в низ", "униз", "донизу"),
     "center": ("прямо", "вперед", "по центру", "в центр", "у центр"),
@@ -157,6 +157,20 @@ def neck_action(text: str) -> str | None:
 class ObjectQuestion:
     held: bool | None  # None repeats the previous question with a new observation.
     paraphrase: bool = False
+
+
+def discuss_held_item(text: str) -> bool:
+    """Ground a discussion in an explicit reference to the current hand."""
+    phrase = " ".join(normalize(text).replace(",", " ").split())
+    return bool(
+        re.fullmatch(
+            r"(?:будь ласка )?(?:розкажи(?: мені)?|поговорімо|давай поговоримо) про "
+            r"(?:(?:те що|предмет який|річ яку) я (?:зараз )?тримаю"
+            r"(?: [ву] ру(?:ці|ках))?|(?:предмет|річ|те що) (?:[ву] мене )?"
+            r"[ву] (?:моїй )?ру(?:ці|ках))(?: будь ласка)?",
+            phrase,
+        )
+    )
 
 
 def object_question(text: str) -> ObjectQuestion | None:

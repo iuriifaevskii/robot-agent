@@ -59,6 +59,11 @@ exercise tool choice, a follow-up and an explicit request to save a fact.
    fact before you agree. If enrolled for speaker verification, say the
    fresh confirmation code aloud. Declining leaves memory unchanged.
 
+«Розкажи про те, що я тримаю» starts one fresh hand check. On success
+the usual chat model can discuss the tentative label in the same turn.
+Without chat configuration, the local observation is the answer. An
+ambiguous hand check ends locally without sending a guess.
+
 Also try «Вгадай, що я тобі приніс» with one item, then «А зараз?» with a
 different one. Ordinary news like «Я сьогодні купив телефон» should not
 start a check. Quoting an example or saying «Не дивись» should not start

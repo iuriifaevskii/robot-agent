@@ -31,7 +31,8 @@ class NeckTests(TestCase):
         self.port.read.side_effect = acknowledge
         self.link = neck.Link(self.port, self.report)
         self.capture = Mock(active=Event(), failed=Event(), doubtful=False)
-        self.capture.gate.paused = False
+        self.capture.gate.paused = self.capture.gate.playing = False
+        self.capture.started = self.clock()
         self.capture.transcribing = False
         self.watch = Mock(owner="speaker")
         self.head = neck.Neck(self.link, self.watch, self.capture)
@@ -68,6 +69,21 @@ class NeckTests(TestCase):
         self.head.stop()
         self.head._tick()
         self.assertEqual(self.actions(), [b"S 0 0", b"S 0 0"])
+
+    def test_long_speech_allows_fresh_face_updates_until_a_clip_is_pending(self):
+        self.capture.active.set()
+        self.capture.segmenter.speech = [b"pcm"]
+        self.capture.segmenter.quiet = 0
+        self.capture.clips.empty.return_value = True
+        self.head._tick()
+        self.clock.return_value += 1.1
+        self.face(0.9, 0.5)
+        self.head._tick()
+        self.capture.clips.empty.return_value = False
+        self.clock.return_value += 0.2
+        self.face(0.5, 0.1)
+        self.head._tick()
+        self.assertEqual(self.actions(), [b"S 0 0", b"M 100 0", b"S 0 0"])
 
     def test_manual_priority_stop_and_explicit_resume(self):
         self.face(0.9, 0.5)
