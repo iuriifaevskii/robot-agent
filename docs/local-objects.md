@@ -18,8 +18,8 @@ frame takes 750 ms or more, close other CPU-heavy applications and run
 setup again. A warning for pose alone still allows testing «Що це?».
 The measurement excludes camera, audio and face checks. Registered voice already supplies
 OpenCV, NumPy and ONNX Runtime. Weights stay in the ignored
-`.vision-models` directory. To test without any paid chat requests, start
-the last command with `OPENAI_API_KEY='' OPENAI_MODEL=''` in the same shell.
+`.vision-models` directory. For a fully local speech and object trial, run
+`AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL='' python -m robot_agent`.
 
 ## Try it
 
@@ -55,22 +55,24 @@ exercise tool choice, a follow-up and an explicit request to save a fact.
    center. Wait for the tentative category or a request for a clearer view.
 2. Ask «А як ним користуватися?» within 15 seconds. The agent can use the
    tentative category without running the detector again.
-3. Say «Так, це iPhone. Запам’ятай, що я його купив». Listen to the proposed
-   fact before you agree. If enrolled for speaker verification, say the
-   fresh confirmation code aloud. Declining leaves memory unchanged.
+3. Say «Запам’ятай, що я купив iPhone». Listen for the result. With
+   `AGENT_VOICE_CONFIRMATIONS=1`, the robot asks before saving and requests
+   a fresh spoken code for an enrolled voice. Declining leaves memory unchanged.
 
 Also try «Вгадай, що я тобі приніс» with one item, then «А зараз?» with a
 different one. Ordinary news like «Я сьогодні купив телефон» should not
 start a check. Quoting an example or saying «Не дивись» should not start
-one either. When the agent suggests looking but the invitation is unclear,
-the robot asks «Подивитися на предмет зараз?» and waits for a spoken reply.
-A speaker with an enrolled voice approves using the fresh code.
+one either. A model suggestion alone cannot start an observation. Make
+the request explicit. In strict mode the robot can ask «Подивитися на
+предмет зараз?» and wait for approval.
 
 ## What runs
 
-- The examples in the table run locally. Nothing runs in standby. The first
-  question loads the detector into memory. Only a hand question loads the
-  pose model. The same models can be reused while the process runs.
+- Object detection runs locally. With [cloud recognition](registered-voice.md#optional-cloud-recognition)
+  enabled, the speech provider can receive the spoken question after notice.
+  No object check runs in standby. The first question loads the detector
+  into memory. Only a hand question loads the pose model. The same models
+  can be reused while the process runs.
 - The usual budgeted text request can select vision alongside other
   enabled voice tools. Some clear requests work offline. A supported
   paraphrase like «Можеш визначити, що я тримаю?» can only propose a
@@ -89,8 +91,8 @@ A speaker with an enrolled voice approves using the fresh code.
   and replay. The original detector reply, frames and positions stay local.
   Another observation replaces the earlier category. Uncertainty, an
   interruption, an unrelated turn or a change of owner clears it.
-  No detection saves a fact. The usual proposal and confirmation rules
-  still apply to explicit memory requests.
+  No detection saves a fact. Explicit requests follow the current
+  [memory rules](registered-voice.md#when-the-robot-asks-again).
 
 ## Validation
 

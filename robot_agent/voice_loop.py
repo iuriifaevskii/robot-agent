@@ -10,6 +10,7 @@ from robot_agent.interrupt import Interrupted
 from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.spoken import (
     LISTENING,
+    LOCAL_ONLY,
     MANUAL_STANDBY,
     NOT_HEARD,
     STANDBY,
@@ -17,16 +18,13 @@ from robot_agent.spoken import (
     WAITING,
 )
 from robot_agent.voice import SpeechTooLong, TranscriptionError, VoiceError
-from robot_agent.voice_tools import normalize, shortcut
+from robot_agent.voice_tools import normalize, normalize_control, shortcut
 
 DEFAULT_WAKE = "Robot,Робот"
 MAX_STOP_WORDS = 3
 MAX_TRANSCRIPTION_FAILURES = 3
-# Whisper may echo this on noise, so it has no approval, retry or question.
-COMMAND_PROMPT = (
-    "Робот. Запам'ятай. Що ти пам'ятаєш. Забудь про каву. "
-    "Прочитай чернетку. До побачення."
-)
+# Whisper may repeat its own prompt on noise. Never suggest executable commands.
+COMMAND_PROMPT = "Розмова українською мовою."
 
 
 def wake_request(text: str, aliases: str) -> str | None:
@@ -39,6 +37,18 @@ def wake_request(text: str, aliases: str) -> str | None:
             if match:
                 return text[match.end() :].strip()
     return None
+
+
+def local_only(text: str, aliases: str) -> bool:
+    while (tail := wake_request(text, aliases)) is not None:
+        text = tail
+    phrase = normalize(text)
+    if phrase in LOCAL_ONLY:
+        return True
+    # Local STT can miss the qualifier in «тільки локально». Prefer privacy
+    # on a two-word instruction, without treating longer questions as controls.
+    words = phrase.split()
+    return len(words) == 2 and words[-1] == "локально" and "?" not in text
 
 
 def wake_name(aliases: str) -> str:
@@ -61,7 +71,7 @@ def short_command(text: str, spoken: str, aliases: str) -> str:
     Echo mixed into the start may add a word, so only the last one must be a stop.
     Words from the reply being spoken are the robot's own voice.
     """
-    words = normalize(text).split()
+    words = normalize_control(text).split()
     if not words:
         return ""
     command = shortcut(words[-1])
@@ -107,6 +117,7 @@ class VoiceLoop:
         self.show = show
         self.verify: Callable[[], None] | None = None
         self.listen = voice.listen
+        self.listen_request: Callable[[int, str], str] | None = None
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -144,6 +155,11 @@ class VoiceLoop:
         if self.duplex:
             with self.voice.capture.short_reply(after):
                 answer = self._listen_for_choice()
+            capture = self.voice.capture
+            if answer and (
+                capture.received < after or capture.gate.may_be_echo(capture.received)
+            ):
+                raise Interrupted
             if (
                 answer
                 and not self.dialog.approves(answer)
@@ -151,16 +167,21 @@ class VoiceLoop:
             ):
                 self.pending = answer
                 raise Interrupted
-            if answer and self.voice.capture.received < after:
-                raise Interrupted
         else:
             answer = self.voice.listen()
         return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
 
+    def _handle_opt_out(self, text: str) -> str:
+        if self.listen_request and local_only(text, self.aliases):
+            self.listen_request = None
+            self.voice.speak("Хмарне розпізнавання вимкнено.")
+            raise Interrupted
+        return text
+
     def _listen_for_choice(self) -> str:
         """An answer that could not be understood is never an approval."""
         try:
-            return self.listen(CONFIRM_SECONDS)
+            return self._handle_opt_out(self.listen(CONFIRM_SECONDS))
         except (SpeechTooLong, TranscriptionError) as exc:
             self.report(str(exc))
             return ""
@@ -243,7 +264,10 @@ class VoiceLoop:
         sleeping = self.dialog.sleeping
         args = (None, wake_prompt(self.aliases)) if sleeping else (idle, COMMAND_PROMPT)
         try:
-            text = self.listen(*args)
+            if self.listen_request and not sleeping and not self.reading_prompt:
+                text = self.listen_request(idle, COMMAND_PROMPT)
+            else:
+                text = self.listen(*args)
         except SpeechTooLong:
             problem = TOO_LONG_CLIP
         except TranscriptionError as exc:
@@ -254,6 +278,12 @@ class VoiceLoop:
             problem = NOT_HEARD
         else:
             self.transcription_failures = 0
+            text = self._handle_opt_out(text)
+            if text and self.dialog.registered and not self.dialog.confirmations:
+                capture = self.voice.capture
+                if capture.gate.may_be_echo(capture.received):
+                    # Barge-in stopped playback. Do not act on possible speaker bleed.
+                    return None
             return text
         # In standby the speech was probably not meant for the robot.
         if not sleeping:

@@ -1,0 +1,61 @@
+name: Pi voice on Linux ARM64
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/voice-arm64.yml
+      - robot_agent/cli.py
+      - robot_agent/registered.py
+      - robot_agent/face_watch.py
+      - robot_agent/pi_camera.py
+      - robot_agent/*stt.py
+      - robot_agent/local_controls.py
+      - robot_agent/speech_session.py
+      - robot_agent/duplex.py
+      - robot_agent/voice*.py
+      - scripts/pi*
+      - scripts/setup-camera.sh
+      - scripts/setup-controls.sh
+      - scripts/robot-agent.service
+      - requirements*.txt
+      - tests/test_pi*.py
+      - tests/test_registered.py
+
+permissions:
+  contents: read
+
+jobs:
+  robot-runtime:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 18
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the Pi voice environment on ARM64
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y sox libportaudio2
+          python -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt -r requirements-duplex.txt -r requirements-mouth.txt -r requirements-dev.txt
+          .venv/bin/python -c 'import serial, sounddevice, onnxruntime'
+      - name: Exercise headless YuNet and SFace in the voice environment
+        run: bash scripts/setup-camera.sh --robot
+      - name: Check scripted robot dialogue and synthetic camera frames
+        run: |
+          .venv/bin/python -m pytest tests/test_pi*.py tests/test_registered.py tests/test_face_watch.py tests/test_onboarding.py tests/test_cloud_stt.py tests/test_room_voice.py
+      - name: Run Piper, Silero and Vosk on generated Ukrainian audio
+        run: |
+          bash scripts/setup-controls.sh
+          .venv/bin/python -m pip check
+          cd .voice-models
+          ../.venv/bin/python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
+          curl --fail --location --retry 3 --output silero_vad.onnx https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+          cd ..
+          .venv/bin/python -m eval.voice_smoke --controls

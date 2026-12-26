@@ -862,18 +862,49 @@ def _hands_free(engine, device, dialog):
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)
 
 
+def _speech_provider():
+    from robot_agent.cloud_stt import cloud_stt
+
+    client = cloud_stt(os.environ, _database_path())
+    if client is None:
+        return None
+    if not client.available:
+        reason = "missing credentials" if not client.key else "zero daily budget"
+        _report(f"STT {client.provider} unavailable ({reason}). Using local Whisper.")
+        return None
+    _report(f"STT {client.provider} configured. Standby stays local.")
+    return client
+
+
+def _speech_session(client, voice):
+    if client is None:
+        return None
+    from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
+    from robot_agent.speech_session import SpeechSession
+
+    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
+    voice.controls = load_controls(path, client.language, _report)
+    if voice.controls:
+        _report("Using Vosk for private voice controls.")
+    return SpeechSession(client, voice)
+
+
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
+    from robot_agent.face_watch import camera_backend
     from robot_agent.registered import RegisteredVoice, check_face_setup
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
+    confirmations = _flag("AGENT_VOICE_CONFIRMATIONS")
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
     objects = _flag("AGENT_OBJECT_RECOGNITION", default=1)
     index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     settings = _chat_settings()
     try:
+        client = _speech_provider()
         check_face_setup()
+        backend = camera_backend(os.getenv("AGENT_CAMERA_BACKEND", "auto"))
         engine = LocalVoice(*_voice_models())
         engine.check()
         with (
@@ -904,8 +935,11 @@ def _registered_voice(limits: ModelLimits) -> None:
                 store,
                 open_dialog,
                 index,
+                camera_backend=backend,
+                confirmations=confirmations,
                 speaker_verification=speaker,
                 object_recognition=objects,
+                speech=_speech_session(client, voice),
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

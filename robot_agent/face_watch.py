@@ -1,9 +1,11 @@
 """One camera per encounter, with verified frames on explicit request."""
 
+import shutil
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from threading import Condition, Event, Lock, Thread
 from time import monotonic
 
@@ -28,6 +30,26 @@ _START_TIMEOUT = 8.0
 # A native camera open/read can block beyond the caller's deadline. Do not
 # accumulate additional workers or open a second handle while it unwinds.
 _CAMERA = Lock()
+_BOARD = Path("/proc/device-tree/model")
+
+
+def camera_backend(value: str, model: Path = _BOARD) -> str:
+    """Use the native Raspberry Pi camera stack only on Pi boards or by request."""
+    backend = value.strip().lower() or "auto"
+    if backend == "auto":
+        try:
+            pi = model.read_bytes().startswith(b"Raspberry Pi")
+        except OSError:
+            pi = False
+        backend = "rpicam" if pi else "opencv"
+    if backend not in {"opencv", "rpicam"}:
+        raise PreviewError("Choose auto, opencv or rpicam for AGENT_CAMERA_BACKEND.")
+    if backend == "rpicam" and shutil.which("rpicam-vid") is None:
+        raise PreviewError(
+            "Missing rpicam-vid. Run scripts/pi.sh setup for Camera Module 3 "
+            "or select AGENT_CAMERA_BACKEND=opencv for a USB camera."
+        )
+    return backend
 
 
 @dataclass(repr=False)
@@ -51,9 +73,12 @@ def _near_known(vector: Vector, known: dict[str, Vector]) -> bool:
 class FaceWatch:
     """Bind one stable face. After loss only explicit revalidation may resume."""
 
-    def __init__(self, camera_index: int, known: dict[str, Vector]):
+    def __init__(
+        self, camera_index: int, known: dict[str, Vector], *, backend: str = "opencv"
+    ):
         self.owner: str | None = None
         self._index = camera_index
+        self._backend = backend
         self._known = known
         self._anchor: Vector | None = None
         self._recent: deque[tuple[float, Vector]] = deque(maxlen=SAMPLES)
@@ -113,7 +138,7 @@ class FaceWatch:
                     self._request = None
 
     def samples(self) -> list[Vector]:
-        """Return only post-consent samples of the same unregistered person."""
+        """Collect fresh samples of the same person after the name step."""
         start = monotonic()
         with self._changed:
             self._changed.wait_for(
@@ -262,7 +287,12 @@ class FaceWatch:
 
         try:
             model = FaceModel(cv2)
-            camera = cv2.VideoCapture(self._index)
+            if self._backend == "rpicam":
+                from robot_agent.pi_camera import PiCamera
+
+                camera = PiCamera(self._index, stop=self._stop)
+            else:
+                camera = cv2.VideoCapture(self._index)
             try:
                 self._read(camera, model)
             finally:
@@ -278,7 +308,9 @@ class FaceWatch:
             ok, frame = camera.read()
             if not ok or frame is None or not frame.size:
                 return
-            if stamp < due:
+            if self._backend == "rpicam":
+                stamp = camera.captured_at
+            if stamp < due or monotonic() - stamp >= FRAME_MAX_AGE:
                 continue
             due = stamp + _INTERVAL
             image, rows = model.observe(frame)

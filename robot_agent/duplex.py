@@ -31,6 +31,7 @@ from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
     SpeechTooLong,
+    TranscriptionError,
     VoiceError,
     run_interruptible,
 )
@@ -302,6 +303,7 @@ class DuplexVoice:
         self.clips = {}
         self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
+        self.controls: Callable[[bytes], str] | None = None
         self.capture = capture
         self.player = player
         self.short_command = short_command
@@ -316,11 +318,16 @@ class DuplexVoice:
         self._sample = None
         self.capture.discard()
 
-    def listen_for_check(self, timeout=None, prompt: str = "") -> str:
+    def listen_for_check(
+        self, timeout=None, prompt: str = "", *, single: bool = False
+    ) -> str:
         """Keep only the corresponding clip until the local speaker check."""
         self._sample = None
         self._collect_sample = True
         try:
+            if single:
+                reply = self.listen_once(timeout)
+                return reply[0] if reply and not reply[1] else ""
             return self.listen(timeout, prompt)
         finally:
             self._collect_sample = False
@@ -329,7 +336,24 @@ class DuplexVoice:
         sample, self._sample = self._sample, None
         return sample
 
-    def listen(self, timeout=None, prompt: str = "") -> str:
+    def private_transcribe(self, pcm: bytes, prompt: str = "") -> str:
+        """Wake and private prompts have no remote path."""
+        if self.controls:
+            try:
+                return self.controls(pcm)
+            except TranscriptionError:
+                self.report("Local controls failed, using Whisper.")
+        if prompt:
+            return self.engine.transcribe_pcm(pcm, prompt)
+        return self.engine.transcribe_pcm(pcm)
+
+    def listen(
+        self,
+        timeout=None,
+        prompt: str = "",
+        *,
+        recognize: Callable[[bytes], str] | None = None,
+    ) -> str:
         """Return recognized words, or an empty string only after the timeout.
 
         A cough or another sound without words does not end the wait.
@@ -341,9 +365,11 @@ class DuplexVoice:
             text, self.heard = self.heard, ""
             return text
         deadline = None if timeout is None else time.monotonic() + timeout
+        if not prompt and recognize is None:
+            recognize = self.private_transcribe
         while True:
             left = None if deadline is None else deadline - time.monotonic()
-            item = self.listen_once(left, prompt)
+            item = self.listen_once(left, prompt, recognize=recognize)
             if item is None:
                 return ""
             text, doubtful = item
@@ -352,7 +378,13 @@ class DuplexVoice:
             if text:
                 return text
 
-    def listen_once(self, timeout, prompt: str = "") -> tuple[str, bool] | None:
+    def listen_once(
+        self,
+        timeout,
+        prompt: str = "",
+        *,
+        recognize: Callable[[bytes], str] | None = None,
+    ) -> tuple[str, bool] | None:
         """Return one transcript and its echo flag, or None on timeout.
 
         Doubtful speech must never be used as an approval or a name.
@@ -367,7 +399,13 @@ class DuplexVoice:
             raise SpeechTooLong("Speech exceeded the capture limit.")
         if not standby:
             self.eyes(Eye.PROCESSING)
-        text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+        overlap = doubtful or self.capture.gate.may_be_echo(self.capture.received)
+        if overlap or standby or (not prompt and self._collect_sample):
+            text = self.private_transcribe(pcm, prompt) if pcm else ""
+        elif recognize:
+            text = recognize(pcm)
+        else:
+            text = self.engine.transcribe_pcm(pcm, prompt)
         if self.capture.blocked():
             raise Interrupted
         if text:
@@ -399,7 +437,7 @@ class DuplexVoice:
         if item is None:
             return
         pcm, _ = item
-        text = self.engine.transcribe_pcm(pcm) if pcm else ""
+        text = self.private_transcribe(pcm) if pcm else ""
         self.heard = self.short_command(text, self.spoken)
         if self.heard:
             self.capture.stats.interruptions += 1

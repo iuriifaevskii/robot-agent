@@ -10,11 +10,19 @@ import re
 from robot_agent.chat import ActiveChat, Problem
 from robot_agent.voice_tools import normalize, shortcut
 
+LOCAL_ONLY = {
+    "тільки локально",
+    "лише локально",
+    "локально",
+    "без хмари",
+    "вимкни хмару",
+}
 LISTENING = "Слухаю."
 WAITING = "Дай мені секунду."
 STANDBY = "Я відпочиваю. Поклич мене, коли буду потрібен."
 MANUAL_STANDBY = "До зустрічі. Натисни Enter, коли буду потрібен."
 TOO_LONG_CLIP = "Це було задовго для мене. Скажи, будь ласка, коротше."
+STT_FAILED = "Не вдалося розібрати мовлення. Поклич мене ще раз."
 NOT_HEARD = "Не вдалося розібрати. Повтори, будь ласка."
 UNCLEAR_REQUEST = "Не зрозумів, що зробити, тому нічого не змінив. Скажи інакше."
 STORAGE_FAILED = "Збережені дані зараз недоступні. Спробуй трохи пізніше."

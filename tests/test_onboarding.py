@@ -11,7 +11,7 @@ from robot_agent.camera import PreviewError
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, SAMPLES
 from robot_agent.interrupt import Interrupted
-from robot_agent.onboarding import enroll_by_voice
+from robot_agent.onboarding import FaceQuestions, enroll_by_voice
 from robot_agent.storage import StorageError, connect
 from robot_agent.voice import SpeechTooLong, TranscriptionError
 
@@ -30,12 +30,12 @@ class OnboardingTests(TestCase):
         self.watch.valid.return_value = True
         self.watch.samples.return_value = [_VECTOR] * SAMPLES
 
-    def enroll(self, answers=_YES, **kwargs):
+    def enroll(self, answers=_YES, *, confirmations=True, **kwargs):
         self.ask = Mock(side_effect=answers)
         return enroll_by_voice(
             self.store,
             self.watch,
-            self.ask,
+            FaceQuestions(self.ask, confirmations),
             expected=self.store.face_references(),
             **kwargs,
         )
@@ -43,6 +43,14 @@ class OnboardingTests(TestCase):
     def assert_no_enrollment(self):
         self.assertEqual(self.store.list_users(), [])
         self.assertEqual(self.store.face_references(), [])
+
+    def test_direct_setup_ignores_a_greeting_and_retries_only_the_name(self):
+        user = self.enroll(("Привіт!", "Мене звати Юрій."), confirmations=False)
+        self.assertEqual(user.display_name, "Юрій")
+        first, retry = [call.args[0] for call in self.ask.call_args_list]
+        self.assertIn("зашифрований шаблон обличчя", first)
+        self.assertNotIn("шаблон", retry)
+        self.assertIn("ім'я", retry)
 
     def test_readback_creates_only_a_new_encrypted_profile(self):
         existing = self.store.create_user("Мар'яна")
@@ -175,5 +183,6 @@ class OnboardingTests(TestCase):
     def test_changed_snapshot_since_wake_cannot_create_a_profile(self):
         user = self.enroll()
         with self.assertRaises(StorageError):
-            enroll_by_voice(self.store, self.watch, Mock(side_effect=_YES), expected=[])
+            questions = FaceQuestions(Mock(side_effect=_YES), confirmations=True)
+            enroll_by_voice(self.store, self.watch, questions, expected=[])
         self.assertEqual(self.store.list_users(), [(user.user_id, user.display_name)])

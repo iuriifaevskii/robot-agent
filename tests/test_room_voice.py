@@ -19,6 +19,7 @@ from robot_agent.voice_loop import (
     COMMAND_PROMPT,
     DEFAULT_WAKE,
     VoiceLoop,
+    local_only,
     short_command,
     wake_prompt,
 )
@@ -347,6 +348,10 @@ def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatc
     [
         ("Стоп.", "Можна сказати повтори.", "стоп"),
         ("Тоді стоп!", "Гаразд.", "стоп"),
+        ("тут стоп-стоп", "Гаразд.", "стоп"),
+        ("Стоп-стоп!", "Скажи стоп.", ""),
+        ("піт-стоп", "Гаразд.", ""),
+        ("стопка", "Гаразд.", ""),
         ("Робот!", "Гаразд.", "Робот!"),
         ("Стоп.", "Скажи повтори, стоп, запам'ятай.", ""),
         ("Так", "Зберегти факт?", ""),
@@ -357,8 +362,16 @@ def test_only_a_command_the_robot_did_not_say_is_accepted(text, spoken, expected
     assert short_command(text, spoken, DEFAULT_WAKE) == expected
 
 
+def test_only_a_direct_opt_out_disables_cloud():
+    for text in ("Робот, локально", "Лише локально", "Без хмари", "Вимкни хмару"):
+        assert local_only(text, DEFAULT_WAKE)
+    assert local_only("кілька локально", DEFAULT_WAKE)
+    assert not local_only("Працюєш локально?", DEFAULT_WAKE)
+    assert not local_only("Що працює локально?", DEFAULT_WAKE)
+
+
 def test_repeated_stop_stays_local():
-    for text in ("Стоп, стоп, стоп!", "Стій!"):
+    for text in ("Стоп, стоп, стоп!", "Стоп-стоп-стоп!", "Стій!"):
         assert shortcut(text).name == "stop_speech"
 
 
