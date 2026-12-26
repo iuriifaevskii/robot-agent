@@ -21,17 +21,20 @@ CONTRAST = (
     "Сотня",
     "Сон",
     "Столик",
-    "Сток",
-    "Стовп",
-    "Стук",
-    "Стік",
 )
 _STEPS = 32
 _BANDS = 20
 # A high absolute match matters more than a large gap between close vowels.
 _MIN_SIMILARITY = 0.85
 _MIN_MARGIN = 0.02
-_CONTRAST_WORDS = frozenset(word.casefold() for word in CONTRAST)
+# A near-identical syllable can dominate an acoustic comparison even for
+# a real stop. Veto these words when Vosk actually heard them.
+_CONTRAST_WORDS = frozenset(word.casefold() for word in CONTRAST) | {
+    "сток",
+    "стовп",
+    "стук",
+    "стік",
+}
 
 
 def _banks():
