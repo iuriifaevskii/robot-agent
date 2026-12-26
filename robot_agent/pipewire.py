@@ -10,9 +10,7 @@ from robot_agent.voice import VoiceError
 
 def _snapshot() -> list[dict]:
     try:
-        result = subprocess.run(
-            ["pw-dump"], capture_output=True, check=True, timeout=2
-        )
+        result = subprocess.run(["pw-dump"], capture_output=True, check=True, timeout=2)
         objects = json.loads(result.stdout)
         if isinstance(objects, list):
             return objects
