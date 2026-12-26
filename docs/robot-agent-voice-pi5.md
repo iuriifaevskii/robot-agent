@@ -31,15 +31,16 @@ nano .env
 
 ### Configure before installing
 
-Set these entries once in `.env` for registered conversations using Camera
-Module 3. For a **USB camera on the Pi** change `AGENT_CAMERA_BACKEND` to
+The copied example selects robot mode and OpenAI for speech and chat.
+Set `OPENAI_API_KEY` once. These settings work with Camera Module 3.
+For a **USB camera on the Pi** change `AGENT_CAMERA_BACKEND` to
 `opencv`. The index selects a device on the chosen backend.
 
 ```dotenv
 AGENT_MODE=robot
 AGENT_CAMERA_BACKEND=auto
 AGENT_CAMERA_INDEX=0
-AGENT_STT_PROVIDER=local
+AGENT_STT_PROVIDER=openai
 AGENT_STT_LANGUAGE=uk
 AGENT_LOCAL_CONTROLS=1
 ```
@@ -368,8 +369,10 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
-Keep `AGENT_VAD_MIN_SPEECH_MS=256` for the first speaker test. With local
-controls loaded, four strong 32 ms frames (128 ms) in standby can qualify
+The table lists defaults for missing settings. The speaker profile in
+`.env.example` uses a 0.60 threshold, 550 ms silence and 320 ms each for
+onset and pre-roll. With local controls loaded,
+four strong 32 ms frames (128 ms) in standby can qualify
 for a wake check. During playback an isolated burst can be checked locally
 for «Стоп» while the reply continues. Missing or disabled controls leave
 full local clips to Whisper and disable these short checks.

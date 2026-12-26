@@ -22,7 +22,7 @@ from robot_agent import (
 )
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
-from robot_agent.cloud_stt import CloudSTT, Result
+from robot_agent.cloud_stt import CloudSTT, Result, cloud_stt
 from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import ECHO_SECONDS, Capture, DuplexVoice
 from robot_agent.eyes import Eye
@@ -309,13 +309,39 @@ def test_in_time_answer_survives_slow_transcription(devices, monkeypatch):
     assert len(devices.store.list_users()) == 1
 
 
-@pytest.mark.parametrize("early", ["Так.", "Не розібрав відповідь."])
-def test_short_reply_needs_a_fresh_clip_outside_echo(devices, monkeypatch, early):
+@pytest.fixture
+def robot_example():
     template = Path(__file__).resolve().parents[1] / ".env.example"
-    settings = dotenv_values(template, interpolate=False)
-    assert int(settings["AGENT_VAD_MIN_SPEECH_MS"]) == Detection().minimum_ms
+    return dotenv_values(template, interpolate=False)
+
+
+def test_robot_example_needs_only_one_openai_key(robot_example, tmp_path):
+    assert robot_example["AGENT_MODE"] == "robot"
+    assert robot_example["AGENT_STT_FALLBACK"] == "local"
+    assert robot_example["AGENT_LOCAL_CONTROLS"] == "1"
+    assert robot_example["AGENT_AUDIO_AEC"] == "local"
+    assert robot_example["OPENAI_MODEL"]
+    for key, value in robot_example.items():
+        if key.endswith(("_API_KEY", "_PORT")):
+            assert value == ""
+    settings = robot_example | {"OPENAI_API_KEY": "test-key"}
+    client = cloud_stt(settings, tmp_path / "test.sqlite3")
+    assert client.available and client.provider == "openai"
+
+
+@pytest.mark.parametrize("early", ["Так.", "Не розібрав відповідь."])
+def test_short_reply_needs_a_fresh_clip_outside_echo(
+    devices, monkeypatch, early, robot_example
+):
+    config = Detection(
+        threshold=float(robot_example["AGENT_VAD_THRESHOLD"]),
+        silence_ms=int(robot_example["AGENT_VAD_SILENCE_MS"]),
+        minimum_ms=int(robot_example["AGENT_VAD_MIN_SPEECH_MS"]),
+        pre_roll_ms=int(robot_example["AGENT_VAD_PRE_ROLL_MS"]),
+    )
+    assert config == Detection(0.60, 550, 320, 320)
     sim = RoomSim(gain=0)
-    room = build(monkeypatch, sim)
+    room = build(monkeypatch, sim, config=config)
     monkeypatch.setattr(registered, "time", sim)
     agent = registered.RegisteredVoice(room, devices.store, Mock(), 0)
     prompts = []
