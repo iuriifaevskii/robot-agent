@@ -147,6 +147,16 @@ def _check_stop(aliases: str, text: str) -> None:
         raise _Stop
 
 
+def _stop_turn(loop: VoiceLoop) -> None:
+    """Hold motion and drop pending actions without ending the encounter."""
+    if loop.dialog.neck:
+        loop.dialog.neck.stop()
+    loop.pending = None
+    loop.reading_prompt = False
+    loop.dialog.verbs = ""
+    loop.dialog.object_followup = None
+
+
 @dataclass
 class _SpeakerCheck:
     voice: "DuplexVoice"
@@ -744,12 +754,7 @@ class RegisteredVoice:
                 else:
                     loop.step(idle)
             except _Stop:
-                if loop.dialog.neck:
-                    loop.dialog.neck.stop()
-                loop.pending = None
-                loop.reading_prompt = False
-                loop.dialog.verbs = ""
-                loop.dialog.object_followup = None
+                _stop_turn(loop)
             except Interrupted:
                 if not access.watch.valid():
                     welcome = ""
