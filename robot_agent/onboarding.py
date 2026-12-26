@@ -75,12 +75,7 @@ def preferred_name(answer: str) -> str:
         raise PreviewError(_DECLINED) from exc
     parts = re.split(r"[-'\u2019\u02bc]", name)
     valid = all(word.isalpha() for word in parts)
-    if (
-        not valid
-        or declined(name)
-        or confirms(name)
-        or _NOT_NAME.fullmatch(name)
-    ):
+    if not valid or declined(name) or confirms(name) or _NOT_NAME.fullmatch(name):
         raise PreviewError(_DECLINED)
     return name
 
