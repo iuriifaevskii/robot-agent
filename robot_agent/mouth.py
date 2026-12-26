@@ -185,6 +185,7 @@ class _MouthPlayer:
         self.report = report
         self.port = None
         self.connected = False
+        self._resync = False
 
     def connect(self) -> bool:
         try:
@@ -195,18 +196,21 @@ class _MouthPlayer:
             )
             return False
         self.connected = True
+        self._resync = False
         self.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
         return self.connected
 
     def send(self, packet: bytes) -> None:
         if self.connected:
             try:
+                if self._resync:
+                    # Invalidate a partial number before sending the next level.
+                    packet = b"!\n" + packet
                 if self.port.write(packet) != len(packet):
                     raise OSError("incomplete serial write")
+                self._resync = False
             except self.timeout_error:
-                # A slow USB write only loses this level. The next one resyncs;
-                # the firmware also drops to silence after 200 ms without input.
-                pass
+                self._resync = True
             except OSError as exc:
                 self.connected = False
                 self.close()

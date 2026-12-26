@@ -249,7 +249,8 @@ class MouthTests(unittest.TestCase):
             play(self.path)
         sent = [p for _, p in self.packets]
         self.assertEqual(sent.count(b"115\n"), 1)
-        self.assertEqual(sent.count(b"255\n"), 2)
+        self.assertEqual(sent.count(b"!\n255\n"), 1)
+        self.assertEqual(sent.count(b"255\n"), 1)
         self.assertEqual(sent.count(b"S\n"), 2)
         ordinary.assert_not_called()
         self.report.assert_not_called()

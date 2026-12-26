@@ -140,17 +140,20 @@ class _Stop(Exception):
     """A local stop, regardless of who is speaking."""
 
 
-def _check_stop(aliases: str, text: str) -> None:
+def _check_stop(aliases: str, text: str, *, neck: Neck | None = None) -> None:
     """A stop takes priority over a pending prompt or speaker check."""
-    command = shortcut(wake_request(text, aliases) or text)
+    while (tail := wake_request(text, aliases)) is not None:
+        text = tail
+    command = shortcut(text)
     if command and command.name == "stop_speech":
+        # Latch the stop while recognition still holds the tracking worker.
+        if neck:
+            neck.stop()
         raise _Stop
 
 
 def _stop_turn(loop: VoiceLoop) -> None:
-    """Hold motion and drop pending actions without ending the encounter."""
-    if loop.dialog.neck:
-        loop.dialog.neck.stop()
+    """Drop pending actions without ending the encounter."""
     loop.pending = None
     loop.reading_prompt = False
     loop.dialog.verbs = ""
@@ -199,13 +202,19 @@ class _SpeakerCheck:
         if self.voice.capture.cancelled() or not matches(self.enrolled, candidate):
             raise _VoiceRejected
 
+    def _check_local_stop(self, text: str) -> None:
+        if self.voice.check_stop:
+            self.voice.check_stop(text)
+        else:
+            _check_stop(self.aliases, text)
+
     def before_upload(self, pcm: bytes) -> None:
         """A fresh stop can hold the neck even without speaker verification."""
         try:
             self.verify(pcm)
         except _VoiceRejected:
             text = self.voice.private_transcribe(pcm)
-            _check_stop(self.aliases, text)
+            self._check_local_stop(text)
             raise
 
     def checked_request(
@@ -214,9 +223,7 @@ class _SpeakerCheck:
         """Repeated wake words never become a request or an approval."""
         while (tail := wake_request(text, self.aliases)) is not None:
             text = tail
-        command = shortcut(text)
-        if command and command.name == "stop_speech":
-            raise _Stop
+        self._check_local_stop(text)
         phrase = " ".join(normalize(text).replace(",", " ").split())
         if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
@@ -609,7 +616,9 @@ class RegisteredVoice:
             try:
                 dialog.neck = neck
                 if neck:
-                    self.voice.check_stop = partial(_check_stop, loop.aliases)
+                    self.voice.check_stop = partial(
+                        _check_stop, loop.aliases, neck=neck
+                    )
                 if self.object_recognition and self._objects.available():
                     dialog.look = partial(self._look, access, neck)
                 self._active(access, loop, welcome, idle, new=new)

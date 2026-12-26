@@ -68,6 +68,21 @@ class NeckTests(TestCase):
         self.head._tick()
         self.assertEqual(self.actions(), [b"S 0 0", b"S 0 0"])
 
+    def test_capture_can_switch_to_recognition_during_a_tracking_tick(self):
+        class Handoff:
+            failed = Event()
+            transcribing = False
+
+            @property
+            def utterance(self):
+                self.transcribing = True
+                return None
+
+        self.head.capture = Handoff()
+        self.face(0.9, 0.5)
+        self.head._tick()
+        self.assertEqual(self.actions(), [b"S 0 0"])
+
     def test_long_speech_allows_fresh_face_updates_until_a_clip_is_pending(self):
         self.capture.utterance = Mock(started=self.clock(), quiet=0)
         self.head._tick()

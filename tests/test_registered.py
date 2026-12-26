@@ -3,6 +3,7 @@
 
 import time
 from contextlib import closing, nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,6 +15,7 @@ from robot_agent import (
     chat,
     cli,
     local_controls,
+    neck,
     objects_runtime,
     onboarding,
     registered,
@@ -1096,6 +1098,46 @@ def test_unverified_stop_halts_neck(devices, enrolled, monkeypatch):
     devices.provider.assert_not_called()
 
 
+@pytest.mark.parametrize("reply", ["Стоп", "Привіт", None])
+def test_neck_holds_from_last_audio_frame_through_stop_decision(monkeypatch, reply):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(neck, "monotonic", sim.monotonic)
+    link = Mock(failed=False, sent=sim.now)
+    watch = Mock(owner="speaker")
+    watch.neck_target.side_effect = lambda: (sim.now, Box(0.8, 0.4, 0.9, 0.6))
+    head = neck.Neck(link, watch, sim.capture)
+    room.check_stop = partial(registered._check_stop, "Робот", neck=head)
+
+    # Schedule the tracking worker exactly between clip delivery and decoding.
+    def show(state):
+        if state == Eye.PROCESSING:
+            head._tick()
+
+    def recognize(_pcm):
+        head._tick()
+        if reply is None:
+            raise TranscriptionError("failed")
+        return reply
+
+    room.eyes = show
+    sim.talk(sim.now + 0.1, 0.5)
+    if reply == "Стоп":
+        with pytest.raises(registered._Stop):
+            room.listen_once(3, recognize=recognize)
+    elif reply is None:
+        with pytest.raises(TranscriptionError):
+            room.listen_once(3, recognize=recognize)
+    else:
+        assert room.listen_once(3, recognize=recognize) == reply
+    assert not sim.capture.transcribing
+    assert all(c.args[0] != "M" for c in link.send.call_args_list)
+    sim.sleep(0.2)
+    head._tick()
+    moves = [c.args for c in link.send.call_args_list if c.args[0] == "M"]
+    assert moves == ([] if reply == "Стоп" else [("M", 100, 0)])
+
+
 def test_only_verified_hand_geometry_drives_a_glance(devices, monkeypatch):
     devices.known()
     link = Mock(failed=False, sent=time.monotonic())
@@ -1188,13 +1230,15 @@ class SpeechRoutes:
     def run(self, *clips, pi=False):
         script = iter(clips)
 
-        def next_clip(_timeout):
+        def next_clip(_timeout, *, for_transcription=False):
             try:
                 clip = next(script)
             except StopIteration as exc:
                 raise KeyboardInterrupt from exc
             self.capture.received = time.monotonic()
-            return clip() if callable(clip) else clip
+            pcm = clip() if callable(clip) else clip
+            self.capture.transcribing = for_transcription and bool(pcm)
+            return pcm
 
         self.capture.next_clip = next_clip
         cli.main(pi=pi)

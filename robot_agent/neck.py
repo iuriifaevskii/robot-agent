@@ -190,9 +190,11 @@ class Neck:
 
     def _hold_for_speech(self) -> bool:
         audio = self.capture
+        # Capture starts transcription before it clears the utterance.
+        # Read in the opposite order so we cannot miss both during handoff.
+        speech = audio.utterance
         if audio.transcribing:
             return True
-        speech = audio.utterance
         if speech is None:
             return False
         # Hold for short stops. A longer sentence allows fresh face focus.

@@ -195,7 +195,9 @@ class Capture:
         self._reply_after = float("inf")
         self._window = None
 
-    def next_clip(self, timeout: float | None) -> bytes | None:
+    def next_clip(
+        self, timeout: float | None, *, for_transcription: bool = False
+    ) -> bytes | None:
         """Only this call can accept speech, including during wake and setup."""
         if self.cancelled():
             raise Interrupted
@@ -218,6 +220,9 @@ class Capture:
                     raise Interrupted
                 self.received = segmenter.started
                 self._reply_after = float("inf")
+                # Hand off the neck hold before closing the listening window.
+                # Raw sample collectors have no recognition step.
+                self.transcribing = for_transcription and bool(pcm)
                 return pcm
             return None
         finally:
@@ -347,40 +352,36 @@ class DuplexVoice:
         self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
         self.capture.standby = standby and self.controls is not None
         try:
-            pcm = self.capture.next_clip(timeout)
-        finally:
-            self.capture.standby = False
-        if pcm is None:
-            return None
-        if not pcm:
-            raise SpeechTooLong("Speech exceeded the capture limit.")
-        if self.capture.gate.may_be_echo(self.capture.received):
-            return ""
-        if not standby:
-            self.eyes(Eye.PROCESSING)
-        private = standby or (not prompt and self._collect_sample)
-        text = self._transcribe(pcm, prompt, recognize, private)
-        if self.capture.blocked():
-            raise Interrupted
-        if text and self._collect_sample:
-            self._sample = pcm
-        return text
-
-    def _transcribe(self, pcm, prompt, recognize, private) -> str:
-        """Hold tracking through local recognition, remote STT and fallback."""
-        self.capture.transcribing = True
-        try:
-            if private:
-                text = self.private_transcribe(pcm, prompt)
-            elif recognize:
-                text = recognize(pcm)
-            else:
-                text = self.engine.transcribe_pcm(pcm, prompt)
-            if self.check_stop and text:
-                self.check_stop(text)
+            pcm = self.capture.next_clip(timeout, for_transcription=True)
+            if pcm is None:
+                return None
+            if not pcm:
+                raise SpeechTooLong("Speech exceeded the capture limit.")
+            if self.capture.gate.may_be_echo(self.capture.received):
+                return ""
+            if not standby:
+                self.eyes(Eye.PROCESSING)
+            private = standby or (not prompt and self._collect_sample)
+            text = self._transcribe(pcm, prompt, recognize, private)
+            if self.capture.blocked():
+                raise Interrupted
+            if text and self._collect_sample:
+                self._sample = pcm
             return text
         finally:
+            self.capture.standby = False
             self.capture.transcribing = False
+
+    def _transcribe(self, pcm, prompt, recognize, private) -> str:
+        if private:
+            text = self.private_transcribe(pcm, prompt)
+        elif recognize:
+            text = recognize(pcm)
+        else:
+            text = self.engine.transcribe_pcm(pcm, prompt)
+        if self.check_stop and text:
+            self.check_stop(text)
+        return text
 
     def prepare(self, text: str):
         """Return the reply's sound, reusing a fixed phrase made earlier."""
