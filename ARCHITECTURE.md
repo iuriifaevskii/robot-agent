@@ -288,7 +288,9 @@ of a reply can finish in the next listening window before a new onset.
 For an isolated playback stop, a second check compares a normalized mel
 spectrum against synthetic examples generated once by the Ukrainian Piper
 voice. Require agreement with at least two examples and a margin over
-similar words. Keep sentences and recognized contrast words intact. Only
+similar words. Keep sentences and recognized contrast words intact. When
+Vosk supplies a word, require evidence of the vowel followed by a bilabial
+stop («оп» or «об») before allowing acoustic recovery. Only
 the local playback path can promote an unclear word to a stop. No personal
 recordings, extra microphone stream or continuous model are needed.
 

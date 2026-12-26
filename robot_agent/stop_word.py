@@ -27,14 +27,7 @@ _BANDS = 20
 # A high absolute match matters more than a large gap between close vowels.
 _MIN_SIMILARITY = 0.85
 _MIN_MARGIN = 0.02
-# A near-identical syllable can dominate an acoustic comparison even for
-# a real stop. Veto these words when Vosk actually heard them.
-_CONTRAST_WORDS = frozenset(word.casefold() for word in CONTRAST) | {
-    "сток",
-    "стовп",
-    "стук",
-    "стік",
-}
+_CONTRAST_WORDS = frozenset(word.casefold() for word in CONTRAST)
 
 
 def _banks():
@@ -116,8 +109,13 @@ def load_stop(path: Path = DEFAULT_PATH):
 def playback_text(text: str, pcm: bytes, match) -> str:
     """Only recover an isolated stop. Never reinterpret sentences or near misses."""
     word = text.casefold().strip(" .,!?…")
-    if len(word.split()) > 1 or word in _CONTRAST_WORDS:
+    if match is None or len(word.split()) > 1 or word in _CONTRAST_WORDS:
         return text
-    if match is not None and match(pcm):
+    # A clipped initial consonant can leave only a fragment. If Vosk did
+    # hear a word, require the vowel and a bilabial stop (possibly voiced).
+    # A similar vowel alone also matches «сток» or «стовп».
+    if word and "оп" not in word and "об" not in word:
+        return text
+    if match(pcm):
         return "стоп"
     return text

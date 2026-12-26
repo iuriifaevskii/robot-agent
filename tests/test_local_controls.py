@@ -74,11 +74,16 @@ class StopWordTests(TestCase):
             "Стовп",
             "Стук!",
             "Стік",
+            "ток",
+            "сов",
         ):
             self.assertEqual(playback_text(text, b"clip", match), text)
         match.assert_not_called()
         self.assertEqual(playback_text("", b"clip", match), "стоп")
         match.assert_called_once_with(b"clip")
+        self.assertEqual(playback_text("топ", b"clip", match), "стоп")
+        match.return_value = False
+        self.assertEqual(playback_text("топ", b"clip", match), "топ")
         self.assertEqual(playback_text("Шум", b"clip", None), "Шум")
 
     def test_absent_invalid_or_truncated_references_are_optional(self):
