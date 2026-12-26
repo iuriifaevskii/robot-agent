@@ -50,6 +50,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_STT_LANGUAGE",
         "AGENT_STT_DAILY_SECONDS",
         "AGENT_STT_TIMEOUT_SECONDS",
+        "AGENT_CONTROLS_MODEL",
         "AGENT_AUDIO_AEC",
         "AGENT_AUDIO_INPUT_DEVICE",
         "AGENT_AUDIO_OUTPUT_DEVICE",

@@ -110,14 +110,15 @@ robot_agent/
   chat.py       shared chat turns, context, usage accounting and persistence
   voice.py      optional local recording, transcription, synthesis and playback
   voice_loop.py shared voice interaction, wake and confirmation prompts
-  speech_session.py  per-encounter opt-in, local controls and STT cancellation
+  speech_session.py  per-encounter opt-in, STT routing and cancellation
+  local_controls.py  optional Ukrainian Vosk recognizer for local controls
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
-  onboarding.py local consent, name confirmation and enrollment checks
+  onboarding.py face consent, name confirmation and enrollment checks
   greeting.py   per-user greetings and a trusted terminal name preference
   voice_tools.py  spoken shortcuts and PydanticAI output tool definitions
   commands.py   application-owned choices, confirmation and action handlers
@@ -169,8 +170,8 @@ Split a module into a subpackage only when it no longer fits one clear responsib
 
 ## Voice on a computer and on Raspberry Pi
 
-With `AGENT_MODE=robot`, `python -m robot_agent` starts the same registered
-hands-free flow as `--registered`. Explicit `--registered` and `--voice` take
+Set `AGENT_MODE=robot` once in `.env` to start registered hands-free voice
+with `.venv/bin/python -m robot_agent`. Optional `--registered` and `--voice` take
 precedence over the setting. With no mode configured, an interactive launch
 opens text chat and the Pi launcher uses hands-free voice. Python reads
 `.env` in both cases. The service rejects text mode. Robot mode requires
@@ -188,8 +189,8 @@ The hands-free player retries an unavailable serial mouth before a later reply.
 Both clients use the same chat turn and application-selected session.
 Enter mode records on request and automatically listens for a choice after a
 confirmation prompt. In hands-free mode the microphone stays open. Both modes
-use whisper.cpp and Piper. Registered conversation can also request an
-[optional cloud transcript](#optional-cloud-recognition).
+default to whisper.cpp and Piper. Robot mode supports a
+[cloud provider as the primary recognizer](#optional-cloud-recognition).
 Audio failures can be recovered independently of a completed, persisted chat
 turn. When `AGENT_MOUTH_PORT` is set, the optional playback adapter in
 `mouth.py` sends levels calculated from the outgoing WAV at its playback times.
@@ -200,15 +201,14 @@ chat and storage have no dependency on the link.
 
 ### Hands-free mode
 
-Enable with `AGENT_HANDS_FREE=1` in `--voice`. The Mac `--registered` path is
+Enable with `AGENT_HANDS_FREE=1` in `--voice`. Robot mode is
 always hands-free and checks [identity after wake](#recognition-and-conversation-lifecycle)
 before giving a personal cue or dispatching a request.
 Silero runs locally on 32 ms frames of 16 kHz
 mono audio. It segments speech without recognizing words. A bounded pre-roll
-keeps the start of the request. Whisper transcribes each segment locally, even
-in standby. The application matches a leading alias from `AGENT_WAKE_WORDS`
-and discards unrelated standby transcripts. Temporary audio and STT files
-are cleaned up. Only an active chat request can send text to the provider.
+keeps the start of the request. A local recognizer transcribes standby clips.
+The application matches a leading alias from `AGENT_WAKE_WORDS` and discards
+unrelated standby transcripts. Temporary audio and STT files are cleaned up.
 
 | Event | Response |
 | --- | --- |
@@ -248,7 +248,7 @@ end the program.
 
 One Silero session scores each microphone frame once. Normal speech onset
 defaults to 256 ms. While playing audio, require at least 256 ms of continuous
-speech at a score of 0.75 or higher before pausing or invoking Whisper.
+speech at a score of 0.75 or higher before pausing or invoking a recognizer.
 Respect stricter user settings. After a completed face setup question,
 voice consent prompt or explicit choice, one short reply can trigger
 detection in three frames. The first onset, timeout,
@@ -283,34 +283,45 @@ candidates the rest of that reply plays without voice interruption.
 
 ### Optional cloud recognition
 
-The default is local. Only registered conversations can enable remote STT.
-The agent names the selected service and explains possible retention. Consent
-applies to one encounter. A refusal, missing evidence or interruption leaves
-local speech available. Losing the face, ending the encounter or saying
-«Тільки локально» clears the permission. New speaker enrollment also resets
-the active listener.
+`AGENT_STT_PROVIDER=local` selects Whisper. In robot mode, `openai` or
+`elevenlabs` selects a primary recognizer for eligible clips. The robot names
+the service and warns about possible retention. A local, fresh opt-in is
+required once per encounter. For a clearly unknown face, request permission
+before face setup so that profile consent, the name and its confirmation
+can use the selected service. For a known user, verify identity first.
+Loss of identity, goodbye or «Тільки локально» ends permission.
 
 ```mermaid
 flowchart TD
-    Audio["Cleaned microphone clip"] --> Local["Local Whisper and control checks"]
-    Local --> Gate{"Verified ordinary turn with consent?"}
-    Gate -->|No| LocalPath["Handle locally or reject"]
-    Gate -->|Yes| Budget{"Audio budget available?"}
-    Budget -->|Yes| Remote["One HTTPS WAV request"]
-    Budget -->|No| Fallback["Reuse local text"]
-    Remote -->|Unavailable or unsafe| Fallback
-    Remote -->|Usable| Check["Recheck speaker context and cancellation"]
-    Fallback --> Check
-    Check -->|Current| Turn["Dispatch one turn"]
-    Check -->|Stale| Drop["Discard"]
+    Clip["Completed microphone clip"] --> Route{"Permitted step and valid consent?"}
+    Route -->|No| Local["Local recognition"]
+    Route -->|Yes| Check{"Identity and clip still valid?"}
+    Check -->|No| Drop["Discard"]
+    Check -->|Yes| Budget{"Provider available and budget reserved?"}
+    Budget -->|No| Offline["Whisper fallback"]
+    Budget -->|Yes| Upload["One HTTPS WAV request"]
+    Upload -->|Failure or timeout| Offline
+    Upload -->|Transcript| Current{"Still current?"}
+    Offline --> Current
+    Local --> Current
+    Current -->|No| Drop
+    Current -->|Yes| Handle["Apply the current prompt or command rules"]
 ```
 
-Whisper runs first so the device can keep wake, stop, enrollment, spoken
-codes and confirmations local. Cloud recognition adds latency. It can replace
-a plausible but wrong conversational transcript. It cannot recover audio
-discarded by VAD or an empty local transcript. Only the existing verified
-dialog can approve an action. The optional provider receives one utterance
-without profile metadata, memory, camera data or biometric references.
+Route by the current dialogue step and audio timing **before** transcription.
+A successful cloud turn never runs Whisper. Silence, superseded audio and lost
+identity cannot trigger a second attempt. For unclear consent, request a
+fresh answer when that step permits it.
+Local code validates replies and authorizes any change.
+
+Standby, activation, cloud permission, voice enrollment, spoken codes,
+protected approvals and possible playback echo stay on device. In Ukrainian
+cloud mode the optional Vosk model handles local controls. Whisper covers
+missing controls and offline conversation. Playback interruption uses local
+audio detection. A command on a fresh turn, even «Стоп» or «Тільки локально»,
+can reach the provider before the application recognizes it. The service
+receives one utterance without profile metadata, memory, camera frames or
+biometric references.
 
 One bounded worker uses a separate SQLite connection to reserve 16 kHz
 samples in `stt_usage` before upload. The device limit covers both providers
@@ -515,8 +526,8 @@ their implementation issues.
 
 ## Local actions and hardware
 
-Known deterministic commands go through a local dispatcher before a model request.
-This avoids an API call for answers or actions the application can handle locally.
+Known deterministic commands go through a local dispatcher before a chat request.
+This avoids a chat call. Transcribing the request can still incur a speech charge.
 General conversation uses OpenAI. Natural-language tool calls may request only
 explicitly allowed actions, with arguments validated by the application; never execute
 arbitrary model text.
@@ -561,8 +572,8 @@ use PydanticAI output tools so the model can return a single typed command
 instead of reply text. Tool functions construct data only. The application
 decides whether to execute it after the original model run ends.
 
-1. Route a clear supported phrase locally. For other requests the existing
-   voice agent can select a typed PydanticAI tool during its normal budgeted
+1. After transcription, route a clear supported phrase locally. For other
+   requests the voice agent can select a typed PydanticAI tool during its budgeted
    turn. Do not add a separate model call to classify every utterance.
    Ordinary conversation needs no tool. Keep the summarizer tool-free.
 2. A typed CLI command, a local phrase and an agent-selected call share the
@@ -648,9 +659,10 @@ never trigger a paid summary.
   logs, SQLite content, commits or model-visible tool results. Log only the minimum
   operational details needed to diagnose failures; do not log raw audio, video or
   transcripts by default.
-- Keep camera frames and biometric references local. Exclude them from chat,
-  history, prompts and logs. Never retain raw enrollment media. Send audio
-  only for an explicitly selected cloud speech feature outside identity checks.
+- Keep camera frames, biometric references and voice enrollment samples local.
+  Exclude them from chat, history, prompts and logs. Never retain raw media
+  on the device. With separate spoken permission a speech provider can
+  receive face setup replies including the name and retain those recordings.
 - Model output must never go directly to a shell, arbitrary network call or actuator.
   Tools and local actions use an allowlist, validated arguments and trusted application
   context. Arduino enforces movement bounds and safe link-loss behavior independently.
@@ -669,21 +681,23 @@ owns the verified user, SQLite and conversation state.
    silently update a reference from camera observations.
 2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake,
    use five consistent samples to identify one person. Only a clearly unknown
-   face can enter local setup. Ask for consent, read back a single name and
-   require a second confirmation. Wait out the speaker echo before signalling
+   face can enter setup. Offer cloud STT separately if configured. Ask for
+   profile consent, read back a single name and require a second confirmation.
+   Wait out the speaker echo before signalling
    readiness. Only fresh, unambiguous replies count. For missed or unclear
    input, repeat just that question once while the same face stays verified.
    A refusal or loss of the face ends setup. Collect fresh samples and commit the new
    profile and encrypted reference together. A name never links an account.
 3. **Refuse locally.** If the person declines, the retry fails or the camera
    loses the face, discard pending samples and speech. Give one brief,
-   cause-specific explanation and return to standby. No anonymous chat,
-   transcript, draft, memory or provider request.
+   cause-specific explanation and return to standby. Do not create a chat,
+   draft or memory. A consented transcription may already have been sent.
 4. **Bind one owner (#141–#143).** For an enrolled voice, require a
    [speaker match](#local-speaker-verification) before opening the selected
    session or greeting by name. For these profiles, a wake word alone
    triggers a neutral prompt for a full sentence. Profiles without a voice
-   reference keep their existing greeting on wake.
+   reference keep their existing greeting on wake. Offer optional cloud
+   recognition only after verification for a returning user.
    Use the previous verified wake time and preferred name for greetings.
    Dispatch a known user's verified one-breath request once, skipping the
    greeting. Discard requests that preceded enrollment.
@@ -722,7 +736,7 @@ Removing the voice preserves the face. Removing the face cascades to its
 voice reference.
 
 After a face match, read only that person's optional voice reference. Use the
-same 16 kHz mono clip for local transcription and verification. Run checks
+same 16 kHz mono clip for local verification and the selected recognizer. Run checks
 on completed utterances outside the audio callback. Reject likely playback
 echo, clipping, insufficient speech, multiple speakers and suspected overlap.
 The pyannote model checks segmentation. WeSpeaker compares one speaker

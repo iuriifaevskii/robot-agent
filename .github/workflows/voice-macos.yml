@@ -7,6 +7,11 @@ on:
       - robot_agent/detection.py
       - robot_agent/duplex.py
       - robot_agent/voice_loop.py
+      - robot_agent/local_controls.py
+      - robot_agent/speech_session.py
+      - tests/test_local_controls.py
+      - scripts/setup-controls.sh
+      - requirements-controls.txt
       - robot_agent/registered.py
       - robot_agent/speaker*.py
       - tests/test_speaker*.py
@@ -73,6 +78,10 @@ jobs:
           curl --fail --location --retry 3 --output ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
           python -m piper_tts.download_voices uk_UA-ukrainian_tts-medium
           curl --fail --location --retry 3 --output silero_vad.onnx https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad.onnx
+      - name: Exercise local Ukrainian controls with generated speech
+        run: |
+          CONTROL_PYTHON=python bash scripts/setup-controls.sh
+          python -m eval.voice_smoke --controls
       - name: Exercise one-to-one checks with generated local speech
         run: |
           bash scripts/setup-speaker.sh

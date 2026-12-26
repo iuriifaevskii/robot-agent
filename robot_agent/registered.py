@@ -26,6 +26,7 @@ from robot_agent.voice import SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import (
     MAX_TRANSCRIPTION_FAILURES,
     VoiceLoop,
+    local_only,
     wake_prompt,
     wake_request,
 )
@@ -179,7 +180,20 @@ class _SpeakerCheck:
         if self.voice.capture.cancelled() or not matches(self.enrolled, candidate):
             raise _VoiceRejected
 
-    def checked_request(self, text: str, pcm: bytes | None) -> str:
+    def before_upload(self, pcm: bytes) -> None:
+        """Even a person with insufficient voice evidence can stop playback."""
+        try:
+            self.verify(pcm)
+        except _VoiceRejected:
+            text = self.voice.private_transcribe(pcm)
+            command = shortcut(wake_request(text, self.aliases) or text)
+            if command and command.name == "stop_speech":
+                raise _Stop from None
+            raise
+
+    def checked_request(
+        self, text: str, pcm: bytes | None, *, verified: bool = False
+    ) -> str:
         """Repeated wake words never become a request or an approval."""
         while (tail := wake_request(text, self.aliases)) is not None:
             text = tail
@@ -189,7 +203,8 @@ class _SpeakerCheck:
         phrase = " ".join(normalize(text).replace(",", " ").split())
         if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
-        self.verify(pcm)
+        if not verified:
+            self.verify(pcm)
         if CODE_REPLY.search(phrase):
             if self.code and "?" not in text and confirms(phrase, self.code):
                 return "так"
@@ -215,7 +230,7 @@ class _SpeakerCheck:
             if (
                 not text
                 or self.voice.capture.received < after
-                or time.monotonic() - after > CONFIRM_SECONDS
+                or self.voice.capture.received - after > CONFIRM_SECONDS
             ):
                 raise _VoiceRejected
             request = self.checked_request(text, self.voice.take_sample())
@@ -300,7 +315,13 @@ class RegisteredVoice:
             self.voice.speak(notice)
         return False
 
-    def _ask(self, question: str) -> str:
+    def _ask(
+        self,
+        question: str,
+        *,
+        recognize: Callable[[float, bytes], str] | None = None,
+        aliases: str = "",
+    ) -> str:
         self.voice.speak(question)
         after = time.monotonic()
         capture = self.voice.capture
@@ -308,9 +329,14 @@ class RegisteredVoice:
             with capture.short_reply(after):
                 capture.gate.wait_for_tail()
                 self.voice.report("Face setup: listening.")
-                reply = self.voice.listen_once(CONFIRM_SECONDS)
+                if recognize:
+                    reply = self.voice.listen_once(
+                        CONFIRM_SECONDS, recognize=partial(recognize, after)
+                    )
+                else:
+                    reply = self.voice.listen_once(CONFIRM_SECONDS)
         except TranscriptionError:
-            self.voice.report("Face setup: local transcription failed.")
+            self.voice.report("Face setup: transcription failed.")
             raise
         except SpeechTooLong:
             self.voice.report("Face setup: reply too long.")
@@ -319,6 +345,14 @@ class RegisteredVoice:
             self.voice.report("Face setup: no speech detected.")
             return ""
         answer, doubtful = reply
+        if recognize and local_only(answer, aliases):
+            raise onboarding.EnrollmentStopped(
+                "Хмарне розпізнавання вимкнено. Профіль не створено."
+            )
+        return self._face_reply(answer, doubtful, after)
+
+    def _face_reply(self, answer: str, doubtful: bool, after: float) -> str:
+        capture = self.voice.capture
         # An isolated stop can only cancel. Never interpret other words
         # from a stale or echo-prone clip as the person's decision.
         if answer.casefold().strip(" .!,?") in {"ні", "стоп", "no", "stop"}:
@@ -329,7 +363,7 @@ class RegisteredVoice:
         if doubtful or capture.gate.may_be_echo(capture.received):
             self.voice.report("Face setup: possible speaker echo.")
             return ""
-        if time.monotonic() - after > CONFIRM_SECONDS:
+        if capture.received - after > CONFIRM_SECONDS:
             self.voice.report("Face setup: reply timed out.")
             return ""
         if not answer:
@@ -371,14 +405,17 @@ class RegisteredVoice:
             return "Перевірка голосу недоступна. Перевір налаштування."
         if access.owner is None or access.owner != loop.dialog.chat.user_id:
             raise Interrupted
-        # Enrollment owns its prompts, including a possible opt-out.
-        # Stay local even if setup is interrupted or declined.
-        loop.listen_request = None
-        setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS)
+        # Voice templates, challenges and their approvals always use local audio.
+        setup = Enrollment(
+            self.voice, access.check, CONFIRM_SECONDS, on_reply=loop._handle_opt_out
+        )
         try:
             if not setup.consents():
                 return "Добре, голос не зберігаю. Можемо далі розмовляти."
+            cloud_enabled = loop.listen_request is not None
             self._record_voice(access, loop, setup)
+            if cloud_enabled:
+                self._enable_cloud(access, loop)
         except (speaker_enrollment.Cancelled, SpeechTooLong, TranscriptionError):
             return "Голос не збережено. Можеш попросити мене ще раз."
         except (ImportError, OSError, PreviewError, StorageError):
@@ -412,14 +449,25 @@ class RegisteredVoice:
         access.add_speaker((PIPELINE, payload), setup.check)
         speaker.attach(loop)
 
-    def _enroll_face(self, access: _Access) -> UserProfile:
+    def _enroll_face(
+        self, access: _Access, aliases: str, session: SpeechSession | None
+    ) -> UserProfile:
+        def recognize(after: float, pcm: bytes) -> str:
+            # Reject an early or late clip before the network sees it.
+            if not 0 <= self.voice.capture.received - after <= CONFIRM_SECONDS:
+                return ""
+            if session is None:
+                raise Interrupted
+            return session.recognize(pcm, access.check)
+
+        ask = partial(self._ask, recognize=recognize, aliases=aliases)
         # Enrollment changes the snapshot. Check presence until its commit.
         self.store.check_access = access.require_face
         try:
             return onboarding.enroll_by_voice(
                 self.store,
                 access.watch,
-                self._ask,
+                ask if session else self._ask,
                 expected=access.rows,
                 cancelled=self.voice.capture.cancelled,
             )
@@ -439,8 +487,9 @@ class RegisteredVoice:
             request = speaker.activate(request)
         self.voice.discard()
         owner = access.watch.owner
+        cloud = owner is None and self._consent(access, None)
         if owner is None:
-            profile = self._enroll_face(access)
+            profile = self._enroll_face(access, aliases, self.speech if cloud else None)
             access.refresh(profile.user_id)
             request = ""
             self.voice.discard()
@@ -465,12 +514,13 @@ class RegisteredVoice:
             dialog.offer_voice_enrollment = (
                 self.speaker_verification and speaker_enrollment.installed()
             )
+        if cloud:
+            self._enable_cloud(access, loop)
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         self.voice.eyes(Eye.HAPPY)
         try:
-            offer = owner is None and dialog.offer_voice_enrollment
-            self._active(access, loop, welcome, idle, offer=offer)
+            self._active(access, loop, welcome, idle, new=owner is None)
         finally:
             loop.listen_request = None
             dialog.enroll_voice = None
@@ -494,7 +544,7 @@ class RegisteredVoice:
 
         return self._objects.ask(access.watch, held, check_active, cue)
 
-    def _offer_cloud(self, access: _Access, loop: VoiceLoop) -> None:
+    def _consent(self, access: _Access, speaker: _SpeakerCheck | None) -> bool:
         session = self.speech
         capture = self.voice.capture
         if (
@@ -505,8 +555,7 @@ class RegisteredVoice:
             or self.voice.heard
         ):
             # A real interruption takes priority over the optional offer.
-            return
-        speaker = self._speaker(access, loop.aliases)
+            return False
         try:
             consent = session.consent(access.check, speaker.verify if speaker else None)
         except _VoiceRejected:
@@ -516,26 +565,50 @@ class RegisteredVoice:
         if not consent:
             self.voice.report("STT local. Cloud recognition was not confirmed.")
             self.voice.speak("Розпізнаватиму мовлення на цьому пристрої.")
-            return
-
-        def request(timeout, prompt):
-            text = self.voice.listen_for_check(timeout, prompt)
-            pcm = self.voice.take_sample()
-            if not text:
-                return ""
-            local = speaker.checked_request(text, pcm) if speaker else text
-            if local != text:
-                return local
-            return session.recognize(local, pcm, loop.aliases, access.check)
-
-        loop.listen_request = request
+            return False
         self.voice.report(f"STT {session.client.provider} enabled for this encounter.")
         self.voice.speak("Добре. Щоб вимкнути, скажи «Тільки локально».")
+        return True
+
+    def _enable_cloud(self, access: _Access, loop: VoiceLoop) -> None:
+        session = self.speech
+        if session is None:
+            return
+        speaker = self._speaker(access, loop.aliases)
+        interrupted = False
+
+        def request(timeout, prompt):
+            verified = False
+
+            def recognize(pcm):
+                nonlocal verified, interrupted
+                if interrupted:
+                    interrupted = False
+                    return self.voice.private_transcribe(pcm)
+                if speaker:
+                    speaker.before_upload(pcm)
+                try:
+                    text = session.recognize(pcm, access.check, prompt)
+                except Interrupted:
+                    interrupted = self.voice.capture.active.is_set()
+                    raise
+                if not text or speaker_enrollment.setup_reply(text):
+                    raise TranscriptionError("STT needs a fresh utterance.")
+                verified = True
+                return text
+
+            text = self.voice.listen(timeout, prompt, recognize=recognize)
+            if speaker and text:
+                return speaker.checked_request(text, None, verified=verified)
+            return text
+
+        loop.listen_request = request
 
     def _active(
-        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, offer: bool
+        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, new: bool
     ) -> None:
-        ask_cloud = self.speech is not None
+        offer = new and loop.dialog.offer_voice_enrollment
+        ask_cloud = not new and self.speech is not None
         while not (loop.dialog.sleeping or loop.dialog.done):
             try:
                 access.check()
@@ -547,7 +620,8 @@ class RegisteredVoice:
                     welcome = self._enroll_voice(access, loop)
                 elif ask_cloud and not loop.pending:
                     ask_cloud = False
-                    self._offer_cloud(access, loop)
+                    if self._consent(access, self._speaker(access, loop.aliases)):
+                        self._enable_cloud(access, loop)
                 else:
                     loop.step(idle)
             except _Stop:

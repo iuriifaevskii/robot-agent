@@ -876,10 +876,22 @@ def _speech_provider():
     return client
 
 
+def _speech_session(client, voice):
+    if client is None:
+        return None
+    from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
+    from robot_agent.speech_session import SpeechSession
+
+    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
+    voice.controls = load_controls(path, client.language, _report)
+    if voice.controls:
+        _report("Using Vosk for private voice controls.")
+    return SpeechSession(client, voice)
+
+
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
     from robot_agent.registered import RegisteredVoice, check_face_setup
-    from robot_agent.speech_session import SpeechSession
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
@@ -922,7 +934,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 index,
                 speaker_verification=speaker,
                 object_recognition=objects,
-                speech=SpeechSession(client, voice) if client else None,
+                speech=_speech_session(client, voice),
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

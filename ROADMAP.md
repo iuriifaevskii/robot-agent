@@ -29,13 +29,16 @@ and repeat measurements on the 4 GB Pi with its fan and camera running.
 
 1. Verify [short setup replies](docs/registered-voice.md#if-the-robot-misses-так)
    (#162). Test «Так», «Ні», a missed answer and a reply during the prompt.
+   Keep normal onset at 256 ms and check interruptions through speakers.
 2. Compare the built-in echo filter, [PipeWire WebRTC AEC](docs/pi-audio-connections.md)
    on Pi and an echo-cancelling speakerphone (#164). Log false pauses, missed
    interruptions, stop latency, CPU and peak memory under #103, #104 and #145.
 3. Compare [local and cloud recognition](docs/registered-voice.md#compare-recognizers)
    on the same approved Ukrainian recordings. Keep the local model comparison
-   in #107. Under #165 verify opt-in, offline fallback, cancellation and cost
-   for OpenAI and ElevenLabs. Measure the full local check plus network wait
+   in #107. Under #165 test consent before face setup, names, refusal,
+   cancellation, offline fallback and cost for OpenAI and ElevenLabs.
+   Confirm a successful cloud turn skips Whisper. Measure end-of-speech to
+   first reply, idle CPU and peak memory with and without local Vosk controls
    before changing any Pi defaults.
 4. Check [registered voice](docs/registered-voice.md) with two consenting
    people, one at a time. Verify enrollment, refusal, owner isolation, face
@@ -178,8 +181,10 @@ Hardware acceptance covers tile order, playback timing and link loss.
 [Uno wiring and bench test](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [Setup and first conversation](docs/robot-agent-voice-pi5.md)
 
-- Keep Whisper and Piper available offline. Registered conversations can use
-  one optional provider after local identity, command and consent checks.
+- Keep Whisper and Piper available offline. In robot mode the chosen speech
+  provider can handle face setup replies and conversation directly after
+  per-encounter opt-in. Keep wake, cloud permission, biometric enrollment
+  samples, codes and protected action approvals on the device.
   Measure recognition errors and latency separately from the sound of the voice.
   Revisit cloud synthesis only if the local voice needs improvement.
 - Handle silence, unrecognized speech, audio failures and recording limits.

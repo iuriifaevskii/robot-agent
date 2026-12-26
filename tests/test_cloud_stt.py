@@ -128,7 +128,6 @@ class CloudSpeechTests(unittest.TestCase):
             (200, OSError("private")),
             (200, TimeoutError("private")),
             (200, b"private"),
-            (200, b'{"text":""}'),
             (200, b"x" * 70000),
             (302, b"private"),
             (429, b"private"),
@@ -140,9 +139,18 @@ class CloudSpeechTests(unittest.TestCase):
                 self.response.read.side_effect = [reply]
                 result = self.client().transcribe(_PCM, allowed)
                 self.assertFalse(result.text)
+                self.assertTrue(result.fallback)
                 self.assertIn("local", result.diagnostic)
                 self.assertNotIn("private", result.diagnostic)
                 self.connection.request.assert_called_once()
+
+    def test_empty_success_is_not_an_invitation_to_guess(self):
+        for reply in (b'{"text":""}', b'{"text":"..."}'):
+            self.response.read.return_value = reply
+            result = self.client().transcribe(_PCM, allowed)
+            self.assertFalse(result.text)
+            self.assertFalse(result.fallback)
+            self.assertIn("no speech", result.diagnostic)
 
     def test_stale_or_unbounded_clips_never_upload(self):
         client = self.client()

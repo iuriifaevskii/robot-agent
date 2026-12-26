@@ -32,7 +32,10 @@ requires a working local face setup. The installer covers audio and both
 serial controllers. Camera Module 3 and Hailo-8L integration still need Pi validation.
 Check registered startup with `./scripts/pi.sh run` before enabling it at
 boot. A missing face setup stops startup. The service rejects `text` mode
-because it runs without a terminal.
+because it runs without a terminal. For
+[cloud recognition](registered-voice.md#optional-cloud-recognition), install
+the optional Ukrainian Vosk controls separately in the voice environment.
+Compare wake latency and peak memory on the Pi with the camera running.
 
 **Optional Arduino Uno.** Upload the [mouth sketch](led-mouth.md#2-flash-the-uno-and-test-tile-order-on-the-mac)
 once, connect the Uno to the Pi with a USB data cable and run
@@ -171,7 +174,7 @@ editing any configuration files.
 | Setting | Default | Purpose |
 | --- | --- | --- |
 | `AGENT_WHISPER_MODEL` | `.voice-models/ggml-base.bin` | Local whisper.cpp model path |
-| `AGENT_STT_LANGUAGE` | `uk` | Language passed to Whisper for transcription |
+| `AGENT_STT_LANGUAGE` | `uk` | Language for the selected speech recognizer |
 | `AGENT_PIPER_MODEL` | `.voice-models/uk_UA-ukrainian_tts-medium.onnx` | Local TTS voice path |
 | `AGENT_REPLY_LANGUAGE` | `uk` | Existing language setting for the chat model |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | Operator configuration | Required for ordinary conversational answers |
@@ -217,12 +220,12 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 | Save | SQLite stores each completed chat turn once. A model-selected voice action retains the paired call and proposal status with private text removed. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
 | Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
-Enter mode uses free local speech recognition and synthesis. Only
-[verified robot conversations](registered-voice.md#optional-cloud-recognition)
-support paid transcription. General
-conversation still uses the existing paid text provider, which receives the
-transcript and relevant text context. The voice adapter keeps raw audio on the
-machine. Each utterance starts the models afresh. Measure this startup cost on
+Enter mode keeps raw audio on the machine and uses free local speech
+recognition and synthesis. Only [robot mode](registered-voice.md#optional-cloud-recognition)
+supports paid transcription during face setup and conversation. General
+conversation still uses the paid text provider, which receives the transcript
+and relevant text context. In Enter mode each utterance starts the speech
+models afresh. Measure this startup cost on
 the Pi before keeping them in memory. The optional mouth follows only reply playback. Hailo, a wake word and continuously listening
 to the room are independent of the push-to-talk prototype.
 
@@ -292,7 +295,7 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 While the speaker is playing, the microphone needs at least eight
 consecutive 32 ms frames with a Silero score of at least 0.75 to pause it.
 Higher configured values still apply. Shorter bursts and weak detections
-do not pause playback or start Whisper. A sustained noise that resembles
+do not pause playback or start transcription. A sustained noise that resembles
 speech can still trigger a pause. For deliberate interruptions, use a clear
 «Робот, стоп» or a full question. A completed prompt for a choice, face
 setup or voice consent opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
@@ -300,8 +303,10 @@ setup or voice consent opens a [short reply window](registered-voice.md#if-the-r
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before
 the pause, the robot discards the whole clip, waits for silence and asks for a
-shorter request. In standby local Whisper transcribes speech
-segments to test the wake word. This costs local CPU even for unrelated
+shorter request. In standby a local recognizer tests speech segments for
+the wake word. Whisper handles this by default. Ukrainian robot setups with a
+cloud provider can use [Vosk controls](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
+instead. This costs local CPU even for unrelated
 speech. The application drops non-addressed standby text without logging or
 submitting it. It shows a hint without the transcript. After wake-up, others
 within earshot can issue commands or cause paid text requests. Wake-up and confirmation do not verify identity.
@@ -355,7 +360,7 @@ AGENT_AUDIO_INPUT_DEVICE=USB Speakerphone
 AGENT_AUDIO_OUTPUT_DEVICE=USB Speakerphone
 ```
 
-Restart with `python -m robot_agent --registered` or use hands-free
+With `AGENT_MODE=robot`, restart with `.venv/bin/python -m robot_agent` or use hands-free
 `--voice` without a camera. Use one echo canceller. Selecting `device` on
 an ordinary microphone bypasses the local filter even if the device does
 no processing. To revert, select `local` and clear both names. The named

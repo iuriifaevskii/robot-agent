@@ -1,4 +1,4 @@
-"""Optional second opinion for ordinary turns in one verified encounter."""
+"""One primary recognizer per consented encounter, with a local fallback."""
 
 import time
 from collections.abc import Callable
@@ -9,46 +9,22 @@ from typing import TYPE_CHECKING
 
 from robot_agent import background, onboarding
 from robot_agent.cloud_stt import CloudSTT, Result
-from robot_agent.commands import CONFIRM_SECONDS, prompt_reply
+from robot_agent.commands import CONFIRM_SECONDS
 from robot_agent.interrupt import Interrupted
-from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.voice import SpeechTooLong, TranscriptionError
-from robot_agent.voice_loop import local_only, wake_request
-from robot_agent.voice_tools import (
-    enrollment_request,
-    normalize,
-    object_question,
-    shortcut,
-    showing_now,
-)
+from robot_agent.voice_tools import normalize
 
 if TYPE_CHECKING:
     from robot_agent.duplex import DuplexVoice
 
 _DESTINATIONS = {"openai": "Опен Ей Ай", "elevenlabs": "Ілевен Лабс"}
+_TIMEOUT = Result("", "STT timeout, using local recognition.", fallback=True)
 _LONG_YES = "так дозволяю хмарне розпізнавання"
 
 
 def _confirmed(text: str) -> bool:
     return onboarding.confirms(text) or (
         "?" not in text and normalize(text).replace(",", "") == _LONG_YES
-    )
-
-
-def _private(text: str, aliases: str) -> bool:
-    """Never substitute a remote decision for an on-device control."""
-    return (
-        not text
-        or wake_request(text, aliases) is not None
-        or setup_reply(text)
-        or prompt_reply(text)
-        or _confirmed(text)
-        or enrollment_request(text)
-        or object_question(text) is not None
-        or showing_now(text)
-        or local_only(text, aliases)
-        or text.lstrip().startswith("/")
-        or bool(shortcut(text))
     )
 
 
@@ -65,9 +41,10 @@ class SpeechSession:
         name = _DESTINATIONS[self.client.provider]
         try:
             self.voice.speak(
-                f"Можу надсилати аудіо твоїх запитань до {name} для розпізнавання. "
-                "Сервіс може зберігати записи. Дозволяєш на цю розмову? "
-                "Для згоди скажи «Так, дозволяю хмарне розпізнавання»."
+                f"Дозволяєш надсилати до {name} аудіо твоїх реплік, "
+                "зокрема команд та імені під час реєстрації? "
+                "Сервіс може зберігати записи. Дозвіл діє до кінця розмови. "
+                "Для згоди скажи «Так, я згоден» або «Так, я згодна»."
             )
             capture = self.voice.capture
             after = time.monotonic()
@@ -80,7 +57,7 @@ class SpeechSession:
                 not pcm
                 or capture.received < after
                 or capture.gate.may_be_echo(capture.received)
-                or time.monotonic() - after > CONFIRM_SECONDS
+                or capture.received - after > CONFIRM_SECONDS
                 or capture.cancelled()
                 or not _confirmed(text)
             ):
@@ -94,17 +71,31 @@ class SpeechSession:
         finally:
             self.voice.discard()
 
-    def recognize(self, text: str, pcm: bytes | None, aliases: str, verify) -> str:
-        """Reuse one local command check as the fallback for this exact clip."""
-        if not pcm or _private(text, aliases):
-            return text
-        if self.busy.is_set():
-            self.voice.report("STT busy, using local recognition.")
-            return text
-        verify()
+    def recognize(
+        self, pcm: bytes, verify: Callable[[], None], prompt: str = ""
+    ) -> str:
+        """Send once after local checks. Only a technical failure uses Whisper."""
         capture = self.voice.capture
-        if capture.cancelled():
-            raise Interrupted
+
+        def check():
+            verify()
+            if capture.cancelled():
+                raise Interrupted
+
+        check()
+        result = self._remote(pcm)
+        check()
+        self.voice.report(result.diagnostic)
+        if result.fallback:
+            text = self.voice.engine.transcribe_pcm(pcm, prompt)
+            check()
+            return text
+        return result.text
+
+    def _remote(self, pcm: bytes) -> Result:
+        if self.busy.is_set():
+            return Result("", "STT busy, using local recognition.", fallback=True)
+        capture = self.voice.capture
         active = capture.active
         stopped = Event()
         expires = time.monotonic() + self.client.timeout
@@ -122,16 +113,9 @@ class SpeechSession:
             work = background.start(lambda: self.client.transcribe(pcm, allowed))
             self.busy.set()
             work.add_done_callback(lambda _: self.busy.clear())
-            result = self._wait(work, expires)
-            verify()
-            if capture.cancelled():
-                raise Interrupted
+            return self._wait(work, expires)
         finally:
             stopped.set()
-        self.voice.report(result.diagnostic)
-        if not result.text or _private(result.text, aliases):
-            return text
-        return result.text
 
     def _wait(self, work: Future, expires: float) -> Result:
         while True:
@@ -139,9 +123,9 @@ class SpeechSession:
                 raise Interrupted
             remaining = expires - time.monotonic()
             if remaining <= 0:
-                return Result("", "STT timeout, using local recognition.")
+                return _TIMEOUT
             try:
                 return work.result(timeout=min(remaining, 0.02))
             except TimeoutError:
                 if work.done():
-                    return Result("", "STT timeout, using local recognition.")
+                    return _TIMEOUT

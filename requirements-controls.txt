@@ -1,0 +1,2 @@
+# Optional Ukrainian local controls. Includes macOS universal2 and Linux ARM64.
+vosk==0.3.44

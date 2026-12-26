@@ -55,10 +55,11 @@ capturing inconsistent samples also cancels enrollment. After a successful
 attempt, try the [checks below](#talk-to-the-robot) in the same session
 and again after a fresh wake.
 
-The phrases above work locally without a paid request. A less direct
-request may send its text to the configured chat model to select a tool.
-The model can only propose opening the consent dialogue. Consent, samples
-and code stay local. Whisper uses temporary files during transcription.
+The phrases above skip the chat model. With [cloud recognition](registered-voice.md#optional-cloud-recognition)
+enabled and permitted, a request to start enrollment during conversation
+can still reach the speech provider. A less direct request may send its
+text to the chat model, which can only propose opening the consent dialogue.
+Voice consent, samples and code stay local. Whisper uses temporary files.
 The agent keeps no audio recordings or enrollment transcripts in history,
 drafts, memory or replay. SQLite stores one encrypted reference using the
 [existing local key](local-faces.md#what-stays-on-the-device). Ordinary
@@ -89,7 +90,7 @@ The terminal tool opens no chat session.
 ## Talk to the robot
 
 Continue in the same conversation or start robot mode with
-`python -m robot_agent`. For a local trial without paid calls, run
+`.venv/bin/python -m robot_agent`. For a local trial without paid calls, run
 `export AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL=''` first.
 [Optional cloud transcription](registered-voice.md#optional-cloud-recognition)
 has separate consent and never replaces speaker verification.

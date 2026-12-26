@@ -89,8 +89,10 @@ AGENT_SPEAKER_VERIFICATION=1
 AGENT_OBJECT_RECOGNITION=1
 ```
 
+From the project root, start the robot the same way every time.
+
 ```bash
-python -m robot_agent
+.venv/bin/python -m robot_agent
 ```
 
 Say «Робот, привіт, давай поговоримо». Once identified, speak normally
@@ -102,7 +104,9 @@ or removing a voice still requires a trusted terminal.
 The face check is required. Turning off speaker verification blocks people
 who enrolled a voice. Turning off object recognition or omitting the detector
 disables object checks. The conversation can continue without YOLO.
-To override the mode for one run, use `--registered` or `--voice`.
+The optional `--registered` flag overrides another configured mode for one
+run. With `AGENT_MODE=robot` you can omit it. Use `--voice` for a one-off
+development session.
 
 Robot mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
 `AGENT_VOICE_PROFILES`. Profile listing, creation by command and switching by
@@ -112,16 +116,18 @@ the same index before the action, e.g. `python -m robot_agent.face_cli --camera 
 
 ## Optional cloud recognition
 
-Use this to improve ordinary Ukrainian questions after identification. First
+Choose a primary recognizer for Ukrainian face setup and conversation. First
 [check the speaker and microphone route](robot-agent-voice-pi5.md#hands-free-audio-routes).
 An STT service receives a finished clip. It cannot fix an interruption that
 happened before the clip was captured. Keep Whisper, Piper and Silero installed.
 
-Add the following to the project `.env` for OpenAI and set your existing
-`OPENAI_API_KEY` privately. For ElevenLabs change only the provider to
-`elevenlabs` and supply `ELEVENLABS_API_KEY`. Leave the model empty to follow
-the provider. Text chat has its own `OPENAI_MODEL` setting and needs its own
-OpenAI credentials even with ElevenLabs transcription.
+If you exported the offline trial settings above, open a fresh terminal in
+the project root. Exported variables take precedence over `.env`.
+
+For OpenAI, update these entries in `.env` and set `OPENAI_API_KEY` privately.
+For ElevenLabs change the provider to `elevenlabs` and supply
+`ELEVENLABS_API_KEY`. Leave the model empty to use the default for that
+provider. Text chat still needs `OPENAI_MODEL` and `OPENAI_API_KEY`.
 
 ```dotenv
 AGENT_MODE=robot
@@ -139,35 +145,66 @@ AGENT_STT_TIMEOUT_SECONDS=5
 | `openai` | [gpt-transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) | One eligible WAV per request |
 | `elevenlabs` | [scribe_v3](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) | One eligible WAV per request |
 
-1. Restart with `python -m robot_agent --registered` on Mac or restart the
-   configured Pi service. Ordinary `--voice` stays local for speech.
-2. Say «Робот» and complete the local checks. A request in the wake phrase
-   stays local for transcription. The robot asks separately about sending
-   audio to the selected service. Check the provider's retention settings and
-   use a private room. A face check alone cannot identify off-camera voices.
-3. After a short pause, say «Так, дозволяю хмарне розпізнавання» to opt in.
-   A missing, late or unclear answer leaves recognition local. With a linked
-   voice, the answer must also pass the local speaker check.
-4. Ask a full question without repeating the wake word. Whisper checks the
-   clip for controls first. For a verified ordinary question the selected
-   service can replace a wrong transcript, even if Whisper returned words.
-   This adds a network wait to the local recognition time. A missed onset or
-   empty local transcript requires a fresh question. Local commands, enrollment,
-   approvals, wake audio and clips flagged as echo are excluded. Keep private
-   data out of ordinary questions. A recognizer can mishear an intended command.
-5. Say «Тільки локально» to turn uploads off for this encounter. Goodbye or
-   loss of identity also ends permission. Starting voice enrollment switches
-   back to local recognition even when setup is declined or interrupted.
-   Set `AGENT_STT_PROVIDER=local` and restart to disable the option on later wakes.
+### Use a small Ukrainian recognizer for local controls
 
-Missing credentials, a zero or exhausted budget, unavailable network,
-a timeout or an invalid response keep the local transcript. Check the
-foreground diagnostic for the route, attempted seconds, latency and estimated
-cost. A late reply cannot start a second chat turn. A provider might charge
-for an upload even if you interrupt it. The daily limit covers both services
-in this database, counts attempted clips including pauses, and resets on
-the next local date. Chat, synthesis and transcription have separate costs.
-The fallback restores recognition. General chat still needs a connection.
+With a cloud provider selected, run this once from the project root to use
+Vosk for Ukrainian wake detection, cloud permission, playback controls and
+other private prompts.
+
+```bash
+bash scripts/setup-controls.sh
+```
+
+The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
+Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
+Without this optional model the local steps use Whisper. Keep Whisper
+installed for offline conversations and fallback. Piper still speaks every
+reply locally. Measure latency and memory on the target Pi before deployment.
+
+### What the provider hears
+
+1. Start with `.venv/bin/python -m robot_agent` or restart the configured Pi
+   service. Say «Робот» and wait. The wake phrase, including any question in
+   the same breath, is transcribed locally.
+2. The robot names the provider and asks permission for this encounter. For
+   a new face it asks **before profile setup**. For a returning user it asks
+   after local identity checks. Answer the cloud question separately from
+   the question about saving a profile. Say «Так, я згоден» or «Так, я згодна»
+   to opt in. A missing or unclear answer keeps recognition local. With a
+   linked voice, permission also requires a local speaker match.
+3. After opt-in, each eligible recording goes straight to the provider.
+   **No Whisper pass runs first.** This includes your answers during face
+   setup, your spoken name, its confirmation and ordinary requests. Camera
+   frames, face and voice templates, voice enrollment samples, spoken codes
+   and approval replies for protected actions stay on the device.
+4. Say «Тільки локально» to disable uploads for the rest of this encounter.
+   A fresh command, including «Стоп» or this opt-out, can itself reach the
+   provider before the robot knows its meaning. Interruptions during
+   playback are detected locally. Goodbye or loss of identity clears
+   permission. Set `AGENT_STT_PROVIDER=local` and restart for local speech
+   recognition on every wake.
+
+Only robot mode uses cloud STT. Ordinary `--voice` keeps recognition local.
+Use a private room. Nearby voices can enter a clip even when only one face
+is visible. Check the selected service's retention policy before consenting.
+An upload already sent cannot be withdrawn by cancelling or declining
+profile creation.
+
+### Fallback and cost
+
+With `AGENT_STT_FALLBACK=local`, Whisper handles an eligible turn if
+credentials are missing, the budget is exhausted or the provider fails
+or times out. Set `AGENT_STT_DAILY_SECONDS=0` to disable uploads. A
+recognized but ambiguous answer needs a fresh reply. The agent never
+asks another recognizer to reinterpret a refusal as consent.
+Interruption discards the result, including any late response.
+
+Check the foreground diagnostic for route, duration, latency and estimated
+cost. The daily limit is shared across providers and profiles in the same
+database. It counts attempted audio including pauses and resets on the next
+local date. Timeouts and interruptions can still incur charges. Even a
+command handled locally can cost one transcription. General chat uses a
+separate budget and still requires a connection.
 
 ## Compare recognizers
 
@@ -201,7 +238,7 @@ Keep `AGENT_VAD_MIN_SPEECH_MS=256` for normal listening. Try this from
 the project root if you previously changed it to 96.
 
 ```bash
-AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent --registered
+AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent
 ```
 
 After a face setup question, a choice prompt or the separate request for
@@ -215,7 +252,7 @@ watch for `Face setup: listening.` in the terminal. Say «Так, погоджу
 give one name when asked, then repeat «Так, погоджуюся» only if the robot
 reads it back correctly. «Так, я згоден», «Так, я згодна» and a clearly
 recognized «Так» also work. A missed or unclear answer gets one more
-attempt at that step. Say «Стоп, стоп, стоп» to decline if Whisper
+attempt at that step. Say «Стоп, стоп, стоп» to decline if the recognizer
 struggles with a short «Ні».
 
 | What you see or hear | What to try |
@@ -239,7 +276,8 @@ or pronunciation.
 
 ## Manual checks
 
-The examples below assume face checks alone. With an enrolled voice,
+For the first five checks use `AGENT_STT_PROVIDER=local` and face checks
+alone. With an enrolled voice,
 «Робот» prompts for a longer phrase before personal access. Try «Робот,
 привіт, давай поговоримо» for a greeting. To approve a change, repeat
 «Підтверджую код» and the three requested digits. See the
@@ -278,6 +316,11 @@ The examples below assume face checks alone. With an enrolled voice,
    away while waiting for a chat answer and again during playback. Expect
    no late reply or automatic retry. A completed turn can already be in
    history. Cancellation cannot undo a request sent to the provider.
+7. **Optional cloud setup check.** Use a new test profile and a consenting
+   speaker. Decline cloud recognition, then finish face setup locally.
+   Repeat in a fresh database with permission. Check the provider diagnostic
+   for each face setup reply, including the name. After setup, say
+   «Тільки локально» and verify that the next question stays local for STT.
 
 Press **Ctrl+C** to quit. To remove a reference from the selected database,
 use `python -m robot_agent.face_cli forget --user-id local-user` with the exact
@@ -294,9 +337,10 @@ voice reference is encrypted too. See [key storage and
 removal](local-faces.md#what-stays-on-the-device). Chats, facts and greeting
 preferences in SQLite do not share the template encryption.
 
-Wake, enrollment, refusal and greetings run locally. With explicit opt-in,
-the speech service can receive conversational audio and retain it under
-its own policies. SQLite stores daily STT counters by provider. Chat can send
+Wake, cloud permission, biometric matching and greetings run locally. With
+explicit opt-in, the speech service can receive face setup replies and
+conversational audio and retain them under its own policies. SQLite stores
+daily STT counters by provider. Chat can send
 transcribed text and selected context to OpenAI. For a related follow-up,
 this can include the [recent object category](local-objects.md#what-runs)
 during a 15-second window. Registered voice skips

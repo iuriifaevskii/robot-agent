@@ -68,9 +68,11 @@ A speaker with an enrolled voice approves using the fresh code.
 
 ## What runs
 
-- The examples in the table run locally. Nothing runs in standby. The first
-  question loads the detector into memory. Only a hand question loads the
-  pose model. The same models can be reused while the process runs.
+- Object detection runs locally. With [cloud recognition](registered-voice.md#optional-cloud-recognition)
+  enabled and permitted, the speech provider can receive the spoken question.
+  No object check runs in standby. The first question loads the detector
+  into memory. Only a hand question loads the pose model. The same models
+  can be reused while the process runs.
 - The usual budgeted text request can select vision alongside other
   enabled voice tools. Some clear requests work offline. A supported
   paraphrase like «Можеш визначити, що я тримаю?» can only propose a

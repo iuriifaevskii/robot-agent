@@ -77,6 +77,7 @@ class Enrollment:
     voice: "DuplexVoice"
     verify: Callable[[], None]
     confirm_seconds: int
+    on_reply: Callable[[str], str] | None = None
 
     def check(self) -> None:
         self.verify()
@@ -98,9 +99,11 @@ class Enrollment:
             not pcm
             or not text
             or self.voice.capture.received < after
-            or monotonic() - after > seconds
+            or self.voice.capture.received - after > seconds
         ):
             raise Cancelled
+        if self.on_reply:
+            self.on_reply(text)
         return text, pcm
 
     def consents(self) -> bool:

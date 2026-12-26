@@ -27,6 +27,7 @@ class Result:
     text: str = field(repr=False)
     diagnostic: str
     estimated_usd: float = 0.0
+    fallback: bool = False
 
 
 class _Unavailable(Exception):
@@ -55,19 +56,22 @@ class CloudSTT:
         try:
             self._reserve(pcm)
         except sqlite3.Error:
-            return Result("", "STT budget unavailable, using local recognition")
+            return Result(
+                "", "STT budget unavailable, using local recognition", fallback=True
+            )
         except _Unavailable as exc:
-            return Result("", f"STT {exc}, using local recognition")
+            return Result("", f"STT {exc}, using local recognition", fallback=True)
 
         seconds = len(pcm) / _BYTES_PER_SECOND
         cost = _USD_PER_SECOND[self.provider] * seconds
         text, outcome = self._attempt(pcm, allowed, started)
         elapsed = round((time.monotonic() - started) * 1000)
         return Result(
-            text,
+            text or "",
             f"STT {self.provider} {outcome}, {elapsed} ms, "
             f"{seconds:.3f} s reserved, estimated ${cost:.6f}",
             cost,
+            fallback=text is None,
         )
 
     def _reserve(self, pcm: bytes) -> None:
@@ -104,7 +108,9 @@ class CloudSTT:
 
     def _attempt(
         self, pcm: bytes, allowed: Callable[[], bool], started: float
-    ) -> tuple[str, str]:
+    ) -> tuple[str | None, str]:
+        """None permits local fallback. An empty string is a final empty result."""
+
         def check() -> None:
             if not allowed():
                 raise _Unavailable("cancelled")
@@ -114,8 +120,10 @@ class CloudSTT:
         try:
             transcript = self._post(pcm, check)
             check()
-            return transcript, "recognized"
+            return transcript, "recognized" if transcript else "no speech"
         except _Unavailable as exc:
+            if str(exc) == "cancelled":
+                return "", "cancelled"
             reason = str(exc)
         except TimeoutError:
             reason = "timeout"
@@ -123,7 +131,7 @@ class CloudSTT:
             reason = "connection failure"
         except (ValueError, RecursionError):
             reason = "invalid response"
-        return "", f"{reason}, using local recognition"
+        return None, f"{reason}, using local recognition"
 
     def _post(self, pcm: bytes, check: Callable[[], None]) -> str:
         if self.provider == "openai":
@@ -154,8 +162,10 @@ class CloudSTT:
             raise _Unavailable("oversized response")
         payload = json.loads(raw)
         text = payload.get("text") if isinstance(payload, dict) else None
-        if not isinstance(text, str) or not any(c.isalnum() for c in text):
+        if not isinstance(text, str):
             raise _Unavailable("no transcript")
+        if not any(c.isalnum() for c in text):
+            return ""
         text = " ".join(text.split())
         if not text.isprintable() or len(text) > 2048:
             raise _Unavailable("invalid transcript")
