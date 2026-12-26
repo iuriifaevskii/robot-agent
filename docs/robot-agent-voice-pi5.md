@@ -373,6 +373,10 @@ controls loaded, four strong 32 ms frames (128 ms) in standby can qualify
 for a wake check. During playback an isolated burst can be checked locally
 for «Стоп» while the reply continues. Missing or disabled controls leave
 full local clips to Whisper and disable these short checks.
+After updating an existing installation, run `bash scripts/setup-controls.sh`
+once and restart the agent. Setup uses the default Ukrainian Piper model
+to [build stop references](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
+on either platform. This checks individual words during playback only.
 
 A normal interruption still needs at least eight consecutive frames with a
 Silero score of at least 0.75 to pause playback. Higher configured values
@@ -454,7 +458,9 @@ On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
 20 speaker-only replies including prompts. Repeat with a fan and clicks.
 Expect zero pauses or wake-ups from playback alone. Interrupt another ten
 replies with «Стоп» and ten with a new question at the same volume and
-distance. Check the first word and one action per request. On exit compare
+distance. In robot mode, overlapping audio can stop playback but cannot
+authorize an action. Wait for the listening cue and repeat the question
+if necessary. Check the first word and one action per request. On exit compare
 `AudioStats` counts across routes. A suspected echo can include a person
 speaking during playback. A false pause is audible even when playback resumes.
 Record median and worst time to silence for intentional interruptions. Include interruptions during generation,

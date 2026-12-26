@@ -32,9 +32,7 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
     return speech
 
 
-def _detect(
-    speech: Path, *, short_reply: bool = False, mode: str = ""
-) -> list[bytes]:
+def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
     from robot_agent.detection import DEFAULT_VAD, FRAME, Detection, Silero
     from robot_agent.duplex import Capture
@@ -137,12 +135,12 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
 def _compare(voice, directory, cases, recognize):
     import numpy as np
 
-    from robot_agent.stop_word import DEFAULT_PATH, load_stop, scores
+    from robot_agent.stop_word import DEFAULT_PATH, load_stop, playback_text, scores
 
     match = load_stop()
     if match is None:
         raise SystemExit("Missing synthetic stop references.")
-    references = np.load(DEFAULT_PATH)
+    references = np.load(DEFAULT_PATH, allow_pickle=False)
     negatives = (
         "Сто",
         "Стіл",
@@ -178,11 +176,13 @@ def _compare(voice, directory, cases, recognize):
         words = [recognize(clip) for clip in clips]
         baseline = [_control(text) for text in words]
         results = [
-            "stop" if playback and match(clip) else result
-            for result, clip in zip(baseline, clips, strict=True)
+            _control(playback_text(text, clip, match) if playback else text)
+            for text, clip in zip(words, clips, strict=True)
         ]
-        for clip in clips:
-            print("Scores", phrase, scores(clip, references))
+        if playback:
+            for clip in clips:
+                target, other = scores(clip, references)
+                print(f"Scores {phrase} {target:.3f} vs {other:.3f}")
         print(f"Synthetic «{phrase}» expected {expected}, Vosk {baseline} -> {results}")
         if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")

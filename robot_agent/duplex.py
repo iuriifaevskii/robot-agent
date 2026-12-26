@@ -30,6 +30,7 @@ from robot_agent.mouth import (
     _send_on_playback_clock,
     playback_feedback,
 )
+from robot_agent.stop_word import load_stop, playback_text
 from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
@@ -346,6 +347,7 @@ class DuplexVoice:
         self.engine = engine
         self.controls: Callable[[bytes], str] | None = None
         self.brief: _BriefStop | None = None
+        self.match_stop: Callable[[bytes], bool] | None = None
         self.check_stop: Callable[[str], None] | None = None
         self.capture = capture
         self.player = player
@@ -358,7 +360,12 @@ class DuplexVoice:
 
     def enable_controls(self, recognize: Callable[[bytes], str]) -> None:
         self.controls = recognize
-        self.brief = _BriefStop(recognize)
+        self.match_stop = load_stop()
+        if self.match_stop:
+            self.report("Using synthetic references for isolated playback stops.")
+        self.brief = _BriefStop(
+            lambda pcm: playback_text(recognize(pcm), pcm, self.match_stop)
+        )
         self.capture.segmenter.on_brief = self.brief.offer
         self.capture.poll_stop = self._check_brief
 
@@ -477,6 +484,8 @@ class DuplexVoice:
                 text = recognize(pcm)
             else:
                 text = self.engine.transcribe_pcm(pcm, prompt)
+            if overlap:
+                text = playback_text(text, pcm, self.match_stop)
             if self.check_stop and text:
                 command = self.short_command(text, self.spoken) if overlap else text
                 self.check_stop(command)
@@ -535,6 +544,7 @@ class DuplexVoice:
             return
         pcm, _ = item
         text = self.private_transcribe(pcm) if pcm else ""
+        text = playback_text(text, pcm, self.match_stop)
         command = self.short_command(text, self.spoken)
         if command:
             self._stop(command)

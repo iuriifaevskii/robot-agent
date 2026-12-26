@@ -74,3 +74,13 @@ def load_stop(path: Path = DEFAULT_PATH):
         return target >= 0.72 and target >= other + 0.05
 
     return match
+
+
+def playback_text(text: str, pcm: bytes, match) -> str:
+    """Only recover an isolated stop. Never reinterpret sentences or near misses."""
+    word = text.casefold().strip(" .,!?…")
+    if len(word.split()) > 1 or word in {w.casefold() for w in CONTRAST}:
+        return text
+    if match is not None and match(pcm):
+        return "стоп"
+    return text

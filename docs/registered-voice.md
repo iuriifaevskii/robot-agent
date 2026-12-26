@@ -205,6 +205,11 @@ bash scripts/setup-controls.sh
 
 The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
 Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
+Run setup again if you installed Vosk before the stop update. With the
+default Ukrainian Piper voice installed, setup creates
+`.voice-models/uk-stop-v1.npy` (about 30 KiB). It contains spectral
+features of generated words. No microphone is used. Without that file,
+playback controls still use Vosk.
 With the model loaded, a short «Робот» can qualify for a wake check after
 128 ms of strong speech. During playback a brief «Стоп» can be checked
 without pausing for every short noise. Keep `AGENT_VAD_MIN_SPEECH_MS=256`
@@ -214,8 +219,11 @@ short checks are disabled. Keep Whisper installed for offline conversation
 and fallback. Piper speaks replies locally.
 
 Run `.venv/bin/python -m eval.voice_smoke --controls` to check the default
-Vosk model with synthetic Ukrainian wake, approval, refusal, opt-out and
-stop phrases. Review each result. A successful exit can include missed words.
+Vosk model and stop references with generated wake, approval, refusal,
+opt-out, stop and similar-sounding phrases. Compare the Vosk result with
+the playback decision on the same audio. A successful exit can include
+misses. The generating voice is also used for setup, so check your own
+voice at normal speaker volume before relying on the result.
 
 ### What the provider hears
 

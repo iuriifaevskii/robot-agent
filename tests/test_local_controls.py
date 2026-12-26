@@ -57,3 +57,61 @@ class LocalControlsTests(TestCase):
                 recognize(b"private")
             self.assertNotIn("private", str(error.exception))
         self.assertEqual(self.messages, [])
+
+
+class StopWordTests(TestCase):
+    def test_only_an_isolated_playback_miss_can_be_recovered(self):
+        from robot_agent.stop_word import playback_text
+
+        match = Mock(return_value=True)
+        for text in ("Стопа!", "Сироп", "робот", "не кажи стоп", "що це"):
+            self.assertEqual(playback_text(text, b"clip", match), text)
+        match.assert_not_called()
+        self.assertEqual(playback_text("", b"clip", match), "стоп")
+        match.assert_called_once_with(b"clip")
+        self.assertEqual(playback_text("Шум", b"clip", None), "Шум")
+
+    def test_absent_invalid_or_truncated_references_are_optional(self):
+        import numpy as np
+
+        from robot_agent.stop_word import load_stop
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.npy"
+            self.assertIsNone(load_stop(path))
+            path.write_bytes(b"invalid")
+            self.assertIsNone(load_stop(path))
+            np.save(path, np.zeros((3, 2)))
+            self.assertIsNone(load_stop(path))
+            path.write_bytes(path.read_bytes()[:-2])
+            self.assertIsNone(load_stop(path))
+
+    def test_second_match_and_margin_over_other_words_are_both_required(self):
+        import numpy as np
+
+        from robot_agent.stop_word import CONTRAST, POSITIVE, features, load_stop
+
+        rng = np.random.default_rng(170)
+        tone = np.sin(2 * np.pi * np.arange(3200) / 16) * 5000
+        pcm = np.pad(tone, 800).astype("<i2").tobytes()
+        word = features(pcm)
+        refs = np.zeros((len(POSITIVE) + len(CONTRAST), *word.shape), np.float32)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.npy"
+            refs[0] = word
+            np.save(path, refs)
+            self.assertFalse(load_stop(path)(pcm))
+            refs[1] = word
+            np.save(path, refs)
+            match = load_stop(path)
+            self.assertTrue(match(pcm))
+            self.assertTrue(match(np.pad(tone * 0.2, 600).astype("<i2").tobytes()))
+            self.assertFalse(match(b""))
+            self.assertFalse(match(bytes(SAMPLE_RATE)))
+            long_clip = np.pad(tone, SAMPLE_RATE * 2).astype("<i2").tobytes()
+            self.assertFalse(match(long_clip))
+            noise = rng.normal(size=4800) * 3000
+            self.assertFalse(match(noise.astype("<i2").tobytes()))
+            refs[-1] = word
+            np.save(path, refs)
+            self.assertFalse(load_stop(path)(pcm))

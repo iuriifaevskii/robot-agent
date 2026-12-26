@@ -505,3 +505,24 @@ def test_brief_stop_on_final_syllable_survives_into_listening(monkeypatch):
     assert room.listen(1) == "стоп"
     assert room.listen(1) == ""
     room.check_stop.assert_called_once_with("стоп")
+
+
+@pytest.mark.parametrize("duration", [0.16, 0.30])
+def test_acoustic_stop_is_only_consulted_for_playback(monkeypatch, duration):
+    from tests.test_voice import finish_at_once
+
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(duplex, "load_stop", lambda: probe)
+    monkeypatch.setattr(duplex.background, "start", finish_at_once)
+    room.enable_controls(Mock(return_value=""))
+    assert room.private_transcribe(b"private") == ""
+    probe.assert_not_called()
+    _, clip = reply(sim)
+    sim.talk(2.0, duration)
+    with pytest.raises(Interrupted):
+        room.play(clip, sim)
+    assert room.listen(1) == "стоп"
+    probe.assert_called_once()
+    room.engine.transcribe_pcm.assert_not_called()

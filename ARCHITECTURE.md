@@ -122,6 +122,7 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   speech_session.py  per-encounter notice or opt-in, STT routing and cancellation
   local_controls.py  optional Ukrainian Vosk recognizer for local controls
+  stop_word.py  playback-only matching of synthetic Ukrainian stop examples
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
@@ -281,7 +282,15 @@ qualify a standby clip for a wake check. During playback a short isolated
 burst can trigger a local stop check without pausing output. One check
 can run at a time and only the latest candidate waits. Discard stale
 results after a new utterance, prompt or encounter. A brief stop check
-cannot authorize another action or supply an answer.
+cannot authorize another action or supply an answer. A candidate from the end
+of a reply can finish in the next listening window before a new onset.
+
+For an isolated playback stop, a second check compares a normalized mel
+spectrum against synthetic examples generated once by the Ukrainian Piper
+voice. Require agreement with at least two examples and a margin over
+similar words. Keep sentences and recognized contrast words intact. Only
+the local playback path can promote an unclear word to a stop. No personal
+recordings, extra microphone stream or continuous model are needed.
 
 After a completed face setup question, voice consent prompt or explicit
 choice, one short reply can trigger
