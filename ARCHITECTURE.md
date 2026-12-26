@@ -122,6 +122,7 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   speech_session.py  per-encounter notice or opt-in, STT routing and cancellation
   local_controls.py  optional Ukrainian Vosk recognizer for local controls
+  stop_word.py  playback-only matching of synthetic Ukrainian stop examples
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
@@ -201,8 +202,8 @@ terminal and development voice behavior unchanged.
 On Pi 5, set `AGENT_MODE=robot` before `./scripts/pi.sh setup`. The
 [installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start) adds the
 headless face stack, models and video access in robot mode. It installs
-the camera tools for `auto` or `rpicam` and attempts optional Vosk setup
-for Ukrainian cloud recognition at the default controls path. Speaker
+the camera tools for `auto` or `rpicam` and attempts Ukrainian Vosk setup
+at the default controls path with `AGENT_LOCAL_CONTROLS=1`. Speaker
 verification and object detection require separate model setup.
 
 The installer enables a lingering systemd user service. Both the service
@@ -243,7 +244,7 @@ unrelated standby transcripts. Temporary audio and STT files are cleaned up.
 | Wake phrase followed by speech | Strip the leading address and dispatch the remainder once. Skip the cue. |
 | Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
 | Processing | New speech supersedes the current operation. Finish capturing the replacement utterance. |
-| Speaking | Possible speech pauses the reply. Cancel it once a person is confirmed. Otherwise resume from the same sample. |
+| Speaking | Check brief stops locally while playback continues. Sustained speech pauses the reply. Cancel on a confirmed interruption or resume from the same sample. |
 | Waiting | After 4 seconds without a reply say one local cue per request. Speech cancels the cue and the request. |
 | Sound without words | Keep listening. It neither starts a turn nor ends the conversation. |
 | Goodbye or inactivity | Cancel pending work, clear replay, say once that the robot must be called again and return to wake-only standby. In manual mode return to the prompt. |
@@ -274,10 +275,27 @@ An awake robot asks for a shorter request. Three failed transcriptions in a row
 end the program.
 
 One Silero session scores each microphone frame once. Normal speech onset
-defaults to 256 ms. While playing audio, require at least 256 ms of continuous
-speech at a score of 0.75 or higher before pausing or invoking a recognizer.
-Respect stricter user settings. After a completed face setup question,
-voice consent prompt or explicit choice, one short reply can trigger
+defaults to 256 ms. During playback the usual pause requires at least
+256 ms of continuous speech scoring 0.75 or higher. Stricter settings apply.
+With Ukrainian local controls loaded, four strong frames (128 ms) also
+qualify a standby clip for a wake check. During playback a short isolated
+burst can trigger a local stop check without pausing output. One check
+can run at a time and only the latest candidate waits. Discard stale
+results after a new utterance, prompt or encounter. A brief stop check
+cannot authorize another action or supply an answer. A candidate from the end
+of a reply can finish in the next listening window before a new onset.
+
+For an isolated playback stop, a second check compares a normalized mel
+spectrum against synthetic examples generated once by the Ukrainian Piper
+voice. Require agreement with at least two examples and a margin over
+similar words. Keep sentences and recognized contrast words intact. When
+Vosk supplies a word, require evidence of the vowel followed by a bilabial
+stop («оп» or «об») before allowing acoustic recovery. Only
+the local playback path can promote an unclear word to a stop. No personal
+recordings, extra microphone stream or continuous model are needed.
+
+After a completed face setup question, voice consent prompt or explicit
+choice, one short reply can trigger
 detection in three frames. The first onset, timeout,
 discard or interruption ends this exception. Keep the original onset time
 for echo and freshness checks.
@@ -289,10 +307,13 @@ One hands-free route carries every prompt, reply, notice and replay.
 
 | Mode | Capture and playback | Echo processing |
 | --- | --- | --- |
-| `local` (default) | Default devices or named PortAudio endpoints | Correlate recent output with the mic, estimate delay and gain for up to three paths and subtract matching samples. |
+| `local` (default) | Default devices or named PortAudio endpoints | Align the direct signal, adapt to early room reflections and subtract up to two further delayed copies. |
 | `device` | Named input and output of an echo-cancelling device | The speakerphone processes the signal. |
 | `pipewire` | Paired virtual source and sink on Pi | PipeWire WebRTC AEC uses the sink as playback reference and delivers cleaned input through its source. |
 
+The local filter retains up to 18 output windows (450 ms) and runs on the
+input worker. It keeps quiet residual speech and rejects a predicted
+reflection if subtracting it would increase the remaining signal energy.
 External routes bypass the software reference subtraction. The robot still
 uses one microphone stream, one Silero session and the same interruption and
 consent rules. An unavailable selected endpoint is a setup error. PipeWire
@@ -300,13 +321,14 @@ uses process-local Pulse device names. See [Pi audio](docs/pi-audio-connections.
 for the paired nodes and a reversible setup. On exit, aggregate counts show
 the difference between a possible echo, a pause and a confirmed interruption.
 
-Even with echo cancellation, treat an onset within 350 ms of speaker output
+Even with echo cancellation, treat a normal onset within 350 ms of speaker output
 as a candidate. It pauses playback without moving the clip
 cursor. Echo then dies out, while 160 ms of continuous speech after that window
 confirms a person and cancels the reply. A shorter clip is transcribed locally.
 A stop word or leading address cancels, unless the reply contains those words.
-Anything else is dropped before the chat and playback resumes. After three false
-candidates the rest of that reply plays without voice interruption.
+Anything else is dropped before the chat and playback resumes. After three
+false pauses, suppress further pauses for that reply. The local short
+stop check remains available.
 
 ### Optional cloud recognition
 
@@ -344,9 +366,10 @@ fresh answer when that step permits it. Local code validates replies and
 authorizes any change.
 
 Standby, wake, strict cloud permission, voice enrollment, spoken codes,
-protected approvals and possible playback echo stay on device. In Ukrainian
-cloud mode the optional Vosk model handles local controls. Whisper covers
-missing controls and offline conversation. Playback interruption uses local
+protected approvals and possible playback echo stay on device. Both hands-free
+modes use installed Ukrainian Vosk controls by default, independently of
+the conversation provider. Missing or disabled controls fall back to Whisper
+for full clips and skip the brief stop check. Playback interruption uses local
 audio detection. A command on a fresh turn, even «Стоп» or «Тільки локально»,
 can reach the provider before the application recognizes it. The service
 receives one utterance without profile metadata, memory, camera frames or

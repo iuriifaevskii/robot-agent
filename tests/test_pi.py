@@ -130,6 +130,16 @@ class PiLauncherTests(unittest.TestCase):
         self.assertEqual(len(list((self.repo / ".vision-models").glob("*.onnx"))), 2)
 
     @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
+    def test_local_robot_installs_controls_unless_disabled(self):
+        (self.repo / ".env").write_text("AGENT_MODE=robot\nAGENT_STT_PROVIDER=local\n")
+        for enabled in ("1", "0"):
+            self.log.write_text("")
+            result = self.launch("setup", AGENT_LOCAL_CONTROLS=enabled)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed = "requirements-controls" in self.log.read_text()
+            self.assertEqual(installed, enabled == "1")
+
+    @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
     def test_usb_setup_respects_custom_controls_and_reuses_camera_models(self):
         (self.repo / ".env").write_text(
             "AGENT_MODE=robot\nAGENT_CAMERA_BACKEND=opencv\n"

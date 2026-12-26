@@ -32,12 +32,19 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
     return speech
 
 
-def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
+def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
     from robot_agent.detection import DEFAULT_VAD, FRAME, Detection, Silero
     from robot_agent.duplex import Capture
 
     capture = Capture(Detection(), Silero(DEFAULT_VAD))
+    clips = []
+    if mode == "standby":
+        capture.segmenter.standby = True
+    elif mode == "playback":
+        capture.gate.begin()
+        capture.gate.audible_until = float("inf")
+        capture.segmenter.on_brief = lambda _at, clip: clips.append(clip)
     with wave.open(str(speech), "rb") as wav:
         pcm = wav.readframes(wav.getnframes())
     # A short lead-in for pre-roll and one second to finish the clip.
@@ -46,7 +53,6 @@ def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
     with capture.short_reply(0) if short_reply else nullcontext():
         for offset in range(0, len(pcm) - size + 1, size):
             capture.process(offset / (2 * SAMPLE_RATE), pcm[offset : offset + size])
-    clips = []
     while item := capture.take():
         clips.append(item[0])
     return clips
@@ -123,15 +129,79 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Стоп", "stop"),
         ("Стоп, стоп, стоп", "stop"),
     )
+    _compare(voice, directory, cases, recognize)
+
+
+def _compare(voice, directory, cases, recognize):
+    import numpy as np
+
+    from robot_agent.stop_word import DEFAULT_PATH, load_stop, playback_text, scores
+
+    match = load_stop()
+    if match is None:
+        raise SystemExit("Missing synthetic stop references.")
+    references = np.load(DEFAULT_PATH, allow_pickle=False)
+    negatives = (
+        "Сто",
+        "Стіл",
+        "Сон",
+        "Сироп",
+        "Робота",
+        "Робити",
+        "Мій робот",
+        "Добрий день",
+        "Стопка",
+        "Світло",
+        "Що?",
+        "Так",
+        "Хлопок",
+        "Стопа",
+        "Стою",
+        "Суп",
+        "Сотня",
+        "Степ",
+        "Столик",
+        "Дякую",
+        "Старт",
+        "Стік",
+        "Стукіт",
+        "Стук",
+        "Струм",
+        "Досі",
+        "Стеля",
+        "Стіна",
+        "Сток",
+        "Час",
+        "Дощ",
+        "Вітер",
+        "Голос",
+        "Хто",
+        "Стовп",
+    )
+    cases += tuple((w, "unrelated") for w in negatives)
+    cases += (("Стоп", "stop"),) * 4
+    cases += (("Стоп!", "stop"), ("Стоп.", "stop")) * 2
     detected = 0
     for phrase, expected in cases:
+        playback = expected in {"unrelated", "stop"}
+        mode = "playback" if playback else "standby"
         with TemporaryDirectory(dir=directory) as tmp:
             speech = _synthesize(voice, Path(tmp), phrase)
-            clips = _detect(speech, short_reply=expected in {"yes", "no"})
+            clips = _detect(speech, short_reply=expected in {"yes", "no"}, mode=mode)
         detected += len(clips)
         words = [recognize(clip) for clip in clips]
-        results = [_control(text) for text in words]
-        print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
+        baseline = [_control(text) for text in words]
+        results = [
+            _control(playback_text(text, clip, match) if playback else text)
+            for text, clip in zip(words, clips, strict=True)
+        ]
+        if playback:
+            for clip in clips:
+                target, other = scores(clip, references)
+                print(f"Scores {phrase} {target:.3f} vs {other:.3f}")
+        print(f"Synthetic «{phrase}» expected {expected}, Vosk {baseline} -> {results}")
+        if expected == "unrelated" and "stop" in results:
+            print(f"False stop for synthetic «{phrase}» with local text {words}.")
         if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:

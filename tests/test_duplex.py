@@ -342,3 +342,24 @@ def test_onset_before_discard_confirmed_late_does_not_block_idle_timeout():
     assert capture.take() is None
     assert not capture.cancelled()
     assert capture.next_clip(0) is None
+
+
+def test_late_short_stop_cannot_interrupt_another_reply(monkeypatch):
+    from concurrent.futures import Future
+
+    from robot_agent import duplex
+
+    pending = Future()
+    launch = Mock(return_value=pending)
+    monkeypatch.setattr(duplex.background, "start", launch)
+    check = duplex._BriefStop(Mock())
+    check.offer(2.0, b"first")
+    assert check.poll(1) == ""
+    check.offer(2.5, b"later")
+    check.offer(2.6, b"latest")
+    assert check.poll(1) == ""
+    launch.assert_called_once()
+    pending.set_result("стоп")
+    assert check.poll(3) == ""
+    assert check.poll(3) == ""
+    launch.assert_called_once()

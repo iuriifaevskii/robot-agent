@@ -1,7 +1,9 @@
 """Hands-free audio. The input worker only handles PCM and cancellation."""
 
 import time
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,6 +11,7 @@ from queue import Empty, Full, Queue
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 
+from robot_agent import background
 from robot_agent.audio_routing import AudioRoute
 from robot_agent.detection import (
     FRAME,
@@ -27,6 +30,7 @@ from robot_agent.mouth import (
     _send_on_playback_clock,
     playback_feedback,
 )
+from robot_agent.stop_word import load_stop, playback_text
 from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
@@ -50,12 +54,14 @@ class Gate:
 
     def __init__(self):
         self.playing = False
+        self.began = float("-inf")
         self.paused = False
         self.audible_until = float("-inf")
         self.false_starts = 0
         self.held = 0.0
 
     def begin(self) -> None:
+        self.began = time.monotonic()
         self.playing, self.paused = True, False
         self.false_starts = 0
         self.held = 0.0
@@ -116,6 +122,7 @@ class Capture:
         self._input_boundary = self.discard_before
         self.permitted: Callable[[], bool] | None = None
         self.poll_access: Callable[[], None] | None = None
+        self.poll_stop: Callable[[], bool] | None = None
         self.doubtful = False
         self.evidence = 0
 
@@ -223,7 +230,11 @@ class Capture:
         if clip is None:
             return
         doubtful, self.doubtful = self.doubtful, False
-        if not (doubtful and self.gate.muted):
+        if doubtful and self.gate.muted:
+            # Do not pause again for echo, but a short stop still matters.
+            if self.segmenter.on_brief and 0 < len(clip) <= 2 * SAMPLE_RATE * 2:
+                self.segmenter.on_brief(self.started, clip)
+        else:
             self.clips.put_nowait((self.started, clip, self.latest, doubtful))
 
     def discard(self) -> None:
@@ -253,6 +264,8 @@ class Capture:
             self.cancelled()
             if self.blocked():
                 raise Interrupted
+            if self.poll_stop and self.poll_stop():
+                return None
             if (item := self.take()) is not None:
                 if self.blocked():
                     raise Interrupted
@@ -289,6 +302,34 @@ def microphone(config: Detection, model: Path, route: AudioRoute = DEFAULT_ROUTE
         raise VoiceError(f"Hands-free audio unavailable: {exc}") from exc
 
 
+class _BriefStop:
+    """One local check in flight, with only the latest candidate waiting."""
+
+    def __init__(self, decode: Callable[[bytes], str]):
+        self.decode = decode
+        self.clips = deque(maxlen=1)
+        self.pending: Future | None = None
+        self.started = 0.0
+
+    def offer(self, started: float, pcm: bytes) -> None:
+        self.clips.append((started, pcm))
+
+    def poll(self, after: float) -> str:
+        # Only the playback clock consumes results. A late stop cannot leak
+        # into the next prompt, or take precedence over a new full utterance.
+        if self.pending is not None:
+            if not self.pending.done():
+                return ""
+            ready, self.pending = self.pending, None
+            if self.started >= after:
+                return ready.result()
+        if self.clips:
+            self.started, pcm = self.clips.popleft()
+            if self.started >= after:
+                self.pending = background.start(lambda: self.decode(pcm))
+        return ""
+
+
 class DuplexVoice:
     def __init__(
         self,
@@ -305,6 +346,8 @@ class DuplexVoice:
         self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
         self.controls: Callable[[bytes], str] | None = None
+        self.brief: _BriefStop | None = None
+        self.match_stop: Callable[[bytes], bool] | None = None
         self.check_stop: Callable[[str], None] | None = None
         self.capture = capture
         self.player = player
@@ -315,7 +358,20 @@ class DuplexVoice:
         self._collect_sample = False
         self._sample: bytes | None = None
 
+    def enable_controls(self, recognize: Callable[[bytes], str]) -> None:
+        self.controls = recognize
+        self.match_stop = load_stop()
+        if self.match_stop:
+            self.report("Using synthetic references for isolated playback stops.")
+        self.brief = _BriefStop(
+            lambda pcm: playback_text(recognize(pcm), pcm, self.match_stop)
+        )
+        self.capture.segmenter.on_brief = self.brief.offer
+        self.capture.poll_stop = self._check_brief
+
     def discard(self) -> None:
+        if self.brief:
+            self.brief.clips.clear()
         self.spoken = self.heard = ""
         self._sample = None
         self.capture.discard()
@@ -393,8 +449,16 @@ class DuplexVoice:
         """
         standby = timeout is None and bool(prompt)
         self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
-        item = self.capture.next_clip(timeout)
+        self.capture.segmenter.standby = standby and self.controls is not None
+        try:
+            item = self.capture.next_clip(timeout)
+        finally:
+            self.capture.segmenter.standby = False
         if item is None:
+            # A stop caught on the last syllable can finish decoding here.
+            if self.heard:
+                text, self.heard = self.heard, ""
+                return text, True
             return None
         pcm, doubtful = item
         if not pcm and not doubtful:
@@ -420,6 +484,8 @@ class DuplexVoice:
                 text = recognize(pcm)
             else:
                 text = self.engine.transcribe_pcm(pcm, prompt)
+            if overlap:
+                text = playback_text(text, pcm, self.match_stop)
             if self.check_stop and text:
                 command = self.short_command(text, self.spoken) if overlap else text
                 self.check_stop(command)
@@ -437,6 +503,8 @@ class DuplexVoice:
     def _cancelled(self, send) -> bool:
         """Hold a paused reply until its sound proves to be a person or echo."""
         gate = self.capture.gate
+        if gate.playing and not self.capture.cancelled() and self._check_brief():
+            raise Interrupted
         if gate.paused and not self.capture.cancelled():
             send(STOP)
             began = time.monotonic()
@@ -444,6 +512,29 @@ class DuplexVoice:
                 self._judge()
             gate.held += time.monotonic() - began
         return self.capture.cancelled()
+
+    def _check_brief(self) -> bool:
+        if self.brief is None:
+            return False
+        gate = self.capture.gate
+        after = max(gate.began, self.capture.discard_before, self.capture.started)
+        try:
+            text = self.brief.poll(after)
+        except TranscriptionError:
+            self.report("Short stop check failed. Continuing playback.")
+            return False
+        command = self.short_command(text, self.spoken) if text else ""
+        if command not in {"стоп", "стій", "stop"}:
+            return False
+        self._stop(command)
+        return True
+
+    def _stop(self, command: str) -> None:
+        self.capture.stats.interruptions += 1
+        # Enrollment and consent discard pending replies on interruption.
+        if self.check_stop:
+            self.check_stop(command)
+        self.heard = command
 
     def _judge(self) -> None:
         # A person's clip cannot be taken here. It ends at least 100 ms after
@@ -453,13 +544,10 @@ class DuplexVoice:
             return
         pcm, _ = item
         text = self.private_transcribe(pcm) if pcm else ""
+        text = playback_text(text, pcm, self.match_stop)
         command = self.short_command(text, self.spoken)
         if command:
-            self.capture.stats.interruptions += 1
-            # Enrollment and consent discard pending replies on interruption.
-            if self.check_stop:
-                self.check_stop(command)
-            self.heard = command
+            self._stop(command)
             raise Interrupted
         self.capture.stats.false_pauses += 1
         gate = self.capture.gate

@@ -347,6 +347,8 @@ def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatc
     ("text", "spoken", "expected"),
     [
         ("Стоп.", "Можна сказати повтори.", "стоп"),
+        ("не кажи стоп", "Гаразд.", ""),
+        ("Робот привіт", "Скажи «Робот», потім привітайся.", ""),
         ("Тоді стоп!", "Гаразд.", "стоп"),
         ("Зупини голову!", "Гаразд.", "зупини голову"),
         ("Зупини голову!", "Скажи зупини голову.", ""),
@@ -415,3 +417,112 @@ def test_whisper_receives_the_prompt_only_when_given(monkeypatch, tmp_path):
     engine.transcribe(tmp_path / "in.wav", tmp_path / "out", "Робот, слухай мене.")
     assert "--prompt" not in commands[0]
     assert commands[1][-2:] == ["--prompt", "Робот, слухай мене."]
+
+
+@pytest.mark.parametrize("external", [False, True])
+@pytest.mark.parametrize(
+    ("heard", "spoken", "stop"),
+    [
+        ("Стоп", "Гаразд.", True),
+        ("Стоп", "Скажи стоп.", False),
+        ("Робот, видали все", "Гаразд.", False),
+        ("Так", "Гаразд.", False),
+        ("", "Гаразд.", False),
+    ],
+)
+def test_brief_playback_probe_never_pauses_for_a_guess(
+    monkeypatch, external, heard, spoken, stop
+):
+    from tests.test_voice import finish_at_once
+
+    sim = RoomSim(gain=0, external=external)
+    room = build(monkeypatch, sim, config=Detection(minimum_ms=320))
+    monkeypatch.setattr(duplex.background, "start", finish_at_once)
+    room.spoken = spoken
+    local = Mock(return_value=heard)
+    room.enable_controls(local)
+    pcm, clip = reply(sim)
+    sim.talk(1.4, 0.064)
+    sim.talk(2.0, 0.16)
+    if stop:
+        with pytest.raises(Interrupted):
+            room.play(clip, sim)
+        assert sim.packets[-1] == mouth.STOP
+        assert room.listen(1) == "стоп"
+        assert room.listen(1) == ""
+    else:
+        room.play(clip, sim)
+        assert_played_once(sim, pcm)
+        assert room.listen(1) == ""
+    assert sim.pauses == 0
+    assert sim.capture.stats.interruptions == int(stop)
+    local.assert_called_once()
+    room.engine.transcribe_pcm.assert_not_called()
+
+
+def test_standby_can_hear_short_wake_without_lowering_turn_onset(monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim, config=Detection(minimum_ms=320))
+    recognize = Mock(return_value="Робот")
+    room.enable_controls(recognize)
+    sim.talk(1.4, 0.192)
+    assert room.listen(None, wake_prompt(DEFAULT_WAKE)) == "Робот"
+    sim.talk(sim.now + 0.4, 0.192)
+    assert room.listen(1.5, COMMAND_PROMPT) == ""
+    recognize.assert_called_once()
+    room.engine.transcribe_pcm.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("text", "tail"),
+    [
+        ("Роботе, як справи?", "як справи?"),
+        ("Роботу локально", "локально"),
+        ("Роботи вимкни хмару", "вимкни хмару"),
+        ("Мій робот", None),
+        ("Роботу завершено", None),
+        ("Роботи", None),
+        ("Робота", None),
+    ],
+)
+def test_wake_recovery_is_limited_to_an_address_or_privacy_control(text, tail):
+    assert voice_loop.wake_request(text, DEFAULT_WAKE) == tail
+    assert voice_loop.wake_request(text, "Оріон") is None
+
+
+def test_brief_stop_on_final_syllable_survives_into_listening(monkeypatch):
+    from tests.test_voice import finish_at_once
+
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(duplex.background, "start", finish_at_once)
+    room.enable_controls(Mock(return_value="Стоп"))
+    room.check_stop = Mock()
+    _, clip = reply(sim)
+    sim.talk(3.78, 0.16)
+    room.play(clip, sim)
+    assert sim.pauses == 0
+    assert room.listen(1) == "стоп"
+    assert room.listen(1) == ""
+    room.check_stop.assert_called_once_with("стоп")
+
+
+@pytest.mark.parametrize("duration", [0.16, 0.30])
+def test_acoustic_stop_is_only_consulted_for_playback(monkeypatch, duration):
+    from tests.test_voice import finish_at_once
+
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    probe = Mock(return_value=True)
+    monkeypatch.setattr(duplex, "load_stop", lambda: probe)
+    monkeypatch.setattr(duplex.background, "start", finish_at_once)
+    room.enable_controls(Mock(return_value=""))
+    assert room.private_transcribe(b"private") == ""
+    probe.assert_not_called()
+    _, clip = reply(sim)
+    sim.talk(2.0, duration)
+    with pytest.raises(Interrupted):
+        room.play(clip, sim)
+    assert room.listen(1) == "стоп"
+    probe.assert_called_once()
+    room.engine.transcribe_pcm.assert_not_called()

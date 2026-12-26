@@ -74,18 +74,28 @@ def pcm_samples(pcm: bytes) -> np.ndarray:
 
 
 class SpeakerReference:
-    """Estimate delay and gain from recent output, including the last echo tail."""
+    """Align the speaker signal, then learn its early reflections on the VAD worker."""
+
+    _MAX_GAP = 0.35
+    _MIN_FIT = 0.08
+    _LEARN_BELOW = 0.66
+    _STEP = 0.65
 
     def __init__(self):
-        self.blocks = deque(maxlen=12)
+        # 18 output windows (450 ms) cover 350 ms delay plus two 32 ms frames.
+        self.blocks = deque(maxlen=18)
+        self._tail = np.zeros(FRAME, dtype=np.float32)
 
     def submit(self, pcm: bytes) -> None:
-        self.blocks.append((time.monotonic(), pcm))
+        now = time.monotonic()
+        if self.blocks and now - self.blocks[-1][0] > self._MAX_GAP:
+            self.blocks.clear()
+        self.blocks.append((now, pcm))
 
     def clean(self, mic: np.ndarray) -> np.ndarray:
         # Snapshot before NumPy releases the GIL. Only the output callback writes.
         recent = tuple(self.blocks)
-        if not recent or time.monotonic() - recent[-1][0] > 0.35:
+        if not recent or time.monotonic() - recent[-1][0] > self._MAX_GAP:
             return mic
         ref = pcm_samples(b"".join(block for _, block in recent))
         if ref.size < FRAME:
@@ -96,19 +106,45 @@ class SpeakerReference:
         power = energy[FRAME:] - energy[:-FRAME] + 1e-8
         original = mic @ mic
         residual = mic
-        # Remove the direct path and up to two strong room reflections.
-        # Stop fitting when the remaining audio is mostly unrelated speech.
-        for _ in range(3):
+        # Keep two extra matches for distinct, late reflections. Never round
+        # a small residual to silence: it can contain a quiet interruption.
+        for path in range(3):
             cross = np.correlate(ref, residual, mode="valid")
             fit = cross * cross / power
             offset = int(fit.argmax())
-            if fit[offset] <= 0.08 * (residual @ residual):
+            if fit[offset] <= self._MIN_FIT * (residual @ residual):
                 break
             gain = float(cross[offset] / power[offset])
             residual = residual - gain * ref[offset : offset + FRAME]
-            if residual @ residual < 0.04 * original:
-                return np.zeros_like(mic)
+            if path == 0 and offset >= FRAME:
+                aligned = ref[offset - FRAME : offset + FRAME]
+                residual = self._reflections(aligned, gain, residual, original)
         return residual
+
+    def _reflections(self, aligned, gain, residual, original):
+        """One block of normalized adaptive filtering, relative to the direct path."""
+        # Overlap-save: only the second half has all preceding speaker samples.
+        source = np.fft.rfft(aligned)
+        response = np.fft.rfft(self._tail, n=2 * FRAME)
+        predicted = np.fft.irfft(source * response)[FRAME:]
+        error = residual - gain * predicted
+        power = error @ error
+        # Freeze adaptation during double talk. Regularize quiet frequency bins
+        # and reject implausible filter energy before it can affect later frames.
+        if power < self._LEARN_BELOW * original:
+            spectrum = np.fft.rfft(np.pad(error, (FRAME, 0)))
+            scale = abs(source) ** 2 + 0.1 * (aligned @ aligned) + 1e-8
+            gradient = np.fft.irfft(source.conj() * spectrum / scale)[:FRAME]
+            update = self._tail + self._STEP * gradient / gain
+            update[0] = 0  # Direct gain is measured afresh on every frame.
+            if update @ update < 4:
+                self._tail[:] = update
+        # A changed room or delay must never amplify the microphone signal.
+        return error.astype(np.float32) if power < residual @ residual else residual
+
+
+_KEYWORD_FRAMES = 4  # 128 ms at the stronger interruption threshold
+_TAIL_FRAMES = 4
 
 
 class Segmenter:
@@ -126,13 +162,49 @@ class Segmenter:
         self.voiced = self.strong = self.quiet = 0
         self.started = 0.0
         self.draining = False
+        self.standby = False
+        self.on_brief: Callable[[float, bytes], None] | None = None
+        self._brief: list[bytes] = []
+        self._tail = 0
+        self._in_playback = False
 
     def _ready(self, playing: bool, reply_after: float) -> bool:
         if playing:
             return self.strong >= self.interrupt
         if self.started >= reply_after:
             return self.voiced >= min(self.minimum, _REPLY_FRAMES)
+        if self.standby and self.strong >= _KEYWORD_FRAMES:
+            return True
         return self.voiced >= self.minimum
+
+    def _probe(self, pcm: bytes, playing: bool, voiced: bool) -> None:
+        """Offer an isolated short burst without firing onset or pausing output."""
+        if voiced:
+            self._in_playback = playing
+        if voiced or not self._in_playback or self.on_brief is None:
+            self._brief.clear()
+            return
+        if self.strong >= _KEYWORD_FRAMES:
+            self._brief = list(self.pre)[-(self.pre_roll + self.strong) :]
+            self._tail = _TAIL_FRAMES
+        if self._brief:
+            self._brief.append(pcm)
+            self._tail -= 1
+            if not self._tail:
+                self.on_brief(self.started, b"".join(self._brief))
+                self._brief.clear()
+
+    def _start_frame(self, pcm, timestamp, playing, reply_after, strong):
+        self.pre.append(pcm)
+        if not self.voiced:
+            self.started = timestamp
+        self.voiced += 1
+        # A weak run before playback cannot prime the interruption counter.
+        self.strong = self.strong + 1 if strong else 0
+        if self._ready(playing, reply_after):
+            self.onset(self.started)
+            self.speech = list(self.pre)[-(self.pre_roll + self.voiced) :]
+            self.pre.clear()
 
     def feed(
         self,
@@ -157,17 +229,13 @@ class Segmenter:
             return None
         pcm = (audio.clip(-1, 0.99996) * 32768).astype("<i2").tobytes()
         if not self.speech:
-            self.pre.append(pcm)
-            if voiced and not self.voiced:
-                self.started = timestamp
-            self.voiced = self.voiced + 1 if voiced else 0
-            # A weak run before playback cannot prime the interruption counter.
-            strong = voiced and score >= _INTERRUPT_THRESHOLD
-            self.strong = self.strong + 1 if strong else 0
-            if self._ready(playing, reply_after):
-                self.onset(self.started)
-                self.speech = list(self.pre)[-(self.pre_roll + self.voiced) :]
-                self.pre.clear()
+            self._probe(pcm, playing, voiced)
+            if voiced:
+                strong = score >= _INTERRUPT_THRESHOLD
+                self._start_frame(pcm, timestamp, playing, reply_after, strong)
+            else:
+                self.pre.append(pcm)
+                self.voiced = self.strong = 0
             return None
         self.speech.append(pcm)
         self.quiet = 0 if voiced else self.quiet + 1
