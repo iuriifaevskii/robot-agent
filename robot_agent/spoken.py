@@ -10,6 +10,13 @@ import re
 from robot_agent.chat import ActiveChat, Problem
 from robot_agent.voice_tools import normalize, shortcut
 
+LOCAL_ONLY = {
+    "тільки локально",
+    "лише локально",
+    "локально",
+    "без хмари",
+    "вимкни хмару",
+}
 LISTENING = "Слухаю."
 WAITING = "Дай мені секунду."
 STANDBY = "Я відпочиваю. Поклич мене, коли буду потрібен."

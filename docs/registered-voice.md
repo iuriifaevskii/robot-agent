@@ -192,7 +192,9 @@ stop phrases. Review each result. A successful exit can include missed words.
    service. Say «Робот» and wait. The wake phrase, including any question in
    the same breath, is transcribed locally. To keep this encounter local
    from the start, say «Робот, тільки локально» in one breath and listen
-   for the local recognition cue.
+   for the local recognition cue. A shorter option is «Робот, локально».
+   If you hear a provider notice instead, wait for standby or switch the
+   configured provider to `local` before saying anything private.
 2. Before uploading audio, the robot names the service, warns it may keep
    recordings and explains how to turn it off. For a new face the notice
    comes **before the name prompt**. On a returning face, the robot can
@@ -215,7 +217,8 @@ stop phrases. Review each result. A successful exit can include missed words.
    robot asks again. During strict face setup it cancels enrollment.
    A fresh command, including «Стоп» or the opt-out itself, can reach the
    provider before the robot knows its meaning. Playback interruptions
-   are detected locally. A fresh wake can enable uploads again. Set
+   are detected locally. If one «Стоп» is missed, try «Стоп, стоп, стоп».
+   A fresh wake can enable uploads again. Set
    `AGENT_STT_PROVIDER=local` and restart to keep all recognition local.
 
 Only robot mode uses cloud STT. Check the service's retention policy and

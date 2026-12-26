@@ -10,6 +10,7 @@ from robot_agent.interrupt import Interrupted
 from robot_agent.speaker_enrollment import setup_reply
 from robot_agent.spoken import (
     LISTENING,
+    LOCAL_ONLY,
     MANUAL_STANDBY,
     NOT_HEARD,
     STANDBY,
@@ -17,7 +18,7 @@ from robot_agent.spoken import (
     WAITING,
 )
 from robot_agent.voice import SpeechTooLong, TranscriptionError, VoiceError
-from robot_agent.voice_tools import normalize, shortcut
+from robot_agent.voice_tools import normalize, normalize_control, shortcut
 
 DEFAULT_WAKE = "Robot,Робот"
 MAX_STOP_WORDS = 3
@@ -41,7 +42,7 @@ def wake_request(text: str, aliases: str) -> str | None:
 def local_only(text: str, aliases: str) -> bool:
     while (tail := wake_request(text, aliases)) is not None:
         text = tail
-    return normalize(text) == "тільки локально"
+    return normalize(text) in LOCAL_ONLY
 
 
 def wake_name(aliases: str) -> str:
@@ -64,7 +65,7 @@ def short_command(text: str, spoken: str, aliases: str) -> str:
     Echo mixed into the start may add a word, so only the last one must be a stop.
     Words from the reply being spoken are the robot's own voice.
     """
-    words = normalize(text).split()
+    words = normalize_control(text).split()
     if not words:
         return ""
     command = shortcut(words[-1])
