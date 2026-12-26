@@ -7,8 +7,21 @@ import numpy as np
 from robot_agent.voice import SAMPLE_RATE
 
 DEFAULT_PATH = Path(".voice-models/uk-stop-v1.npy")
-POSITIVE = ("Стоп", "Стоп.", "Стоп!", "Стоп")
-CONTRAST = ("Сто", "Стопа", "Стопка", "Суп", "Сироп", "Степ", "Стіл", "Робот")
+POSITIVE = ("Стоп", "Стоп.", "Стоп!", "Стоп") * 2
+CONTRAST = (
+    "Сто",
+    "Стопа",
+    "Стопка",
+    "Суп",
+    "Сироп",
+    "Степ",
+    "Стіл",
+    "Робот",
+    "Робота",
+    "Сотня",
+    "Сон",
+    "Столик",
+)
 _STEPS = 32
 _BANDS = 20
 
@@ -34,7 +47,7 @@ def features(pcm: bytes) -> np.ndarray | None:
     power = np.mean(frames**2, axis=1)
     if power.max() < 80**2:
         return None
-    active = np.flatnonzero(power > max(power.max() * 0.001, np.min(power) * 4))
+    active = np.flatnonzero(power > max(power.max() * 0.0003, np.min(power) * 4))
     if active.size < 9 or active[-1] - active[0] > 75:
         return None
     # Sample a fixed number of positions between the first and last sounds.
@@ -43,6 +56,8 @@ def features(pcm: bytes) -> np.ndarray | None:
     energy = spectrum @ _BANKS
     envelope = np.log1p(energy / (energy.max() * 0.003 + 1e-6))
     envelope -= envelope.mean()
+    # Reduce persistent colouration of a particular voice or microphone.
+    envelope -= 0.5 * envelope.mean(axis=0)
     return (envelope / (np.linalg.norm(envelope) + 1e-6)).astype(np.float32)
 
 
@@ -50,7 +65,18 @@ def scores(pcm, references):
     vector = features(pcm)
     if vector is None:
         return 0.0, 0.0
-    similarity = np.sum(vector * references, axis=(1, 2))
+    # Allow a longer consonant or vowel without matching a different word
+    # out of order. Penalize shifts and require coverage in both directions.
+    distances = (
+        np.sum(references**2, axis=2)[:, :, None]
+        + np.sum(vector**2, axis=1)
+        - 2 * (references @ vector.T)
+    )
+    steps = np.arange(_STEPS, dtype=np.float32)
+    distances += ((steps[:, None] - steps) / 10) ** 2 / _STEPS
+    forward = distances.min(axis=2).sum(axis=1)
+    backward = distances.min(axis=1).sum(axis=1)
+    similarity = 1 - (forward + backward) / 4
     matches = np.sort(similarity[: len(POSITIVE)])
     return float(matches[-2]), float(max(similarity[len(POSITIVE) :]))
 
@@ -71,7 +97,7 @@ def load_stop(path: Path = DEFAULT_PATH):
 
     def match(pcm: bytes) -> bool:
         target, other = scores(pcm, references)
-        return target >= 0.72 and target >= other + 0.05
+        return target >= 0.8 and target >= other + 0.04
 
     return match
 
