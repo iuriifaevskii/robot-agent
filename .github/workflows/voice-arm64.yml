@@ -12,6 +12,8 @@ on:
       - robot_agent/local_controls.py
       - robot_agent/speech_session.py
       - robot_agent/duplex.py
+      - robot_agent/detection.py
+      - eval/voice_smoke.py
       - robot_agent/voice*.py
       - scripts/pi*
       - scripts/setup-camera.sh

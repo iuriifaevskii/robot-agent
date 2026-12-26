@@ -1,6 +1,7 @@
 """Exercise Ukrainian Piper, whisper.cpp or Vosk without physical devices."""
 
 import argparse
+import json
 import subprocess
 import wave
 from contextlib import nullcontext
@@ -123,12 +124,65 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Стоп", "stop"),
         ("Стоп, стоп, стоп", "stop"),
     )
+    return _compare(voice, directory, cases, recognize)
+
+
+def _compare(voice, directory, cases, recognize):
+    import vosk
+
+    from robot_agent.local_controls import DEFAULT_CONTROLS
+
+    model = vosk.Model(str(DEFAULT_CONTROLS))
+    grammar = [
+        "робот",
+        "робот локально",
+        "робот тільки локально",
+        "робот вимкни хмару",
+        "стоп",
+        "стій",
+        "стоп стоп стоп",
+        "[unk]",
+        "<UNK>",
+    ]
+    print("Graph files", [p.name for p in (DEFAULT_CONTROLS / "graph").glob("*")])
+    print("Words", [(w, model.vosk_model_find_word(w)) for w in grammar])
+    negatives = (
+        "Сто",
+        "Стіл",
+        "Сон",
+        "Сироп",
+        "Робота",
+        "Робити",
+        "Мій робот",
+        "Добрий день",
+        "Будь ласка",
+        "Стопка",
+        "Світло",
+        "Що?",
+        "Так",
+        "Ні",
+        "Дякую",
+    )
+    cases += tuple((w, "unrelated") for w in negatives)
     detected = 0
     for phrase, expected in cases:
         with TemporaryDirectory(dir=directory) as tmp:
             speech = _synthesize(voice, Path(tmp), phrase)
             clips = _detect(speech, short_reply=expected in {"yes", "no"})
         detected += len(clips)
+        for clip in clips:
+            decoder = vosk.KaldiRecognizer(model, SAMPLE_RATE)
+            decoder.SetMaxAlternatives(5)
+            decoder.AcceptWaveform(clip)
+            print("Alternatives", phrase, decoder.FinalResult().replace("\n", " "))
+        if (DEFAULT_CONTROLS / "graph/HCLr.fst").exists():
+            for clip in clips:
+                decoder = vosk.KaldiRecognizer(
+                    model, SAMPLE_RATE, json.dumps(grammar, ensure_ascii=False)
+                )
+                decoder.SetWords(True)
+                decoder.AcceptWaveform(clip)
+                print("Control", phrase, decoder.FinalResult().replace("\n", " "))
         words = [recognize(clip) for clip in clips]
         results = [_control(text) for text in words]
         print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
