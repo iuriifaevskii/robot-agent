@@ -212,8 +212,9 @@ encounter, use «Робот, тільки локально» and wait for the lo
    the same breath, is transcribed locally. To keep this encounter local
    from the start, say «Робот, тільки локально» in one breath and listen
    for the local recognition cue. You can also say «Робот, вимкни хмару».
-   The agent favors privacy if it hears a two-word instruction ending
-   in «локально» but misses the first word. The wake word is still required.
+   The agent can recognize a two-word opt-out if Whisper moves the space
+   between the words or misses the qualifier before «локально». This
+   recovery applies only to opting out. The wake word is still required.
    If you hear a provider notice instead, wait for standby or switch the
    configured provider to `local` before saying anything private.
 2. Before uploading audio, the robot names the service, warns it may keep
@@ -304,7 +305,7 @@ not a name. Keep one face in view. Wait about half a second after the
 question or watch for `Face setup: listening.` in the terminal. If the
 answer is unclear, repeat the name when prompted. Say «Стоп» to cancel.
 
-With `AGENT_VOICE_CONFIRMATIONS=1`, say «Так, погоджуюся» for profile
+With `AGENT_VOICE_CONFIRMATIONS=1`, try «Так, я погоджуюся» for profile
 creation, give one name and agree to the read-back only if correct.
 «Так, я згоден», «Так, я згодна» and a clearly recognized «Так» also work.
 A missed or unclear setup answer gets one more attempt at that step.

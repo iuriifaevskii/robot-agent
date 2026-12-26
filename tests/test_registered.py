@@ -1343,7 +1343,9 @@ def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeyp
 
 
 @pytest.mark.parametrize("known", [False, True])
-@pytest.mark.parametrize("wake", ["Робот, тільки локально", "робот кілька локально"])
+@pytest.mark.parametrize(
+    "wake", ["Робот, тільки локально", "робот кілька локально", "Робот, вимкних мару."]
+)
 def test_local_wake_blocks_all_uploads(devices, cloud, monkeypatch, known, wake):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     cloud.transcripts[b"withdraw"] = wake
