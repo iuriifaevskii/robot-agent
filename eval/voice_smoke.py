@@ -117,6 +117,7 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Тільки локально", "local"),
         (REFUSALS[0], "no"),
         ("Стоп", "stop"),
+        ("Стоп, стоп, стоп", "stop"),
     )
     detected = 0
     for phrase, expected in cases:
@@ -124,8 +125,9 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
             speech = _synthesize(voice, Path(tmp), phrase)
             clips = _detect(speech, short_reply=expected in {"yes", "no"})
         detected += len(clips)
-        results = [_control(recognize(clip)) for clip in clips]
-        print(f"Synthetic Vosk «{phrase}» expected {expected}, got {results}")
+        words = [recognize(clip) for clip in clips]
+        results = [_control(text) for text in words]
+        print(f"Synthetic Vosk «{phrase}» -> {words} expected {expected}, got {results}")
         if expected in {"no", "stop", "local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:

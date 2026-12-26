@@ -40,7 +40,7 @@ class SpeechSession:
         name = _DESTINATIONS[self.client.provider]
         clips = "Ім'я й репліки" if new else "Репліки й команди"
         return (
-            f"{clips} розпізнає {name} і може зберігати записи. "
+            f"{clips} розпізнає {name}. Сервіс може зберігати записи. "
             "Для вимкнення скажи «Тільки локально»."
         )
 

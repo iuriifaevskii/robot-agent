@@ -323,7 +323,7 @@ identity cannot trigger a second attempt. For unclear consent, request a
 fresh answer when that step permits it. Local code validates replies and
 authorizes any change.
 
-Standby, activation, strict cloud permission, voice enrollment, spoken codes,
+Standby, wake, strict cloud permission, voice enrollment, spoken codes,
 protected approvals and possible playback echo stay on device. In Ukrainian
 cloud mode the optional Vosk model handles local controls. Whisper covers
 missing controls and offline conversation. Playback interruption uses local
@@ -717,7 +717,9 @@ owns the verified user, SQLite and conversation state.
 4. **Bind one owner (#141–#143).** For an enrolled voice, require a
    [speaker match](#local-speaker-verification) before opening the selected
    session or greeting by name. For these profiles, a wake word alone
-   triggers a neutral prompt for a full sentence. Profiles without a voice
+   triggers a neutral prompt for a full sentence. In notice mode the first
+   full sentence can use cloud STT after its local speaker match, with no
+   extra round trip through Whisper. Profiles without a voice
    reference keep their existing greeting on wake. Announce configured
    cloud recognition only after verification for a returning user.
    Use the previous verified wake time and preferred name for greetings.

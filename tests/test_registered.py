@@ -333,7 +333,7 @@ def test_short_reply_needs_a_fresh_clip_outside_echo(devices, monkeypatch, early
     profile = onboarding.enroll_by_voice(
         devices.store,
         devices.watch,
-        agent._ask,
+        onboarding.FaceQuestions(agent._ask, confirmations=True),
         expected=[],
         cancelled=sim.capture.cancelled,
     )
@@ -1102,6 +1102,25 @@ def cloud(devices, monkeypatch):
     usage = UsageCounts(1, 5, 3)
     devices.provider.return_value = ModelReply("answer", turn, turn, usage)
     return routes
+
+
+@pytest.mark.parametrize("clip", [b"owner", b"other"])
+def test_first_full_request_after_wake_checks_speaker_before_cloud(
+    devices, enrolled, cloud, monkeypatch, clip
+):
+    monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
+    cloud.controls.side_effect = ["Робот", "Чужий запит"]
+    cloud.run(b"wake", clip, None)
+    assert sum("Опен Ей Ай" in line for line in devices.spoken) == 1
+    assert cloud.local == []
+    if clip == b"owner":
+        assert cloud.uploads == [clip]
+        devices.provider.assert_called_once()
+        assert cloud.controls.call_count == 1
+    else:
+        assert cloud.uploads == []
+        assert devices.spoken[-1] == registered._VOICE_REFUSAL
+        devices.provider.assert_not_called()
 
 
 def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeypatch):

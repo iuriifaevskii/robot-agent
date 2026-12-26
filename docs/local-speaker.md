@@ -93,7 +93,10 @@ Continue in the same conversation or start robot mode with
 `.venv/bin/python -m robot_agent`. For a local trial without paid calls, run
 `export AGENT_STT_PROVIDER=local OPENAI_API_KEY='' OPENAI_MODEL=''` first.
 [Optional cloud transcription](registered-voice.md#optional-cloud-recognition)
-starts after a notice by default. Speaker verification still applies.
+starts after a notice by default. Say the wake word, wait for the notice,
+then ask a full question. The same clip supplies speaker evidence locally
+before the selected provider transcribes it. With strict confirmations
+the first request stays local until the separate permission step.
 
 | Try | Expected behavior for an enrolled voice |
 | --- | --- |

@@ -219,9 +219,32 @@ class _SpeakerCheck:
         pcm = self.voice.take_sample()
         return self.checked_request(text, pcm) if text else ""
 
-    def activate(self, request: str) -> str:
+    def first_request(self, session: SpeechSession) -> str:
+        """Match the first complete request before sending it or reading a profile."""
+        self.voice.discard()
+        self.voice.speak(f"{session.notice(new=False)} {_ASK_LONGER}")
+        after = time.monotonic()
+        verified = False
+
+        def recognize(pcm):
+            nonlocal verified
+            if not 0 <= self.voice.capture.received - after <= CONFIRM_SECONDS:
+                raise _VoiceRejected
+            self.before_upload(pcm)
+            text = session.recognize(pcm, self.access.check)
+            verified = bool(text)
+            return text
+
+        text = self.voice.listen(CONFIRM_SECONDS, recognize=recognize)
+        if not text or speaker_enrollment.setup_reply(text):
+            raise _VoiceRejected
+        return self.checked_request(text, None, verified=verified)
+
+    def activate(self, request: str, session: SpeechSession | None = None) -> str:
         if request:
             request = self.checked_request(request, self.voice.take_sample())
+        elif session:
+            request = self.first_request(session)
         else:
             # The wake word alone is never enough to read the profile.
             self.voice.discard()
@@ -503,8 +526,7 @@ class RegisteredVoice:
             return onboarding.enroll_by_voice(
                 self.store,
                 access.watch,
-                ask,
-                confirmations=self.confirmations,
+                onboarding.FaceQuestions(ask, self.confirmations),
                 expected=access.rows,
                 cancelled=self.voice.capture.cancelled,
             )
@@ -520,8 +542,11 @@ class RegisteredVoice:
 
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
         speaker = self._speaker(access, aliases)
+        initial = (
+            self.speech if speaker and not request and not self.confirmations else None
+        )
         if speaker:
-            request = speaker.activate(request)
+            request = speaker.activate(request, initial)
         self.voice.discard()
         owner = access.watch.owner
         access.local_only = local_only(request, aliases)
@@ -556,7 +581,7 @@ class RegisteredVoice:
             dialog.offer_voice_enrollment = (
                 self.speaker_verification and speaker_enrollment.installed()
             )
-        if cloud and not access.local_only:
+        if (cloud or initial) and not access.local_only:
             self._enable_cloud(access, loop)
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
@@ -665,7 +690,12 @@ class RegisteredVoice:
         self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, new: bool
     ) -> None:
         offer = self.confirmations and new and loop.dialog.offer_voice_enrollment
-        ask_cloud = not new and self.speech is not None and not access.local_only
+        ask_cloud = (
+            not new
+            and self.speech is not None
+            and not access.local_only
+            and loop.listen_request is None
+        )
         while not (loop.dialog.sleeping or loop.dialog.done):
             try:
                 access.check()

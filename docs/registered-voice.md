@@ -195,7 +195,11 @@ stop phrases. Review each result. A successful exit can include missed words.
    for the local recognition cue.
 2. Before uploading audio, the robot names the service, warns it may keep
    recordings and explains how to turn it off. For a new face the notice
-   comes **before the name prompt**. Returning users hear it after identity checks.
+   comes **before the name prompt**. On a returning face, the robot can
+   include it in the greeting. If a linked voice needs a longer sample,
+   it announces the provider before asking for the first full request.
+   That same recording can go directly to the provider after the local
+   speaker match. A failed check blocks the upload and personal greeting.
    By default no «Так» is needed. With `AGENT_VOICE_CONFIRMATIONS=1`, the
    robot instead asks for permission locally. Say «Так, я згоден» or
    «Так, я згодна» to allow uploads. A missing or unclear answer keeps STT

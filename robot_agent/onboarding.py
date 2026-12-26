@@ -4,6 +4,7 @@
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from robot_agent.camera import PreviewError
@@ -108,14 +109,35 @@ def _question(
     )
 
 
+@dataclass(frozen=True)
+class FaceQuestions:
+    ask: Callable[[str], str]
+    confirmations: bool
+
+    def name(self, guard: Callable[[], None]) -> str:
+        def guarded_ask(prompt: str) -> str:
+            guard()
+            try:
+                return self.ask(prompt)
+            finally:
+                guard()
+
+        if self.confirmations:
+            _question(guarded_ask, _CONSENT, intro=_EXPLANATION)
+        intro = "" if self.confirmations else _NOTICE
+        name = _question(guarded_ask, _NAME, intro=intro, name=True)
+        if self.confirmations:
+            _question(guarded_ask, f"Запам'ятати тебе під іменем {name}?")
+        return name
+
+
 def enroll_by_voice(
     store: ConversationStore,
     watch,
-    ask: Callable[[str], str],
+    questions: FaceQuestions,
     *,
     expected: list[tuple[str, str, bytes]],
     cancelled: Callable[[], bool] | None = None,
-    confirmations: bool = True,
 ) -> UserProfile:
     """Create a new ID only. Linking an existing account requires the local CLI."""
     from robot_agent.face_store import FaceVault
@@ -126,20 +148,7 @@ def enroll_by_voice(
         if cancelled and cancelled():
             raise EnrollmentStopped(INTERRUPTED)
 
-    def guarded_ask(prompt: str) -> str:
-        guard()
-        try:
-            return ask(prompt)
-        finally:
-            guard()
-
-    if confirmations:
-        _question(guarded_ask, _CONSENT, intro=_EXPLANATION)
-    name = _question(
-        guarded_ask, _NAME, intro="" if confirmations else _NOTICE, name=True
-    )
-    if confirmations:
-        _question(guarded_ask, f"Запам'ятати тебе під іменем {name}?")
+    name = questions.name(guard)
     samples = watch.samples()
     guard()
     vault = FaceVault(key_directory(), create=not expected)
