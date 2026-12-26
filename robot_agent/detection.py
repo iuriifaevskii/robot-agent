@@ -166,6 +166,7 @@ class Segmenter:
         self.on_brief: Callable[[float, bytes], None] | None = None
         self._brief: list[bytes] = []
         self._tail = 0
+        self._in_playback = False
 
     def _ready(self, playing: bool, reply_after: float) -> bool:
         if playing:
@@ -178,7 +179,9 @@ class Segmenter:
 
     def _probe(self, pcm: bytes, playing: bool, voiced: bool) -> None:
         """Offer an isolated short burst without firing onset or pausing output."""
-        if voiced or not playing or self.on_brief is None:
+        if voiced:
+            self._in_playback = playing
+        if voiced or not self._in_playback or self.on_brief is None:
             self._brief.clear()
             return
         if self.strong >= _KEYWORD_FRAMES:

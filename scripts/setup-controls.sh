@@ -45,3 +45,4 @@ else:
         extracted.rename(target)
 print("Ukrainian Vosk local controls ready.")
 PYTHON
+"$python" -m scripts.setup_stop

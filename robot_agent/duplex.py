@@ -121,6 +121,7 @@ class Capture:
         self._input_boundary = self.discard_before
         self.permitted: Callable[[], bool] | None = None
         self.poll_access: Callable[[], None] | None = None
+        self.poll_stop: Callable[[], bool] | None = None
         self.doubtful = False
         self.evidence = 0
 
@@ -262,6 +263,8 @@ class Capture:
             self.cancelled()
             if self.blocked():
                 raise Interrupted
+            if self.poll_stop and self.poll_stop():
+                return None
             if (item := self.take()) is not None:
                 if self.blocked():
                     raise Interrupted
@@ -357,6 +360,7 @@ class DuplexVoice:
         self.controls = recognize
         self.brief = _BriefStop(recognize)
         self.capture.segmenter.on_brief = self.brief.offer
+        self.capture.poll_stop = self._check_brief
 
     def discard(self) -> None:
         if self.brief:
@@ -444,6 +448,10 @@ class DuplexVoice:
         finally:
             self.capture.segmenter.standby = False
         if item is None:
+            # A stop caught on the last syllable can finish decoding here.
+            if self.heard:
+                text, self.heard = self.heard, ""
+                return text, True
             return None
         pcm, doubtful = item
         if not pcm and not doubtful:
@@ -486,8 +494,8 @@ class DuplexVoice:
     def _cancelled(self, send) -> bool:
         """Hold a paused reply until its sound proves to be a person or echo."""
         gate = self.capture.gate
-        if self.brief and gate.playing and not self.capture.cancelled():
-            self._check_brief(gate)
+        if gate.playing and not self.capture.cancelled() and self._check_brief():
+            raise Interrupted
         if gate.paused and not self.capture.cancelled():
             send(STOP)
             began = time.monotonic()
@@ -496,23 +504,28 @@ class DuplexVoice:
             gate.held += time.monotonic() - began
         return self.capture.cancelled()
 
-    def _check_brief(self, gate: Gate) -> None:
+    def _check_brief(self) -> bool:
+        if self.brief is None:
+            return False
+        gate = self.capture.gate
         after = max(gate.began, self.capture.discard_before, self.capture.started)
         try:
             text = self.brief.poll(after)
         except TranscriptionError:
             self.report("Short stop check failed. Continuing playback.")
-            return
-        if text and self.short_command(text, self.spoken) == "стоп":
-            self._interrupt("стоп")
+            return False
+        command = self.short_command(text, self.spoken) if text else ""
+        if command not in {"стоп", "стій", "stop"}:
+            return False
+        self._stop(command)
+        return True
 
-    def _interrupt(self, command: str) -> None:
+    def _stop(self, command: str) -> None:
         self.capture.stats.interruptions += 1
         # Enrollment and consent discard pending replies on interruption.
         if self.check_stop:
             self.check_stop(command)
         self.heard = command
-        raise Interrupted
 
     def _judge(self) -> None:
         # A person's clip cannot be taken here. It ends at least 100 ms after
@@ -524,7 +537,8 @@ class DuplexVoice:
         text = self.private_transcribe(pcm) if pcm else ""
         command = self.short_command(text, self.spoken)
         if command:
-            self._interrupt(command)
+            self._stop(command)
+            raise Interrupted
         self.capture.stats.false_pauses += 1
         gate = self.capture.gate
         gate.false_starts += 1

@@ -347,7 +347,7 @@ def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatc
     ("text", "spoken", "expected"),
     [
         ("Стоп.", "Можна сказати повтори.", "стоп"),
-        ("Не кажи стоп", "Гаразд.", ""),
+        ("не кажи стоп", "Гаразд.", ""),
         ("Робот привіт", "Скажи «Робот», потім привітайся.", ""),
         ("Тоді стоп!", "Гаразд.", "стоп"),
         ("Зупини голову!", "Гаразд.", "зупини голову"),
@@ -488,3 +488,20 @@ def test_standby_can_hear_short_wake_without_lowering_turn_onset(monkeypatch):
 def test_wake_recovery_is_limited_to_an_address_or_privacy_control(text, tail):
     assert voice_loop.wake_request(text, DEFAULT_WAKE) == tail
     assert voice_loop.wake_request(text, "Оріон") is None
+
+
+def test_brief_stop_on_final_syllable_survives_into_listening(monkeypatch):
+    from tests.test_voice import finish_at_once
+
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(duplex.background, "start", finish_at_once)
+    room.enable_controls(Mock(return_value="Стоп"))
+    room.check_stop = Mock()
+    _, clip = reply(sim)
+    sim.talk(3.78, 0.16)
+    room.play(clip, sim)
+    assert sim.pauses == 0
+    assert room.listen(1) == "стоп"
+    assert room.listen(1) == ""
+    room.check_stop.assert_called_once_with("стоп")

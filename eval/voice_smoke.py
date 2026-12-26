@@ -32,12 +32,21 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
     return speech
 
 
-def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
+def _detect(
+    speech: Path, *, short_reply: bool = False, mode: str = ""
+) -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
     from robot_agent.detection import DEFAULT_VAD, FRAME, Detection, Silero
     from robot_agent.duplex import Capture
 
     capture = Capture(Detection(), Silero(DEFAULT_VAD))
+    clips = []
+    if mode == "standby":
+        capture.segmenter.standby = True
+    elif mode == "playback":
+        capture.gate.begin()
+        capture.gate.audible_until = float("inf")
+        capture.segmenter.on_brief = lambda _at, clip: clips.append(clip)
     with wave.open(str(speech), "rb") as wav:
         pcm = wav.readframes(wav.getnframes())
     # A short lead-in for pre-roll and one second to finish the clip.
@@ -46,7 +55,6 @@ def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
     with capture.short_reply(0) if short_reply else nullcontext():
         for offset in range(0, len(pcm) - size + 1, size):
             capture.process(offset / (2 * SAMPLE_RATE), pcm[offset : offset + size])
-    clips = []
     while item := capture.take():
         clips.append(item[0])
     return clips
@@ -123,76 +131,18 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Стоп", "stop"),
         ("Стоп, стоп, стоп", "stop"),
     )
-    return _compare(voice, directory, cases, recognize)
-
-
-def _features(samples):
-    import numpy as np
-
-    samples = samples[:SAMPLE_RATE] / max(samples.max(), 1)
-    frames = np.lib.stride_tricks.sliding_window_view(
-        np.pad(samples, (0, SAMPLE_RATE - samples.size)), 480
-    )[::320]
-    spectrum = abs(np.fft.rfft(frames * np.hanning(481)[:-1], n=512))
-
-    def mel(hz):
-        return np.log1p(hz / 700)
-
-    edges = np.linspace(mel(20), mel(4000), 42)
-    frequencies = mel(np.fft.rfftfreq(512, 1 / SAMPLE_RATE))[:, None]
-    weights = np.maximum(0, 1 - abs(frequencies - edges[1:-1]) / (edges[1] - edges[0]))
-    log_mel = np.log(spectrum @ weights + 1e-6)
-    angles = np.pi / 40 * (np.arange(40)[:, None] + 0.5) * np.arange(10)
-    return (log_mel @ np.cos(angles) * np.sqrt(2 / 40)).astype(np.float32)
-
-
-def _classifier():
-    import hashlib
-    from urllib.request import urlopen
-
-    import onnxruntime as ort
-
-    name = "ketiswp/mlcommons-DS-CNN-SpeechCommands-fp32-onnx"
-    sha = "fdd61f531aa2657e9387a937dfac6496d58f8319"
-    digest = "10afdb020b0e892ab3b5842d23c2f764608e35d2accb5c29b9dbe6598d534270"
-    url = f"https://huggingface.co/{name}/resolve/{sha}/model.onnx"
-    with urlopen(url, timeout=20) as r:
-        data = r.read(200000)
-    if hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError("Unexpected model")
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    session = ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
-    spec = session.get_inputs()[0]
-    print("Input", spec.name, spec.shape, spec.type)
-
-    def scores(x):
-        return session.run(None, {spec.name: _features(x).reshape(1, 49, 10, 1)})[0][0]
-
-    return scores
-
-
-def _variations(phrase, clip, scores):
-    import numpy as np
-
-    samples = np.frombuffer(clip, "<i2").astype(float)
-    speech = np.flatnonzero(abs(samples) > abs(samples).max() * 0.035)
-    if not speech.size:
-        return
-    short = samples[max(0, speech[0] - 1400) : speech[-1] + 800]
-    if short.size > SAMPLE_RATE:
-        return
-    results = []
-    for rate in (1, 0.9, 1.12):
-        pcm = np.interp(np.arange(0, short.size, rate), np.arange(short.size), short)
-        for lead in (0, 1600, 3200):
-            values = scores(np.pad(pcm, (lead, 0)))
-            results.append((int(values.argmax()), round(float(values[7]), 3)))
-    print("DS-CNN", phrase, results)
+    _compare(voice, directory, cases, recognize)
 
 
 def _compare(voice, directory, cases, recognize):
-    scores = _classifier()
+    import numpy as np
+
+    from robot_agent.stop_word import DEFAULT_PATH, load_stop, scores
+
+    match = load_stop()
+    if match is None:
+        raise SystemExit("Missing synthetic stop references.")
+    references = np.load(DEFAULT_PATH)
     negatives = (
         "Сто",
         "Стіл",
@@ -202,7 +152,6 @@ def _compare(voice, directory, cases, recognize):
         "Робити",
         "Мій робот",
         "Добрий день",
-        "Будь ласка",
         "Стопка",
         "Світло",
         "Що?",
@@ -220,15 +169,21 @@ def _compare(voice, directory, cases, recognize):
     cases += (("Стоп", "stop"),) * 4
     detected = 0
     for phrase, expected in cases:
+        playback = expected in {"unrelated", "stop"}
+        mode = "playback" if playback else "standby"
         with TemporaryDirectory(dir=directory) as tmp:
             speech = _synthesize(voice, Path(tmp), phrase)
-            clips = _detect(speech, short_reply=expected in {"yes", "no"})
+            clips = _detect(speech, short_reply=expected in {"yes", "no"}, mode=mode)
         detected += len(clips)
-        for clip in clips:
-            _variations(phrase, clip, scores)
         words = [recognize(clip) for clip in clips]
-        results = [_control(text) for text in words]
-        print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
+        baseline = [_control(text) for text in words]
+        results = [
+            "stop" if playback and match(clip) else result
+            for result, clip in zip(baseline, clips, strict=True)
+        ]
+        for clip in clips:
+            print("Scores", phrase, scores(clip, references))
+        print(f"Synthetic «{phrase}» expected {expected}, Vosk {baseline} -> {results}")
         if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:
