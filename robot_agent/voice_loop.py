@@ -36,8 +36,7 @@ def wake_request(text: str, aliases: str) -> str | None:
             )
             if match:
                 return text[match.end() :].strip()
-    # Vosk sometimes joins the final vowel to the address. Accept these
-    # forms only before an explicit local-only request, never a normal turn.
+    # Accept a misheard ending only before an explicit local-only request.
     if "робот" in {a.strip().casefold() for a in aliases.split(",")}:
         match = re.fullmatch(r"робот[уи][, ]+(.+)", normalize(text))
         if match and match[1] in LOCAL_ONLY and "?" not in text:

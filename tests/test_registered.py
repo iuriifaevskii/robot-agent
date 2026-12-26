@@ -14,7 +14,6 @@ from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, m
 from robot_agent import (
     chat,
     cli,
-    local_controls,
     neck,
     objects_runtime,
     onboarding,
@@ -96,7 +95,6 @@ def devices(monkeypatch, tmp_path):
     database = _isolate_env(monkeypatch)
     monkeypatch.setattr(models, "ALLOW_MODEL_REQUESTS", False)
     monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "1")
-    monkeypatch.setenv("AGENT_CONTROLS_MODEL", str(tmp_path / "absent"))
     monkeypatch.setenv("AGENT_VOICE_PROFILES", "1")
     monkeypatch.setenv("AGENT_CAMERA_INDEX", "2")
     monkeypatch.setenv("AGENT_CAMERA_BACKEND", "opencv")
@@ -140,7 +138,6 @@ def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explic
         ("AGENT_FACE_RECOGNITION", "0"),
         ("AGENT_SPEAKER_VERIFICATION", "yes"),
         ("AGENT_VOICE_CONFIRMATIONS", "yes"),
-        ("AGENT_LOCAL_CONTROLS", "yes"),
         ("AGENT_OBJECT_RECOGNITION", "2"),
         ("AGENT_CAMERA_INDEX", "-1"),
     ],
@@ -312,7 +309,7 @@ def robot_example():
 def test_robot_example_needs_only_one_openai_key(robot_example, tmp_path):
     assert robot_example["AGENT_MODE"] == "robot"
     assert robot_example["AGENT_STT_FALLBACK"] == "local"
-    assert robot_example["AGENT_LOCAL_CONTROLS"] == "1"
+    assert robot_example["AGENT_WHISPER_MODEL"] == ".voice-models/ggml-base.bin"
     assert robot_example["AGENT_AUDIO_AEC"] == "local"
     assert robot_example["OPENAI_MODEL"]
     for key, value in robot_example.items():
@@ -1206,8 +1203,7 @@ class SpeechRoutes:
         self.capture = devices.voice.capture
         devices.voice.engine = cli.LocalVoice.return_value
         self.whisper = devices.voice.engine.transcribe_pcm
-        self.whisper.side_effect = AssertionError("unexpected Whisper pass")
-        controls = {
+        self.transcripts = {
             b"wake": "Робот",
             b"consent": "Так, дозволяю хмарне розпізнавання.",
             b"no": "Ні",
@@ -1216,7 +1212,7 @@ class SpeechRoutes:
             b"approve": "Так",
             b"withdraw": "Робот, тільки локально",
         }
-        self.controls = Mock(side_effect=controls.__getitem__)
+        self.whisper.side_effect = lambda pcm, prompt="": self.transcripts[pcm]
         self.remote = Mock(return_value=Result("Яка погода у Львові?", "STT complete"))
 
     @property
@@ -1252,7 +1248,6 @@ def cloud(devices, monkeypatch):
     monkeypatch.setenv("AGENT_MODE", "robot")
     monkeypatch.setenv("AGENT_STT_PROVIDER", "openai")
     routes = SpeechRoutes(devices)
-    monkeypatch.setattr(local_controls, "load_controls", lambda *_: routes.controls)
     monkeypatch.setattr(CloudSTT, "transcribe", routes.remote)
     devices.provider.side_effect = None
     turn = [
@@ -1275,11 +1270,11 @@ def test_same_robot_flow_with_platform_camera(devices, cloud, monkeypatch, pi):
         Result("Яка погода?", "ok"),
         Result("", "offline", fallback=True),
     ]
-    cloud.whisper.side_effect = ["Покажи мої факти"]
+    cloud.transcripts[b"fallback"] = "Покажи мої факти"
     cloud.run(b"wake", b"name", b"request", b"fallback", None, pi=pi)
     devices.camera.assert_called_once_with(2, {}, backend=backend)
     assert cloud.uploads == [b"name", b"request", b"fallback"]
-    assert cloud.local == [b"fallback"]
+    assert cloud.local == [b"wake", b"fallback"]
     assert devices.spoken[-4:] == ["Привіт, Юра!", "answer", NO_FACTS, STANDBY]
     devices.provider.assert_called_once()
 
@@ -1289,14 +1284,13 @@ def test_first_full_request_after_wake_checks_speaker_before_cloud(
     devices, enrolled, cloud, monkeypatch, clip
 ):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
-    cloud.controls.side_effect = ["Робот", "Чужий запит"]
+    cloud.transcripts[b"other"] = "Чужий запит"
     cloud.run(b"wake", clip, None)
     assert sum("Опен Ей Ай" in line for line in devices.spoken) == 1
-    assert cloud.local == []
+    assert cloud.local == ([b"wake"] if clip == b"owner" else [b"wake", clip])
     if clip == b"owner":
         assert cloud.uploads == [clip]
         devices.provider.assert_called_once()
-        assert cloud.controls.call_count == 1
     else:
         assert cloud.uploads == []
         assert devices.spoken[-1] == registered._VOICE_REFUSAL
@@ -1307,9 +1301,11 @@ def test_failed_recognizers_do_not_report_identity_loss(devices, cloud, monkeypa
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     devices.known()
     cloud.remote.return_value = Result("", "timeout", fallback=True)
-    cloud.whisper.side_effect = TranscriptionError("private")
+    error = TranscriptionError("private")
+    cloud.whisper.side_effect = ["Робот", error, error, error]
     cloud.run(b"wake", b"one", b"two", b"three")
-    assert cloud.uploads == cloud.local == [b"one", b"two", b"three"]
+    assert cloud.uploads == [b"one", b"two", b"three"]
+    assert cloud.local == [b"wake", *cloud.uploads]
     assert "розібрати мовлення" in devices.spoken[-1]
     assert registered.REFUSAL not in devices.spoken
     devices.provider.assert_not_called()
@@ -1332,7 +1328,7 @@ def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeyp
         )
 
     cloud.remote.side_effect = recognize
-    cloud.whisper.side_effect = ["Як справи?"]
+    cloud.transcripts[b"private"] = "Як справи?"
     cloud.run(
         b"wake",
         b"question",
@@ -1346,7 +1342,7 @@ def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeyp
     )
     assert notices == [1, 1, 1, 2]
     assert cloud.uploads == [b"question", b"save", b"disable", b"question"]
-    assert cloud.local == [b"private"]
+    assert cloud.local == [b"wake", b"private", b"wake"]
     assert [row[1] for row in devices.store.list_memories(owner)] == ["я люблю чай"]
     assert devices.provider.call_count == 3
 
@@ -1355,14 +1351,14 @@ def test_default_cloud_announces_before_each_wake_upload(devices, cloud, monkeyp
 @pytest.mark.parametrize("wake", ["Робот, тільки локально", "робот кілька локально"])
 def test_local_wake_blocks_all_uploads(devices, cloud, monkeypatch, known, wake):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
-    cloud.controls.side_effect = [wake]
+    cloud.transcripts[b"withdraw"] = wake
     if known:
         devices.known()
-    cloud.whisper.side_effect = ["Як справи?"] if known else ["Юра", "Як справи?"]
+    cloud.transcripts.update({b"name": "Юра", b"question": "Як справи?"})
     clips = [b"question"] if known else [b"name", b"question"]
     cloud.run(b"withdraw", *clips, None)
     assert cloud.uploads == []
-    assert cloud.local == clips
+    assert cloud.local == [b"withdraw", *clips]
     assert len(devices.store.face_references()) == 1
     devices.provider.assert_called_once()
     assert devices.provider.call_args.args[2].text == "Як справи?"
@@ -1371,7 +1367,7 @@ def test_local_wake_blocks_all_uploads(devices, cloud, monkeypatch, known, wake)
 def test_default_overlap_cannot_trigger_an_immediate_write(devices, cloud, monkeypatch):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     owner = devices.known()
-    cloud.controls.side_effect = ["Робот", "Запам'ятай, що я люблю чай."]
+    cloud.transcripts[b"command"] = "Запам'ятай, що я люблю чай."
 
     def early_command():
         cloud.capture.gate.audible_until = cloud.capture.received
@@ -1401,8 +1397,7 @@ def test_default_cloud_profile_asks_only_for_a_name(
     ((owner, _, _),) = devices.store.face_references()
     assert devices.store.speaker_reference(owner) is None
     assert cloud.uploads == [b"name", b"question"]
-    assert cloud.local == []
-    cloud.controls.assert_called_once_with(b"wake")
+    assert cloud.local == [b"wake"]
     assert "Привіт, Юра!" in devices.spoken
     assert all("шаблон голосу" not in line for line in devices.spoken)
     setup_voice.assert_not_called()
@@ -1424,10 +1419,10 @@ def test_default_profile_needs_a_clear_name(devices, cloud, monkeypatch, answers
 def test_default_opt_out_at_name_prompt_continues_locally(devices, cloud, monkeypatch):
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     cloud.remote.return_value = Result("Тільки локально", "ok")
-    cloud.whisper.side_effect = ["Юра", "Як справи?"]
+    cloud.transcripts.update({b"name": "Юра", b"question": "Як справи?"})
     cloud.run(b"wake", b"disable", b"name", b"question", None)
     assert cloud.uploads == [b"disable"]
-    assert cloud.local == [b"name", b"question"]
+    assert cloud.local == [b"wake", b"name", b"question"]
     assert len(devices.store.face_references()) == 1
     assert "Привіт, Юра!" in devices.spoken
     devices.provider.assert_called_once()
@@ -1438,7 +1433,6 @@ def test_local_profile_with_confirmations_off_needs_only_a_name(
 ):
     monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "0")
     monkeypatch.setenv("AGENT_STT_PROVIDER", "local")
-    monkeypatch.setenv("AGENT_LOCAL_CONTROLS", "0")
     cloud.whisper.side_effect = ["Робот", "Юра", "Покажи мої факти"]
     cloud.run(b"wake", b"name", b"facts", None)
     assert cloud.uploads == []
@@ -1456,14 +1450,14 @@ def test_default_explicit_voice_setup_needs_local_samples_and_a_matching_code(
     monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
     owner = devices.known()
     cloud.remote.return_value = Result("Запам'ятай мій голос", "ok")
-    cloud.controls.side_effect = [
+    cloud.whisper.side_effect = [
         "Робот",
         *speaker_enrollment.PHRASES,
         f"Підтверджую код {code}",
     ]
     cloud.run(b"wake", b"command", *(pcm for _, pcm in _SAMPLES), b"owner", None)
     assert cloud.uploads == [b"command"]
-    assert cloud.local == []
+    assert cloud.local == [b"wake", *(pcm for _, pcm in _SAMPLES), b"owner"]
     assert any("Підтверджую код 372" in line for line in devices.spoken)
     assert bool(devices.store.speaker_reference(owner)) == (code == "372")
     devices.provider.assert_not_called()
@@ -1474,10 +1468,10 @@ def test_cloud_or_same_clip_fallback_dispatched_once(devices, cloud, timeout):
     owner = devices.known()
     if timeout:
         cloud.remote.return_value = Result("", "timeout", fallback=True)
-        cloud.whisper.side_effect = ["Яка погода у Льоні?"]
+        cloud.transcripts[b"question"] = "Яка погода у Льоні?"
     cloud.run(b"wake", b"consent", b"question", None)
     assert cloud.uploads == [b"question"]
-    assert cloud.local == ([b"question"] if timeout else [])
+    assert cloud.local == [b"wake", b"consent"] + ([b"question"] if timeout else [])
     assert not cloud.remote.call_args.args[1]()
     devices.provider.assert_called_once()
     expected = "Яка погода у Льоні?" if timeout else "Яка погода у Львові?"
@@ -1493,7 +1487,7 @@ def test_cloud_empty_or_delayed_approval_cannot_start_chat(devices, cloud, text)
     cloud.remote.return_value = Result(text, "ok")
     cloud.run(b"wake", b"consent", b"question", None)
     assert cloud.uploads == [b"question"]
-    assert cloud.local == []
+    assert cloud.local == [b"wake", b"consent"]
     devices.provider.assert_not_called()
 
 
@@ -1503,7 +1497,7 @@ def test_empty_cloud_results_keep_listening_without_a_refusal(devices, cloud):
     cloud.remote.side_effect = [silence, silence, silence, Result("Яка погода?", "ok")]
     cloud.run(b"wake", b"consent", b"noise", b"noise", b"noise", b"question", None)
     assert cloud.uploads == [b"noise", b"noise", b"noise", b"question"]
-    assert cloud.local == []
+    assert cloud.local == [b"wake", b"consent"]
     assert registered.REFUSAL not in devices.spoken
     assert NOT_HEARD not in devices.spoken
     devices.provider.assert_called_once()
@@ -1519,8 +1513,7 @@ def test_cloud_first_for_new_face_and_followup_without_reasking(devices, cloud):
     ]
     cloud.run(b"wake", b"consent", b"create", b"name", b"confirm", b"question", None)
     assert cloud.uploads == [b"create", b"name", b"confirm", b"question"]
-    assert cloud.local == []
-    assert cloud.controls.call_count == 2
+    assert cloud.local == [b"wake", b"consent"]
     assert "Привіт, Юра!" in devices.spoken
     assert len(devices.store.face_references()) == 1
     devices.provider.assert_called_once()
@@ -1530,19 +1523,19 @@ def test_cloud_first_for_new_face_and_followup_without_reasking(devices, cloud):
 @pytest.mark.parametrize("reply", [b"no", b"unsure", None])
 def test_cloud_requires_separate_fresh_recognized_consent(devices, cloud, reply):
     devices.known()
-    cloud.whisper.side_effect = ["Де мій чай?"]
+    cloud.transcripts[b"question"] = "Де мій чай?"
     cloud.run(b"wake", reply, b"question", None)
     assert cloud.uploads == []
-    assert cloud.local == [b"question"]
+    assert cloud.local == [b"wake", *([reply] if reply else []), b"question"]
     devices.provider.assert_called_once()
     assert devices.spoken.count("answer") == 1
 
 
 def test_refusing_cloud_still_allows_local_face_registration(devices, cloud):
-    cloud.whisper.side_effect = ["Так", "Юра", "Так", "Яка погода?"]
+    cloud.whisper.side_effect = ["Робот", "Ні", "Так", "Юра", "Так", "Яка погода?"]
     cloud.run(b"wake", b"no", b"create", b"name", b"confirm", b"question", None)
     assert cloud.uploads == []
-    assert cloud.local == [b"create", b"name", b"confirm", b"question"]
+    assert cloud.local == [b"wake", b"no", b"create", b"name", b"confirm", b"question"]
     assert "Привіт, Юра!" in devices.spoken
     devices.provider.assert_called_once()
 
@@ -1552,7 +1545,7 @@ def test_cloud_unclear_consent_gets_a_fresh_reply(devices, cloud, unclear):
     cloud.remote.side_effect = [Result(unclear, "no transcript"), Result("Ні.", "ok")]
     cloud.run(b"wake", b"consent", b"unclear", b"decline")
     assert cloud.uploads == [b"unclear", b"decline"]
-    assert cloud.local == []
+    assert cloud.local == [b"wake", b"consent"]
     assert "профіль не створюю" in devices.spoken[-1]
     devices.watch.samples.assert_not_called()
     assert not devices.store.list_users()
@@ -1585,10 +1578,10 @@ def test_face_setup_falls_back_on_a_single_failed_answer(devices, cloud):
         Result("Юра", "ok"),
         Result("Так", "ok"),
     ]
-    cloud.whisper.side_effect = ["Так"]
+    cloud.transcripts[b"create"] = "Так"
     cloud.run(b"wake", b"consent", b"create", b"name", b"confirm", None)
     assert cloud.uploads == [b"create", b"name", b"confirm"]
-    assert cloud.local == [b"create"]
+    assert cloud.local == [b"wake", b"consent", b"create"]
     assert "Привіт, Юра!" in devices.spoken
     devices.provider.assert_not_called()
 
@@ -1597,7 +1590,7 @@ def test_cloud_opt_out_during_face_setup_cancels_registration(devices, cloud):
     cloud.remote.side_effect = [Result("Так", "ok"), Result("Тільки локально", "ok")]
     cloud.run(b"wake", b"consent", b"create", b"withdraw")
     assert cloud.uploads == [b"create", b"withdraw"]
-    assert cloud.local == []
+    assert cloud.local == [b"wake", b"consent"]
     assert "Хмарне розпізнавання вимкнено" in devices.spoken[-1]
     devices.watch.samples.assert_not_called()
     assert not devices.store.list_users()
@@ -1611,7 +1604,7 @@ def test_cloud_commands_require_local_approval_and_respect_opt_out(devices, clou
         Result("Запам'ятай, що я люблю чай.", "ok"),
         Result("Тільки локально", "ok"),
     ]
-    cloud.whisper.side_effect = ["Де мій чай?"]
+    cloud.transcripts[b"question"] = "Де мій чай?"
     cloud.run(
         b"wake",
         b"consent",
@@ -1623,7 +1616,7 @@ def test_cloud_commands_require_local_approval_and_respect_opt_out(devices, clou
         None,
     )
     assert cloud.uploads == [b"stop", b"command", b"disable"]
-    assert cloud.local == [b"question"]
+    assert cloud.local == [b"wake", b"consent", b"approve", b"question"]
     assert len(devices.store.list_memories(owner)) == 1
     devices.provider.assert_called_once()
     assert "Хмарне розпізнавання вимкнено." in devices.spoken
@@ -1647,7 +1640,7 @@ def test_local_approval_starting_in_the_speaker_tail_cannot_write(devices, cloud
 
 def test_cloud_is_gated_by_each_local_speaker_check(devices, enrolled, cloud):
     owner, factory = enrolled
-    cloud.controls.side_effect = [
+    cloud.whisper.side_effect = [
         "Робот, привіт, давай поговоримо",
         "Так, я згоден",
         "Підтверджую код 372",
@@ -1690,7 +1683,7 @@ def test_cloud_consent_in_the_echo_tail_is_never_recognized(devices, cloud):
         return b"consent"
 
     cloud.run(b"wake", early_consent, None)
-    cloud.controls.assert_called_once_with(b"wake")
+    assert cloud.local == [b"wake"]
     assert not cloud.uploads
     devices.provider.assert_not_called()
 
@@ -1717,37 +1710,37 @@ def test_room_noise_cannot_cancel_cloud_transcription_or_replace_a_turn(devices,
 
 
 @pytest.mark.parametrize("provider", ["local", "elevenlabs"])
-def test_no_cloud_uses_local_controls_and_whisper_for_chat(
-    devices, cloud, monkeypatch, provider
-):
+def test_no_cloud_uses_whisper_for_wake_and_chat(devices, cloud, monkeypatch, provider):
     devices.known()
     monkeypatch.setenv("AGENT_STT_PROVIDER", provider)
-    cloud.whisper.side_effect = ["Яка погода?"]
+    cloud.transcripts[b"ordinary"] = "Яка погода?"
     cloud.run(b"wake", b"ordinary", None)
     assert devices.spoken == ["Привіт, Юра!", "answer", STANDBY]
     assert cloud.uploads == []
-    cloud.controls.assert_called_once_with(b"wake")
-    assert cloud.local == [b"ordinary"]
+    assert cloud.local == [b"wake", b"ordinary"]
 
 
 def test_cloud_opt_out_during_choice_also_cancels_local_write(devices, cloud):
     owner = devices.known()
     cloud.remote.return_value = Result("Запам'ятай, що я люблю чай.", "ok")
-    cloud.whisper.side_effect = ["Де мій чай?"]
+    cloud.transcripts[b"question"] = "Де мій чай?"
     cloud.run(b"wake", b"consent", b"command", b"withdraw", b"question", None)
     assert "Хмарне розпізнавання вимкнено." in devices.spoken
     assert not devices.store.list_memories(owner)
     assert cloud.uploads == [b"command"]
-    assert cloud.local == [b"question"]
+    assert cloud.local == [b"wake", b"consent", b"withdraw", b"question"]
     devices.provider.assert_called_once()
 
 
 def test_unclear_consent_keeps_verified_chat_local(devices, enrolled, cloud):
-    cloud.controls.side_effect = ["Робот, привіт, давай поговоримо", "Так"]
-    cloud.whisper.side_effect = ["Де мій чай?"]
+    cloud.whisper.side_effect = [
+        "Робот, привіт, давай поговоримо",
+        "Так",
+        "Де мій чай?",
+    ]
     cloud.run(b"owner", b"short", b"owner", None)
     assert cloud.uploads == []
-    assert cloud.local == [b"owner"]
+    assert cloud.local == [b"owner", b"short", b"owner"]
     devices.provider.assert_called_once()
     assert devices.spoken[-2:] == ["answer", STANDBY]
 
@@ -1755,7 +1748,7 @@ def test_unclear_consent_keeps_verified_chat_local(devices, enrolled, cloud):
 def test_addressed_question_in_active_chat_uses_cloud_after_speaker_check(
     devices, enrolled, cloud
 ):
-    cloud.controls.side_effect = ["Робот, привіт, давай поговоримо", "Так, я згоден"]
+    cloud.whisper.side_effect = ["Робот, привіт, давай поговоримо", "Так, я згоден"]
     cloud.remote.return_value = Result("Робот, де мій чай?", "ok")
     cloud.run(b"owner", b"owner", b"owner", None)
     assert cloud.uploads == [b"owner"]
@@ -1793,11 +1786,11 @@ def test_cloud_wait_deadline_falls_back_once_and_drops_late_success(
         release.set()
 
     cloud.remote.side_effect = slow
-    cloud.whisper.side_effect = ["Де мій чай?"]
+    cloud.transcripts[b"question"] = "Де мій чай?"
     cloud.run(b"wake", b"consent", b"question", finish)
     assert finished.wait(2)
     assert cloud.uploads == [b"question"]
-    assert cloud.local == [b"question"]
+    assert cloud.local == [b"wake", b"consent", b"question"]
     devices.provider.assert_called_once()
     assert devices.provider.call_args.args[2].text == "Де мій чай?"
     assert devices.spoken.count("answer") == 1
@@ -1805,28 +1798,34 @@ def test_cloud_wait_deadline_falls_back_once_and_drops_late_success(
 
 def test_cloud_consent_expires_at_standby(devices, cloud):
     devices.known()
-    cloud.whisper.side_effect = ["Як справи?"]
+    cloud.transcripts[b"second"] = "Як справи?"
     cloud.run(b"wake", b"consent", b"first", None, b"wake", b"no", b"second", None)
     assert cloud.uploads == [b"first"]
-    assert cloud.local == [b"second"]
+    assert cloud.local == [b"wake", b"consent", b"wake", b"no", b"second"]
     assert devices.provider.call_count == 2
 
 
 def test_voice_setup_withdraws_uploads_even_on_refusal(devices, setup_voice, cloud):
     owner = devices.known()
     cloud.remote.return_value = Result("Запам'ятай мій голос", "ok")
-    cloud.whisper.side_effect = ["Як справи?"]
+    cloud.transcripts[b"private"] = "Як справи?"
     cloud.run(b"wake", b"consent", b"command", b"withdraw", b"private", None)
     assert devices.store.speaker_reference(owner) is None
     assert cloud.uploads == [b"command"]
-    assert cloud.local == [b"private"]
+    assert cloud.local == [b"wake", b"consent", b"withdraw", b"private"]
     devices.provider.assert_called_once()
 
 
 def test_late_voice_samples_after_timeout_stay_local(devices, setup_voice, cloud):
     owner = devices.known()
     cloud.remote.return_value = Result("Запам'ятай мій голос", "ok")
-    cloud.whisper.side_effect = [speaker_enrollment.PHRASES[0], _CODE[0], "Як справи?"]
+    cloud.transcripts.update(
+        {
+            b"late-sample": speaker_enrollment.PHRASES[0],
+            b"late-code": _CODE[0],
+            b"question": "Як справи?",
+        }
+    )
     cloud.run(
         b"wake",
         b"consent",
@@ -1840,13 +1839,20 @@ def test_late_voice_samples_after_timeout_stay_local(devices, setup_voice, cloud
     )
     assert devices.store.speaker_reference(owner) is None
     assert cloud.uploads == [b"command"]
-    assert cloud.local == [b"late-sample", b"late-code", b"question"]
+    assert cloud.local == [
+        b"wake",
+        b"consent",
+        b"approve",
+        b"late-sample",
+        b"late-code",
+        b"question",
+    ]
     devices.provider.assert_called_once()
     assert devices.provider.call_args.args[2].text == "Як справи?"
 
 
 def test_voice_setup_stays_local_then_cloud_resumes(devices, setup_voice, cloud):
-    cloud.controls.side_effect = [
+    cloud.whisper.side_effect = [
         "Робот",
         "Так, я згоден",
         "Так",
@@ -1877,5 +1883,12 @@ def test_voice_setup_stays_local_then_cloud_resumes(devices, setup_voice, cloud)
     assert devices.store.speaker_reference(owner)
     assert NO_FACTS in devices.spoken
     assert cloud.uploads == [b"create", b"name", b"confirm", b"owner"]
-    assert cloud.local == []
+    assert cloud.local == [
+        b"wake",
+        b"consent",
+        b"voice-consent",
+        *(pcm for _, pcm in _SAMPLES),
+        _CODE[1],
+        b"owner",
+    ]
     devices.provider.assert_called_once()

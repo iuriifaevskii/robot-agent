@@ -192,9 +192,7 @@ def test_playback_and_replay_ignore_even_sustained_speech(
         score=lambda audio: float(audio.any()),
         config=Detection(minimum_ms=minimum_ms),
     )
-    local = Mock(return_value="Стоп")
     remote = Mock(return_value="Запам'ятай це")
-    room.enable_controls(local)
     room.check_stop = Mock()
     expressions = []
     room.eyes = expressions.append
@@ -211,7 +209,6 @@ def test_playback_and_replay_ignore_even_sustained_speech(
     assert expressions == [Eye.SPEAKING, Eye.LISTENING] * 2
     assert sim.packets.count(mouth.STOP) == 2
     assert sim.capture.stats.clips == 0
-    local.assert_not_called()
     remote.assert_not_called()
     room.check_stop.assert_not_called()
     room.engine.transcribe_pcm.assert_not_called()
@@ -285,12 +282,12 @@ def test_processing_and_recognition_do_not_queue_a_second_turn(monkeypatch):
 def test_fresh_stop_still_reaches_the_neck_while_listening(monkeypatch):
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim)
-    room.enable_controls(Mock(return_value="Стоп"))
+    room.engine.transcribe_pcm.return_value = "Стоп"
     room.check_stop = Mock()
     sim.talk(sim.now + 0.2, 0.5)
     assert room.listen(2) == "Стоп"
     room.check_stop.assert_called_once_with("Стоп")
-    room.engine.transcribe_pcm.assert_not_called()
+    room.engine.transcribe_pcm.assert_called_once()
 
 
 def test_short_answers_still_reach_choices_and_separate_voice_consent(monkeypatch):
@@ -387,17 +384,22 @@ def test_whisper_receives_the_prompt_only_when_given(monkeypatch, tmp_path):
     assert commands[1][-2:] == ["--prompt", "Робот, слухай мене."]
 
 
-def test_standby_can_hear_short_wake_without_lowering_turn_onset(monkeypatch):
+def test_standby_and_conversation_ignore_brief_noise(monkeypatch):
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim, config=Detection(minimum_ms=320))
-    recognize = Mock(return_value="Робот")
-    room.enable_controls(recognize)
+    room.engine.transcribe_pcm.return_value = "Робот, привіт"
+    remote = Mock()
+    prompt = wake_prompt(DEFAULT_WAKE)
     sim.talk(1.4, 0.192)
-    assert room.listen(None, wake_prompt(DEFAULT_WAKE)) == "Робот"
+    sim.talk(2.8, 0.55)
+    assert room.listen(None, prompt, recognize=remote) == "Робот, привіт"
+    assert sim.capture.received >= 2.7
+    room.engine.transcribe_pcm.assert_called_once()
+    assert room.engine.transcribe_pcm.call_args.args[1] == prompt
     sim.talk(sim.now + 0.4, 0.192)
-    assert room.listen(1.5, COMMAND_PROMPT) == ""
-    recognize.assert_called_once()
-    room.engine.transcribe_pcm.assert_not_called()
+    assert room.listen(1.5, COMMAND_PROMPT, recognize=remote) == ""
+    assert sim.capture.stats.clips == 1
+    remote.assert_not_called()
 
 
 @pytest.mark.parametrize(

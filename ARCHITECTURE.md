@@ -121,7 +121,6 @@ robot_agent/
   voice.py      optional local recording, transcription, synthesis and playback
   voice_loop.py shared voice interaction, wake and confirmation prompts
   speech_session.py  per-encounter notice or opt-in, STT routing and cancellation
-  local_controls.py  optional Ukrainian Vosk recognizer for local controls
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
@@ -201,9 +200,9 @@ terminal and development voice behavior unchanged.
 On Pi 5, set `AGENT_MODE=robot` before `./scripts/pi.sh setup`. The
 [installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start) adds the
 headless face stack, models and video access in robot mode. It installs
-the camera tools for `auto` or `rpicam` and attempts Ukrainian Vosk setup
-at the default controls path with `AGENT_LOCAL_CONTROLS=1`. Speaker
-verification and object detection require separate model setup.
+the camera tools for `auto` or `rpicam` when needed. The Pi installer and
+Linux ARM64 CI share `scripts/pi-voice.sh` for whisper.cpp and the speech
+models. Speaker verification and object detection require separate models.
 
 The installer enables a lingering systemd user service. Both the service
 and `./scripts/pi.sh run` read the same `.env` from the checkout. Stop the
@@ -233,7 +232,7 @@ always hands-free and checks [identity after wake](#recognition-and-conversation
 before giving a personal cue or dispatching a request.
 Silero runs locally on 32 ms frames of 16 kHz
 mono audio. It segments speech without recognizing words. A bounded pre-roll
-keeps the start of the request. A local recognizer transcribes standby clips.
+keeps the start of the request. Whisper transcribes standby clips locally.
 The application matches a leading alias from `AGENT_WAKE_WORDS` and discards
 unrelated standby transcripts. Temporary audio and STT files are cleaned up.
 
@@ -276,9 +275,8 @@ This prevents a truncated instruction or its tail becoming a separate action.
 An awake robot asks for a shorter request. Three failed transcriptions in a row
 end the program.
 
-Silero scores each 32 ms frame once. Normal onset defaults to 256 ms
-and the example uses 320 ms. With Ukrainian controls available, four
-strong frames (128 ms) qualify a standby clip for a local wake check.
+Silero scores each 32 ms frame once. Standby and conversation use the
+same minimum speech duration, 256 ms by default and 320 ms in the example.
 The first fresh reply to a choice, face setup or voice consent prompt
 can qualify after three frames (96 ms). Normal sensitivity resumes after
 the clip, timeout or discard. Local Whisper output containing only the
@@ -320,7 +318,7 @@ uploads for that encounter. A new wake starts a new encounter.
 ```mermaid
 flowchart TD
     Clip["Completed microphone clip"] --> Route{"Cloud active for this step?"}
-    Route -->|No| Local["Local recognition"]
+    Route -->|No| Local["Local Whisper"]
     Route -->|Yes| Check{"Identity and clip still valid?"}
     Check -->|No| Drop["Discard"]
     Check -->|Yes| Budget{"Provider available and budget reserved?"}
@@ -340,10 +338,10 @@ identity cannot trigger a second attempt. For unclear consent, request a
 fresh answer when that step permits it. Local code validates replies and
 authorizes any change.
 
-Standby, wake, strict cloud permission, voice enrollment, spoken codes,
-and protected approvals stay on device. Both hands-free modes use installed
-Ukrainian Vosk controls by default, independently of the conversation
-provider. Missing or disabled controls fall back to Whisper for full clips.
+Whisper is the only local speech recognizer in both hands-free modes.
+It handles standby, wake, strict cloud permission, voice enrollment,
+spoken codes and protected approvals on the device, regardless of the
+conversation provider.
 A command on a fresh turn, even «Стоп» or «Тільки локально»,
 can reach the provider before the application recognizes it. The service
 receives one utterance without profile metadata, memory, camera frames or

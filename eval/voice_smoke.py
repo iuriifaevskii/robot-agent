@@ -1,4 +1,4 @@
-"""Exercise Ukrainian Piper, whisper.cpp or Vosk without physical devices."""
+"""Exercise Ukrainian Piper, Silero and whisper.cpp without physical devices."""
 
 import argparse
 import subprocess
@@ -31,7 +31,7 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
     return speech
 
 
-def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[bytes]:
+def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
     from robot_agent.detection import (
         DEFAULT_VAD,
@@ -45,7 +45,7 @@ def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[
     score = Silero(DEFAULT_VAD)
     clips = []
     config = Detection()
-    segmenter = Segmenter(config, standby=mode == "standby", short=short_reply)
+    segmenter = Segmenter(config, short=short_reply)
     with wave.open(str(speech), "rb") as wav:
         pcm = wav.readframes(wav.getnframes())
     # A short lead-in for pre-roll and one second to finish the clip.
@@ -56,7 +56,7 @@ def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[
         clip = segmenter.feed(audio, offset / (2 * SAMPLE_RATE), score(audio))
         if clip:
             clips.append(clip)
-            segmenter = Segmenter(config, standby=mode == "standby")
+            segmenter = Segmenter(config)
     return clips
 
 
@@ -91,73 +91,38 @@ def _check_replies(voice: LocalVoice, directory: Path) -> None:
         print("Some replies were missed. Check the individual results above.")
 
 
-def _control(text: str) -> str:
-    from robot_agent.speech_session import _confirmed
-    from robot_agent.voice_loop import DEFAULT_WAKE, local_only, wake_request
-    from robot_agent.voice_tools import shortcut
-
-    if _confirmed(text):
-        return "yes"
-    addressed = wake_request(text, DEFAULT_WAKE) is not None
-    if local_only(text, DEFAULT_WAKE):
-        return "wake-local" if addressed else "local"
-    if addressed:
-        return "wake"
-    if (command := shortcut(text)) and command.name == "stop_speech":
-        return "stop"
-    return "no" if onboarding.declined(text) else "unclear"
-
-
-def _check_controls(voice: LocalVoice, directory: Path) -> None:
-    from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
-
-    recognize = load_controls(DEFAULT_CONTROLS, "uk", print)
-    if recognize is None:
-        raise SystemExit("Vosk local controls were not loaded.")
-    cases = (
-        ("Робот", "wake"),
-        ("Робот, привіт", "wake"),
-        ("Так, я згоден", "yes"),
-        ("Так, я згодна", "yes"),
-        ("Тільки локально", "local"),
-        ("Робот, локально", "wake-local"),
-        ("Робот, тільки локально", "wake-local"),
-        ("Робот, вимкни хмару", "wake-local"),
-        (REFUSALS[0], "no"),
-        ("Стоп", "stop"),
-        ("Стоп, стоп, стоп", "stop"),
+def _check_wake(voice: LocalVoice, directory: Path) -> None:
+    from robot_agent.voice_loop import (
+        DEFAULT_WAKE,
+        local_only,
+        wake_prompt,
+        wake_request,
     )
-    detected = 0
-    for phrase, expected in cases:
-        mode = "standby" if expected.startswith("wake") else ""
+
+    prompt = wake_prompt(DEFAULT_WAKE)
+    for phrase in ("Робот, привіт.", "Робот, тільки локально."):
         with TemporaryDirectory(dir=directory) as tmp:
-            speech = _synthesize(voice, Path(tmp), phrase)
-            clips = _detect(speech, short_reply=expected in {"yes", "no"}, mode=mode)
-        detected += len(clips)
-        results = [_control(recognize(clip)) for clip in clips]
-        print(f"Synthetic «{phrase}» expected {expected}, Vosk {results}")
-        if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
-            raise SystemExit("Vosk mistook a synthetic refusal for consent.")
-    if not detected:
-        raise SystemExit("Silero sent no synthetic control clips to Vosk.")
+            clips = _detect(_synthesize(voice, Path(tmp), phrase))
+        text = voice.transcribe_pcm(clips[0], prompt) if clips else ""
+        awake = wake_request(text, DEFAULT_WAKE) is not None
+        private = awake and local_only(text, DEFAULT_WAKE)
+        print(f"Synthetic wake «{phrase}» -> {text!r} (wake={awake}, local={private})")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--duplex", action="store_true")
-    parser.add_argument("--controls", action="store_true")
     args = parser.parse_args()
     voice = LocalVoice()
     with TemporaryDirectory(prefix="robot-agent-smoke-") as tmp:
         directory = Path(tmp)
-        if args.controls:
-            return _check_controls(voice, directory)
         voice.check()
         speech = _synthesize(voice, directory, PHRASE)
         if args.duplex and not _detect(speech):
             raise SystemExit("Silero did not segment the Ukrainian Piper phrase.")
         text = voice.transcribe(speech, directory / "recognized")
         if args.duplex:
+            _check_wake(voice, directory)
             _check_replies(voice, directory)
     print(text)
     keywords = ("привіт", "олена", "україн")

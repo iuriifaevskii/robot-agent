@@ -31,12 +31,9 @@ dependencies in the same environment that runs the voice agent.
 source .venv/bin/activate
 python -m pip install -r requirements-camera.txt
 python -m eval.voice_smoke --duplex
-bash scripts/setup-controls.sh
 bash scripts/setup-camera.sh
 ```
 
-Skip `setup-controls.sh` if you already installed or disabled
-[Ukrainian local controls](#use-a-small-ukrainian-recognizer-for-local-controls).
 Skip the last command if you already installed both YuNet and SFace for
 [local matching](local-faces.md). The script downloads the models into
 `.vision-models` and tests them in a separate `.venv-camera`. Keep using
@@ -185,7 +182,6 @@ AGENT_MODE=robot
 AGENT_STT_PROVIDER=openai
 AGENT_STT_MODEL=
 AGENT_STT_LANGUAGE=uk
-AGENT_LOCAL_CONTROLS=1
 AGENT_STT_FALLBACK=local
 AGENT_STT_DAILY_SECONDS=1800
 AGENT_STT_TIMEOUT_SECONDS=5
@@ -197,30 +193,17 @@ AGENT_STT_TIMEOUT_SECONDS=5
 | `openai` | [gpt-transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) | One eligible WAV per request |
 | `elevenlabs` | [scribe_v3](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) | One eligible WAV per request |
 
-### Use a small Ukrainian recognizer for local controls
+### Local recognition on both platforms
 
-`AGENT_LOCAL_CONTROLS=1` (default) enables installed Ukrainian controls
-for hands-free `voice` and `robot` modes with any conversation provider.
-Vosk handles wake detection and private prompts.
-With `AGENT_MODE=robot`, `AGENT_STT_LANGUAGE=uk` and the default controls
-path, `./scripts/pi.sh setup` attempts installation on the Pi. On Mac
-or to retry on Pi, run this once from the project root.
+Whisper runs locally for wake phrases, strict permission to use cloud STT,
+protected approvals, voice samples and spoken codes. Both hands-free modes
+use `AGENT_WHISPER_MODEL` and `AGENT_STT_LANGUAGE`. If Whisper is already
+installed, restart the agent after updating. No additional wake model or
+setup command is needed.
 
-```bash
-bash scripts/setup-controls.sh
-```
-
-The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
-Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
-Existing installations need no setup change. The agent ignores any old
-`.voice-models/uk-stop-v1.npy` file. With Vosk loaded, a short «Робот»
-can qualify for a wake check after 128 ms of strong speech. If controls
-are unavailable or you set `AGENT_LOCAL_CONTROLS=0`, Whisper handles
-full local clips. Keep Whisper for offline conversation and fallback.
-
-Run `.venv/bin/python -m eval.voice_smoke --controls` to check Vosk with
-generated wake, approval, refusal, opt-out and stop phrases. The report
-can include misses. Check your own voice after the listening cue too.
+Standby uses the same minimum speech duration as conversation. If a quick
+«Робот» is missed, say «Робот, привіт» in one breath. For a private
+encounter, use «Робот, тільки локально» and wait for the local cue.
 
 ### What the provider hears
 
@@ -343,9 +326,10 @@ These diagnostics omit the transcript, name and audio. The optional
 speaker check after face enrollment has its own sample and code checks.
 
 For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
-It generates Ukrainian replies with Piper and shows how the default
-Silero, Whisper and enrollment parser handled each. It prints transcripts
-for these synthetic samples only. Check the count and individual results.
+It generates Ukrainian wake phrases and replies with Piper. Check whether
+Whisper recognized the address and whether «Робот, тільки локально»
+selected local recognition. Review the individual answers and total
+classified correctly. Only generated samples appear in this report.
 A successful exit allows missed phrases, but a synthetic refusal mistaken
 for consent fails the check. This cannot measure your room, microphone
 or pronunciation.

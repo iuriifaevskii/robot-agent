@@ -43,8 +43,8 @@ and repeat measurements on the 4 GB Pi with its fan and camera running.
    opt-out, strict permission, names, refusal, cancellation, offline
    fallback and cost for OpenAI and ElevenLabs.
    Confirm a successful cloud turn skips Whisper. Measure end-of-speech to
-   first reply, idle CPU and peak memory with and without local Vosk controls
-   before changing any Pi defaults.
+   first reply, idle CPU and peak memory with Whisper handling wake and
+   private replies (#177) before changing any Pi defaults.
 4. Check [registered voice](docs/registered-voice.md) with two consenting
    people, one at a time. Verify enrollment, refusal, owner isolation, face
    calibration and greetings (#139–#142), [speaker checks](docs/local-speaker.md)
@@ -167,7 +167,8 @@ memories. Recognition can later select a profile without changing the storage mo
 - [Test registered voice on Pi](docs/robot-agent-voice-pi5.md#check-the-camera-and-service)
   with Camera Module 3 via `rpicam-vid` and a USB camera via `opencv`.
   Verify a name-only enrollment, repeat wake, refusal with no visible face
-  and a local-only wake. Compare cloud startup with and without Vosk.
+  and a local-only wake. Check that brief background sounds do not wake
+  the robot and that a short reply still works after a question.
 - Add startup/restart handling, useful logs and basic health/error reporting.
 - Check camera, microphone and speaker individually.
 - [Prepare the two GC9A01 eyes](docs/esp32-eyes.md) (#157). Verify the

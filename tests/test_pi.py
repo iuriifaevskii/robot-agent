@@ -41,7 +41,6 @@ class PiLauncherTests(unittest.TestCase):
             "fake-python",
             'if [[ $* == "-m scripts.pi_setup" ]]; then exec "$TEST_PYTHON" "$@"; fi\n'
             'if [[ $1 == - && $2 == .vision-models/* ]]; then exit "${CAMERA:-0}"; fi\n'
-            'if [[ "$*" == - ]]; then exit "${CONTROLS:-0}"; fi\n'
             'echo "$PWD $AGENT_HANDS_FREE" >> "$HOME/calls"\n'
             'echo private >&2\necho private\nexit "${RESULT:-0}"',
         )
@@ -101,11 +100,10 @@ class PiLauncherTests(unittest.TestCase):
         self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertNotIn("-m robot_agent", calls)
         self.assertNotIn("requirements-pi-camera", calls)
-        self.assertNotIn("requirements-controls", calls)
         self.assertNotIn("rpicam", calls)
 
     @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
-    def test_robot_setup_requires_verified_camera_but_controls_are_optional(self):
+    def test_robot_setup_requires_verified_camera_and_checks_local_speech(self):
         (self.repo / ".env").write_text(
             "export AGENT_MODE='robot' # use the agent venv\n"
             'AGENT_STT_PROVIDER="OpenAI"\n'
@@ -114,44 +112,46 @@ class PiLauncherTests(unittest.TestCase):
         self.assertNotEqual(self.launch("setup", CAMERA="1").returncode, 0)
         self.assertNotIn("enable robot-agent", self.log.read_text())
         self.assertFalse(list((self.repo / ".vision-models").glob("*.onnx")))
-        result = self.launch("setup", CONTROLS="1")
+        result = self.launch("setup")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.repo / "unsafe").exists())
-        self.assertIn("Whisper", result.stderr)
         calls = self.log.read_text()
         self.assertIn("apt-get install -y rpicam-apps-lite", calls)
         self.assertIn("usermod -aG audio,dialout,video", calls)
         self.assertIn("requirements-pi-camera.txt", calls)
         self.assertNotIn(".venv-camera", calls)
-        self.assertIn(
-            ".venv/bin/python -m pip install -r requirements-controls.txt", calls
-        )
+        self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertIn("restart robot-agent.service", calls)
         self.assertEqual(len(list((self.repo / ".vision-models").glob("*.onnx"))), 2)
 
     @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
-    def test_local_robot_installs_controls_unless_disabled(self):
-        (self.repo / ".env").write_text("AGENT_MODE=robot\nAGENT_STT_PROVIDER=local\n")
-        for enabled in ("1", "0"):
-            self.log.write_text("")
-            result = self.launch("setup", AGENT_LOCAL_CONTROLS=enabled)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            installed = "requirements-controls" in self.log.read_text()
-            self.assertEqual(installed, enabled == "1")
+    def test_robot_installs_the_same_voice_models_for_all_providers(self):
+        (self.repo / ".env").write_text("AGENT_MODE=robot\n")
+        for provider in ("local", "openai", "elevenlabs"):
+            with self.subTest(provider=provider):
+                self.log.write_text("")
+                result = self.launch("setup", AGENT_STT_PROVIDER=provider)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("whisper-cli --help", self.log.read_text())
+                self.assertEqual(
+                    {path.name for path in (self.repo / ".voice-models").iterdir()},
+                    {
+                        "ggml-base.bin",
+                        "silero_vad.onnx",
+                        "uk_UA-ukrainian_tts-medium.onnx",
+                        "uk_UA-ukrainian_tts-medium.onnx.json",
+                    },
+                )
 
     @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
-    def test_usb_setup_respects_custom_controls_and_reuses_camera_models(self):
+    def test_usb_setup_reuses_camera_and_voice_models(self):
         (self.repo / ".env").write_text(
             "AGENT_MODE=robot\nAGENT_CAMERA_BACKEND=opencv\n"
-            "AGENT_STT_PROVIDER=elevenlabs\nAGENT_CONTROLS_MODEL='my model'\n"
         )
         result = self.launch("setup")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertIn(
-            ".venv/bin/python -m pip install -r requirements-controls.txt", calls
-        )
-        self.assertNotIn(".venv/bin/python -\n", calls)
+        self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertNotIn("rpicam", calls)
         self.log.write_text("")
         self.stub("curl", "exit 1")
@@ -161,7 +161,6 @@ class PiLauncherTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text()
-        self.assertNotIn("requirements-controls", calls)
         self.assertNotIn("rpicam-apps", calls)
         self.assertNotIn("/bin/curl ", calls)
 
