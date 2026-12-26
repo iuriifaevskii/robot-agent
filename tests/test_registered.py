@@ -1176,7 +1176,7 @@ def test_cloud_opt_out_during_choice_also_cancels_local_write(devices, cloud):
     devices.provider.assert_called_once()
 
 
-def test_cloud_unclear_voice_consent_keeps_verified_local_chat(devices, enrolled, cloud):
+def test_unclear_consent_keeps_verified_chat_local(devices, enrolled, cloud):
     devices.run(
         ("Робот, привіт, давай поговоримо", b"owner"),
         ("Так", b"short"),
