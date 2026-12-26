@@ -278,6 +278,8 @@ class RegisteredVoice:
             return False
         except _VoiceRejected:
             notice = _VOICE_REFUSAL
+        except onboarding.EnrollmentStopped as exc:
+            notice = str(exc)
         except (
             PreviewError,
             StorageError,
@@ -299,12 +301,37 @@ class RegisteredVoice:
     def _ask(self, question: str) -> str:
         self.voice.speak(question)
         after = time.monotonic()
-        answer = self.voice.listen(CONFIRM_SECONDS)
-        if (
-            self.voice.capture.received < after
-            or time.monotonic() - after > CONFIRM_SECONDS
-        ):
-            raise Interrupted
+        capture = self.voice.capture
+        try:
+            with capture.short_reply(after):
+                capture.gate.wait_for_tail()
+                self.voice.report("Face setup: listening.")
+                reply = self.voice.listen_once(CONFIRM_SECONDS)
+        except TranscriptionError:
+            self.voice.report("Face setup: local transcription failed.")
+            raise
+        except SpeechTooLong:
+            self.voice.report("Face setup: reply too long.")
+            raise
+        if reply is None:
+            self.voice.report("Face setup: no speech detected.")
+            return ""
+        answer, doubtful = reply
+        # An isolated stop can only cancel. Never interpret other words
+        # from a stale or echo-prone clip as the person's decision.
+        if answer.casefold().strip(" .!,?") in {"ні", "стоп", "no", "stop"}:
+            return answer
+        if capture.received < after:
+            self.voice.report("Face setup: speech started before the prompt ended.")
+            return ""
+        if doubtful or capture.gate.may_be_echo(capture.received):
+            self.voice.report("Face setup: possible speaker echo.")
+            return ""
+        if time.monotonic() - after > CONFIRM_SECONDS:
+            self.voice.report("Face setup: reply timed out.")
+            return ""
+        if not answer:
+            self.voice.report("Face setup: no words recognized.")
         return answer
 
     def _speaker_model(self) -> "SpeakerModel":
@@ -380,6 +407,27 @@ class RegisteredVoice:
         access.add_speaker((PIPELINE, payload), setup.check)
         speaker.attach(loop)
 
+    def _enroll_face(self, access: _Access) -> UserProfile:
+        # Enrollment changes the snapshot. Check presence until its commit.
+        self.store.check_access = access.require_face
+        try:
+            return onboarding.enroll_by_voice(
+                self.store,
+                access.watch,
+                self._ask,
+                expected=access.rows,
+                cancelled=self.voice.capture.cancelled,
+            )
+        except (PreviewError, Interrupted) as exc:
+            if not access.watch.valid():
+                raise onboarding.EnrollmentStopped(
+                    "Мені треба чітко бачити твоє обличчя. Залишся в кадрі наодинці "
+                    "й поклич мене ще раз."
+                ) from None
+            if isinstance(exc, Interrupted):
+                raise onboarding.EnrollmentStopped(onboarding.INTERRUPTED) from None
+            raise
+
     def _start(self, access: _Access, request: str, aliases: str, idle: int) -> bool:
         speaker = self._speaker(access, aliases)
         if speaker:
@@ -387,15 +435,7 @@ class RegisteredVoice:
         self.voice.discard()
         owner = access.watch.owner
         if owner is None:
-            # Enrollment changes the snapshot. Check presence until its commit.
-            self.store.check_access = access.require_face
-            profile = onboarding.enroll_by_voice(
-                self.store,
-                access.watch,
-                self._ask,
-                expected=access.rows,
-                cancelled=self.voice.capture.cancelled,
-            )
+            profile = self._enroll_face(access)
             access.refresh(profile.user_id)
             request = ""
             self.voice.discard()

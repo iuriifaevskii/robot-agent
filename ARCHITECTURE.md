@@ -241,6 +241,15 @@ This prevents a truncated instruction or its tail becoming a separate action.
 An awake robot asks for a shorter request. Three failed transcriptions in a row
 end the program.
 
+One Silero session scores each microphone frame once. Normal speech onset
+defaults to 256 ms. While playing audio, require at least 256 ms of continuous
+speech at a score of 0.75 or higher before pausing or invoking Whisper.
+Respect stricter user settings. After a completed face setup question,
+voice consent prompt or explicit choice, one short reply can trigger
+detection in three frames. The first onset, timeout,
+discard or interruption ends this exception. Keep the original onset time
+for echo and freshness checks.
+
 The playback callback copies the actual outgoing samples into a short history.
 Before VAD, the input worker estimates delay and gain for up to three paths by normalized correlation,
 subtracts matched sound and suppresses near-pure echo. This is a local reference
@@ -602,13 +611,15 @@ owns the verified user, SQLite and conversation state.
 2. **Wait for wake (#140).** Presence alone starts no dialogue. After wake,
    use five consistent samples to identify one person. Only a clearly unknown
    face can enter local setup. Ask for consent, read back a single name and
-   require a second confirmation. Collect fresh samples and commit the new
+   require a second confirmation. Wait out the speaker echo before signalling
+   readiness. Only fresh, unambiguous replies count. For missed or unclear
+   input, repeat just that question once while the same face stays verified.
+   A refusal or loss of the face ends setup. Collect fresh samples and commit the new
    profile and encrypted reference together. A name never links an account.
-3. **Refuse locally.** If face setup is declined or the camera cannot
-   verify one identity in time, discard pending samples and speech. Explain
-   once, for example «Без підтвердження особи я не можу продовжити розмову»,
-   then return to standby. No anonymous chat, transcript, draft, memory or
-   provider request.
+3. **Refuse locally.** If the person declines, the retry fails or the camera
+   loses the face, discard pending samples and speech. Give one brief,
+   cause-specific explanation and return to standby. No anonymous chat,
+   transcript, draft, memory or provider request.
 4. **Bind one owner (#141–#143).** For an enrolled voice, require a
    [speaker match](#local-speaker-verification) before opening the selected
    session or greeting by name. For these profiles, a wake word alone

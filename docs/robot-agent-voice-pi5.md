@@ -282,10 +282,18 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
-| `AGENT_VAD_MIN_SPEECH_MS` | `96` | Continuous speech to pause a reply, from 32 to 1000 ms. Keep it low: a false start only pauses, while a high value misses people. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a normal turn, from 32 to 1000 ms. Lower values make short background sounds more likely to cancel ongoing work. |
 | `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
+
+While the speaker is playing, the microphone needs at least eight
+consecutive 32 ms frames with a Silero score of at least 0.75 to pause it.
+Higher configured values still apply. Shorter bursts and weak detections
+do not pause playback or start Whisper. A sustained noise that resembles
+speech can still trigger a pause. For deliberate interruptions, use a clear
+«Робот, стоп» or a full question. A completed prompt for a choice, face
+setup or voice consent opens a [short reply window](registered-voice.md#if-the-robot-misses-так).
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before

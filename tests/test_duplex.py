@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+from contextlib import nullcontext
 from queue import Empty
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -29,6 +30,38 @@ def _detector():
     )
 
 
+def test_only_one_fresh_reply_can_use_the_shorter_onset():
+    capture = Capture(Detection(), lambda audio: float(audio.any()))
+
+    def burst(start):
+        for i, value in enumerate([5000] * 6 + [0] * 20):
+            capture.process(start + i * FRAME / voice.SAMPLE_RATE, _block(value))
+
+    with capture.short_reply(1.0):
+        burst(0.95)  # Began before the question ended.
+        assert not capture.cancelled() and capture.clips.empty()
+        burst(2.0)
+        assert capture.cancelled()
+        pcm, doubtful = capture.take()
+        assert pcm and not doubtful and capture.received == 2.0
+        burst(3.0)  # The first answer is still being transcribed.
+        assert not capture.cancelled() and capture.clips.empty()
+    burst(4.0)
+    assert not capture.cancelled() and capture.clips.empty()
+
+
+@pytest.mark.parametrize("error", [None, Interrupted, voice.TranscriptionError])
+def test_unanswered_or_interrupted_question_restores_normal_onset(error):
+    capture = Capture(Detection(), lambda audio: float(audio.any()))
+    expected = pytest.raises(error) if error else nullcontext()
+    with expected, capture.short_reply(1.0):
+        if error:
+            raise error
+    for value in [5000] * 6 + [0] * 20:
+        capture.process(2.0, _block(value))
+    assert not capture.cancelled() and capture.clips.empty()
+
+
 def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
     capture = _detector()
     for _ in range(2):
@@ -46,6 +79,20 @@ def test_speech_preserves_onset_and_brief_pause_then_interrupts_again():
         assert _block(8000) in pcm
         assert not capture.cancelled()
         assert capture.clips.empty()
+
+
+def test_weak_frames_before_playback_cannot_prime_an_interruption():
+    scores = iter([0.54] * 7 + [0.9] * 8)
+    capture = Capture(Detection(), lambda _: next(scores))
+    for _ in range(7):
+        capture.process(1, _block(5000))
+    capture.gate.begin()
+    capture.gate.audible_until = 2
+    for _ in range(7):
+        capture.process(1.5, _block(5000))
+    assert not capture.gate.paused
+    capture.process(1.8, _block(5000))
+    assert capture.gate.paused
 
 
 def test_noise_and_delayed_echo_are_ignored_but_overlap_interrupts():

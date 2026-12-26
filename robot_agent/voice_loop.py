@@ -142,7 +142,8 @@ class VoiceLoop:
         after = time.monotonic()
         self.show("Listening for your choice.")
         if self.duplex:
-            answer = self._listen_for_choice()
+            with self.voice.capture.short_reply(after):
+                answer = self._listen_for_choice()
             if (
                 answer
                 and not self.dialog.approves(answer)

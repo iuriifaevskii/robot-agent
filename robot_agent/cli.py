@@ -771,7 +771,7 @@ def _duplex(engine, device):
         import_module("onnxruntime")
         import_module("sounddevice")
 
-        from robot_agent.detection import DEFAULT_VAD, Detection
+        from robot_agent.detection import DEFAULT_MIN_SPEECH_MS, DEFAULT_VAD, Detection
         from robot_agent.duplex import DuplexVoice, microphone
     except (ImportError, OSError) as exc:
         raise VoiceError(
@@ -786,7 +786,7 @@ def _duplex(engine, device):
         config = Detection(
             float(os.getenv("AGENT_VAD_THRESHOLD", "0.5")),
             int(os.getenv("AGENT_VAD_SILENCE_MS", "600")),
-            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", "96")),
+            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", str(DEFAULT_MIN_SPEECH_MS))),
             int(os.getenv("AGENT_VAD_PRE_ROLL_MS", "256")),
         )
     except ValueError as exc:

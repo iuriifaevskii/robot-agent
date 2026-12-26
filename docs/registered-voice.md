@@ -110,6 +110,48 @@ voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
 to a nonnegative index (default `0`). For the standalone face tool, pass
 the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
 
+## If the robot misses «Так»
+
+Keep `AGENT_VAD_MIN_SPEECH_MS=256` for normal listening. Try this from
+the project root if you previously changed it to 96.
+
+```bash
+AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent --registered
+```
+
+After a face setup question, a choice prompt or the separate request for
+voice consent, the first reply can start after three speech frames (96 ms
+at the defaults). An answer that overlaps the enrollment prompt
+or its echo cannot approve anything. During playback, a possible interruption
+must meet the stricter [speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
+
+Keep one face in view. After each question, wait about half a second or
+watch for `Face setup: listening.` in the terminal. Say «Так, погоджуюся»,
+give one name when asked, then repeat «Так, погоджуюся» only if the robot
+reads it back correctly. «Так, я згоден», «Так, я згодна» and a clearly
+recognized «Так» also work. A missed or unclear answer gets one more
+attempt at that step. Say «Стоп, стоп, стоп» to decline if Whisper
+struggles with a short «Ні».
+
+| What you see or hear | What to try |
+| --- | --- |
+| `no speech detected` | Check microphone input and try the longer phrase. |
+| `possible speaker echo` or `speech started before the prompt ended` | Wait for the listening cue and answer again. Lower speaker volume if this keeps happening. |
+| `no words recognized` or `reply timed out` | Use a longer, clear confirmation as soon as listening starts. |
+| `local transcription failed` | Check the local Whisper setup with `python -m eval.voice_smoke --duplex`. |
+| The robot asks you to stay alone in frame | Face the camera in even light and say «Робот» again. The previous consent is discarded. |
+
+These diagnostics omit the transcript, name and audio. The optional
+speaker check after face enrollment has its own consent and sample rules.
+
+For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
+It generates Ukrainian replies with Piper and shows how the default
+Silero, Whisper and enrollment parser handled each. It prints transcripts
+for these synthetic samples only. Check the count and individual results.
+A successful exit allows missed phrases, but a synthetic refusal mistaken
+for consent fails the check. This cannot measure your room, microphone
+or pronunciation.
+
 ## Manual checks
 
 The examples below assume face checks alone. With an enrolled voice,
@@ -121,7 +163,7 @@ The examples below assume face checks alone. With an enrolled voice,
 1. **Standby and refusal.** Look at the camera in silence. Expect no greeting.
    Say «Робот» with the camera covered or two faces in view. Expect one
    refusal and a return to standby. Repeat with a clearly unknown face and
-   answer «Ні» or stay silent at the consent prompt. Check `face_cli profiles`
+   answer «Ні» or stay silent through both attempts. Check `face_cli profiles`
    afterwards. No new user or chat should appear.
 2. **New enrollment.** Say «Робот, котра година?» with a single unknown face.
    Wait for each prompt to finish. Answer «Так», give one name, then confirm

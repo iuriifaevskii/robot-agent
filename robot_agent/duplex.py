@@ -71,6 +71,12 @@ class Gate:
     def may_be_echo(self, timestamp: float) -> bool:
         return timestamp < self.audible_until + ECHO_SECONDS
 
+    def wait_for_tail(self) -> None:
+        """Keep the listening cue off until a short reply can be used."""
+        remaining = self.audible_until + ECHO_SECONDS - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(remaining, ECHO_SECONDS))
+
 
 class Capture:
     def __init__(self, config: Detection, score):
@@ -85,6 +91,7 @@ class Capture:
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
+        self._reply_after = float("inf")
         self.discard_before = float("-inf")
         self._input_boundary = self.discard_before
         self.permitted: Callable[[], bool] | None = None
@@ -92,7 +99,17 @@ class Capture:
         self.doubtful = False
         self.evidence = 0
 
+    @contextmanager
+    def short_reply(self, after: float):
+        """Enable one brief answer after a completed question on the same mic."""
+        self._reply_after = after
+        try:
+            yield
+        finally:
+            self._reply_after = float("inf")
+
     def _onset(self, timestamp: float) -> None:
+        self._reply_after = float("inf")
         self.started = timestamp
         self.evidence = 0
         self.doubtful = self.gate.may_be_echo(timestamp)
@@ -163,7 +180,12 @@ class Capture:
             # of ongoing speech so it still gets discarded when it ends.
             self.segmenter.pre.clear()
         cleaned = self.reference.clean(pcm_samples(data))
-        clip = self.segmenter.feed(cleaned, timestamp)
+        clip = self.segmenter.feed(
+            cleaned,
+            timestamp,
+            playing=self.gate.playing,
+            reply_after=self._reply_after,
+        )
         if self.doubtful:
             self._weigh(timestamp)
         if clip is None:
@@ -174,6 +196,7 @@ class Capture:
 
     def discard(self) -> None:
         """Drop queued and in-flight speech from an earlier context."""
+        self._reply_after = float("inf")
         self.discard_before = time.monotonic()
         self.active = self.latest
         while not self.clips.empty():
@@ -283,28 +306,39 @@ class DuplexVoice:
             self.eyes(Eye.PROCESSING)
             text, self.heard = self.heard, ""
             return text
-        # Only the wake listener has an unbounded wait with a prompt.
-        standby = timeout is None and bool(prompt)
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             left = None if deadline is None else deadline - time.monotonic()
-            self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
-            item = self.capture.next_clip(left)
+            item = self.listen_once(left, prompt)
             if item is None:
                 return ""
-            pcm, doubtful = item
-            if not pcm and not doubtful:
-                raise SpeechTooLong("Speech exceeded the capture limit.")
-            if not standby:
-                self.eyes(Eye.PROCESSING)
-            text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
-            if self.capture.blocked():
-                raise Interrupted
+            text, doubtful = item
             if doubtful:
                 text = self.short_command(text, self.spoken)
             if text:
-                self._retain_sample(pcm, doubtful)
                 return text
+
+    def listen_once(self, timeout, prompt: str = "") -> tuple[str, bool] | None:
+        """Return one transcript and its echo flag, or None on timeout.
+
+        Doubtful speech must never be used as an approval or a name.
+        """
+        standby = timeout is None and bool(prompt)
+        self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
+        item = self.capture.next_clip(timeout)
+        if item is None:
+            return None
+        pcm, doubtful = item
+        if not pcm and not doubtful:
+            raise SpeechTooLong("Speech exceeded the capture limit.")
+        if not standby:
+            self.eyes(Eye.PROCESSING)
+        text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+        if self.capture.blocked():
+            raise Interrupted
+        if text:
+            self._retain_sample(pcm, doubtful)
+        return text, doubtful
 
     def _retain_sample(self, pcm: bytes, doubtful: bool) -> None:
         # A long barge-in may have outlasted echo suppression but still

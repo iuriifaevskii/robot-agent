@@ -39,8 +39,9 @@ verification blocks profiles that already require a voice match.
   «Зареєструй мій голос» during a conversation. The robot uses the active
   face profile. You never have to say an ID.
 
-1. Listen to the explanation and say «Так» only if you agree to store
-   an encrypted voice template on this device.
+1. Listen to the explanation. Pause half a second and say «Так, погоджуюся»
+   only if you agree to store an encrypted voice template on this device.
+   A clearly recognized «Так» also works.
 2. Repeat each of the three Ukrainian sentences aloud. Wait for the
    robot to finish each prompt, then pause half a second before speaking
    to avoid the echo window. Keep your face in view.
