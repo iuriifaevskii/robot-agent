@@ -1,7 +1,6 @@
 """Exercise Ukrainian Piper, whisper.cpp or Vosk without physical devices."""
 
 import argparse
-import json
 import subprocess
 import wave
 from contextlib import nullcontext
@@ -127,25 +126,25 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
     return _compare(voice, directory, cases, recognize)
 
 
+def _variations(phrase, clip, recognize):
+    import numpy as np
+
+    samples = np.frombuffer(clip, "<i2").astype(float)
+    speech = np.flatnonzero(abs(samples) > abs(samples).max() * 0.035)
+    if not speech.size:
+        return
+    short = samples[max(0, speech[0] - 1800) : speech[-1] + 1500]
+    if short.size > SAMPLE_RATE:
+        return
+    results = []
+    for rate in (1, 0.90, 1.12):
+        pcm = np.interp(np.arange(0, short.size, rate), np.arange(short.size), short)
+        block = pcm.astype("<i2").tobytes()
+        results.append([recognize(block), recognize(block * 3)])
+    print("Variants", phrase, results)
+
+
 def _compare(voice, directory, cases, recognize):
-    import vosk
-
-    from robot_agent.local_controls import DEFAULT_CONTROLS
-
-    model = vosk.Model(str(DEFAULT_CONTROLS))
-    grammar = [
-        "робот",
-        "робот локально",
-        "робот тільки локально",
-        "робот вимкни хмару",
-        "стоп",
-        "стій",
-        "стоп стоп стоп",
-        "[unk]",
-        "<UNK>",
-    ]
-    print("Graph files", [p.name for p in (DEFAULT_CONTROLS / "graph").glob("*")])
-    print("Words", [(w, model.vosk_model_find_word(w)) for w in grammar])
     negatives = (
         "Сто",
         "Стіл",
@@ -160,10 +159,17 @@ def _compare(voice, directory, cases, recognize):
         "Світло",
         "Що?",
         "Так",
-        "Ні",
+        "Хлопок",
+        "Стопа",
+        "Стою",
+        "Суп",
+        "Сотня",
+        "Степ",
+        "Столик",
         "Дякую",
     )
     cases += tuple((w, "unrelated") for w in negatives)
+    cases += (("Стоп", "stop"),) * 4
     detected = 0
     for phrase, expected in cases:
         with TemporaryDirectory(dir=directory) as tmp:
@@ -171,18 +177,7 @@ def _compare(voice, directory, cases, recognize):
             clips = _detect(speech, short_reply=expected in {"yes", "no"})
         detected += len(clips)
         for clip in clips:
-            decoder = vosk.KaldiRecognizer(model, SAMPLE_RATE)
-            decoder.SetMaxAlternatives(5)
-            decoder.AcceptWaveform(clip)
-            print("Alternatives", phrase, decoder.FinalResult().replace("\n", " "))
-        if (DEFAULT_CONTROLS / "graph/HCLr.fst").exists():
-            for clip in clips:
-                decoder = vosk.KaldiRecognizer(
-                    model, SAMPLE_RATE, json.dumps(grammar, ensure_ascii=False)
-                )
-                decoder.SetWords(True)
-                decoder.AcceptWaveform(clip)
-                print("Control", phrase, decoder.FinalResult().replace("\n", " "))
+            _variations(phrase, clip, recognize)
         words = [recognize(clip) for clip in clips]
         results = [_control(text) for text in words]
         print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
