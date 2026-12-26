@@ -52,8 +52,8 @@ void step(const std::string& input, unsigned elapsed = 33, FakeSerial& port = Se
 }
 
 void recoverAfterPartialLine(const Frame& idle, FakeSerial& port) {
-  step("2", 33, port);
-  step("!\n55\n", 33, port);  // Host sends a delimiter after a write timeout.
+  step("!\n2", 25, port);  // Silent loss of the end of "28\n".
+  step("!\n55\n", 25, port);
   assert(target == 55);
   step("S\n", 33, port);
   step("2", 33, port);

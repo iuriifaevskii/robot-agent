@@ -151,8 +151,9 @@ Use the same spoken time and replay checks as on the Mac. [Pi 5 UART0 overlay](h
 | Speech updates missing for 200 ms | Return to rest on the next frame |
 
 The Uno and ESP32 forget incomplete input after 200 ms on that port.
-An `S` followed by a newline can end a partial level immediately. If a
-write times out, the agent prefixes the next packet with `!\n` to invalidate
-any digits already sent. It skips the lost level and continues playback.
+An `S` followed by a newline can end a partial level immediately. During
+playback the agent prefixes each update and stop with `!\n` in the same write.
+This invalidates any unfinished number, even if the UART silently lost the
+end of a packet. The original plain commands still work in Serial Monitor.
 
 A final partial audio window is included. A lost serial link cannot block the audio callback. If the Uno is unplugged while the robot speaks, the reply finishes once. After a USB disconnection, the next reply reopens the port (with a 2 s boot wait) or, if that fails, uses ordinary voice. A single slow serial write only skips one level. The firmware also rewrites the MAX7219 configuration about once per second to recover from power glitches. GPIO UART is one-way and has no acknowledgement. Removing its signal wire does not close the Pi device. The Uno times out locally, and new levels can reach it again when the link is restored. If PortAudio or the port cannot be opened before playback, the agent reports the problem and uses ordinary voice. A playback error after sound starts requires explicit `/replay`.

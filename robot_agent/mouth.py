@@ -185,7 +185,6 @@ class _MouthPlayer:
         self.report = report
         self.port = None
         self.connected = False
-        self._resync = False
 
     def connect(self) -> bool:
         try:
@@ -196,21 +195,21 @@ class _MouthPlayer:
             )
             return False
         self.connected = True
-        self._resync = False
-        self.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
+        self._write(b"\nS\n")  # Leave a bench test on GPIO UART.
         return self.connected
 
     def send(self, packet: bytes) -> None:
+        # A one-way UART can lose a newline even after a successful write.
+        # Invalidate any partial level, then send one complete command.
+        self._write(b"!\n" + packet)
+
+    def _write(self, packet: bytes) -> None:
         if self.connected:
             try:
-                if self._resync:
-                    # Invalidate a partial number before sending the next level.
-                    packet = b"!\n" + packet
                 if self.port.write(packet) != len(packet):
                     raise OSError("incomplete serial write")
-                self._resync = False
             except self.timeout_error:
-                self._resync = True
+                pass  # Skip this update. The next packet starts a fresh line.
             except OSError as exc:
                 self.connected = False
                 self.close()
