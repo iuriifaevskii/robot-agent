@@ -34,8 +34,8 @@ built-in devices first. [Voice setup](robot-agent-voice-pi5.md) · [Raspberry Pi
 Use this optional route for a microphone and separate speakers. The agent sends
 every hands-free prompt, reply and replay to one virtual speaker. PipeWire uses
 that audio as a reference to remove the robot's voice from a paired microphone.
-The physical microphone remains open so you can interrupt. This cannot filter
-another person talking nearby. For a speakerphone that already cancels echo,
+The microphone stays open. The agent accepts speech only while listening.
+Nearby conversation can still enter a listening window. For a speakerphone that already cancels echo,
 use the [device route](robot-agent-voice-pi5.md#6-hands-free-mode) instead.
 
 Place the microphone high and facing the person, away from the fan. Try the
@@ -116,9 +116,9 @@ To see live errors, stop the boot service and use `./scripts/pi.sh run`.
 Foreground mode can show private conversation text.
 
 Compare with the local route at the same volume, distance and camera load.
-Count pauses during 20 replies with no near-end speech, then repeat with fan
-noise and clicks. Try 10 interruptions with «Стоп» and 10 new questions during
-speech. Check the first word, time to silence, mouth stop and duplicate turns.
+Play 20 replies, then repeat with fan noise, clicks and nearby speech.
+Check that playback finishes, the mouth stops in sync and no extra
+turn is queued. Check the first word of a fresh follow-up after the cue.
 Verify a setup prompt cannot confirm itself and a fresh reply works. Repeat
 after reconnecting USB. Record only aggregate results, CPU and peak memory.
 

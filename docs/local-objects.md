@@ -28,16 +28,16 @@ OpenCV, NumPy and ONNX Runtime. Weights stay in the ignored
 | «Робот, скажи, будь ласка, що це?» | Hold one item still below your face, near the center. Keep the whole item in view. | A tentative category such as «Схоже, це чашка.» or a request for a clearer view. |
 | «Скажи, будь ласка, що в мене в руці?» | Keep your face, elbow, wrist and a single item visible. As the movement cue finishes, move your hand and the item together slowly sideways by about one tenth of the frame. Keep your face still. | The item must move with the wrist of the verified person. A stationary object on a table is insufficient. |
 | «А зараз, подивись ще раз, будь ласка» | Within 15 seconds, show another item in the same way. For a hand question, follow the new cue. | A new observation using the previous question type. |
-| «Стоп» | Interrupt the cue, processing or answer. | Pending speech and the old result are dropped. Ask again explicitly. |
+| «Стоп» | Wait until the robot is listening. | Clear the old result and hold the optional neck. |
 
 With only face checks, shorter phrases include «Робот, що це?», «Що я
 тримаю?» and «А зараз?». With [voice enrollment](local-speaker.md), use the
 longer versions so each utterance includes enough clear speech. A short or
 uncertain clip can end the encounter. This is intentional. If your face is
 too small for verification, move closer and hold the item below your chin.
-A second face pauses the whole interaction. If a short sound could be
-«Стоп» or speaker echo right after the cue, the robot drops the observation
-and listens. Ask again after the room is quiet.
+A second face pauses the whole interaction. Speech during the movement
+cue, processing or answer does not cancel the observation. Wait for the
+listening cue before asking another question.
 
 **Supported categories** include an umbrella, handbag, sports ball, bottle,
 wine glass, cup, fork, knife, spoon, bowl, banana, apple, sandwich, orange,
@@ -91,15 +91,15 @@ the request explicit. In strict mode the robot can ask «Подивитися н
   With the optional [calibrated neck](esp32-neck.md), a successful hand
   observation can also direct a brief glance. The head stays still during
   the initial burst. A label alone cannot move it. Up to four more fresh
-  frames check the same item and wrist for two seconds. A new request can
-  interrupt this work. If native inference is still busy, ask again later.
+  frames check the same item and wrist for two seconds. Losing the verified
+  face cancels this work. If native inference is still busy, ask again later.
 - For 15 seconds, the question type and one tentative category can stay
   in RAM for the same speaker and session. A related question may send
   the category as text to OpenAI with the usual conversation context.
   Text replies using this temporary context stay out of history, summaries
   and replay. The original detector reply, frames and positions stay local.
-  Another observation replaces the earlier category. Uncertainty, an
-  interruption, an unrelated turn or a change of owner clears it.
+  Another observation replaces the earlier category. Uncertainty, a stop
+  command, an unrelated turn or a change of owner clears it.
   No detection saves a fact. Explicit requests follow the current
   [memory rules](registered-voice.md#when-the-robot-asks-again).
 
@@ -116,7 +116,7 @@ CI runs synthetic decisions and real CPU inference on a blank input.
 This checks wiring and decoding. For #110, compare the same consented
 scenes on Mac and the physical Pi against registered voice alone. Report
 correct answers, abstentions, wrong-person selections, p50/p95 latency,
-peak memory, CPU, dropped audio, stop latency and gaps between face checks.
+peak memory, CPU, dropped audio, return to listening and gaps between face checks.
 Publish only aggregate measurements.
 
 The sources are the [YOLOv8s detector][detector] and [YOLOv8s Pose][pose]

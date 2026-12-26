@@ -88,12 +88,14 @@ The robot checks the speaker on the next request after enrollment.
 
 **Optional object questions.** Install [YOLOv8s and pose](local-objects.md)
 to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
-camera stays under the face worker's control. Local stop remains available.
+camera stays under the face worker's control.
 
 **Optional neck.** Follow the [wiring and setup guide](esp32-neck.md).
 Leave `AGENT_NECK_PORT` empty until both axes are calibrated. Once enabled,
 the neck tracks the verified face using the same camera as the conversation.
-Say «Стоп» to hold position and «Подивись на мене» to resume tracking.
+While listening, «Стоп» holds position and «Подивись на мене» resumes tracking.
+The robot ignores voice commands while processing or speaking. Keep the
+physical servo power cutoff within reach.
 
 ## Start
 
@@ -117,6 +119,11 @@ On Mac, run this from the project root.
 On Pi the boot service starts the robot automatically. For a foreground
 trial, [stop the service first](robot-agent-voice-pi5.md#check-the-camera-and-service)
 and run `./scripts/pi.sh run`. Both use the same `.env`.
+
+Wait for the robot to finish speaking before each reply. Allow about half
+a second for the echo guard or watch for listening eyes. Audio during
+processing and playback is ignored, including «Стоп». If you start too
+early, pause and repeat the full phrase when the robot is listening.
 
 Say «Робот». For a new face, wait for the explanation and name prompt.
 Say «Юра» once and stay in view. No «Так» or name confirmation is needed.
@@ -162,8 +169,8 @@ Text chat and ordinary `--voice` keep their existing behavior.
 
 Choose a primary recognizer for Ukrainian face setup and conversation. First
 [check the speaker and microphone route](robot-agent-voice-pi5.md#hands-free-audio-routes).
-An STT service receives a finished clip. It cannot fix an interruption that
-happened before the clip was captured. Keep Whisper, Piper and Silero installed.
+An STT service receives a finished clip from a listening window.
+Keep Whisper, Piper and Silero installed.
 
 If you exported the offline trial settings above, open a fresh terminal in
 the project root. Exported variables take precedence over `.env`.
@@ -194,7 +201,7 @@ AGENT_STT_TIMEOUT_SECONDS=5
 
 `AGENT_LOCAL_CONTROLS=1` (default) enables installed Ukrainian controls
 for hands-free `voice` and `robot` modes with any conversation provider.
-Vosk handles wake detection, playback controls and private prompts.
+Vosk handles wake detection and private prompts.
 With `AGENT_MODE=robot`, `AGENT_STT_LANGUAGE=uk` and the default controls
 path, `./scripts/pi.sh setup` attempts installation on the Pi. On Mac
 or to retry on Pi, run this once from the project root.
@@ -205,25 +212,15 @@ bash scripts/setup-controls.sh
 
 The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
 Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
-Run setup again if you installed Vosk before the stop update. With the
-default Ukrainian Piper voice installed, setup creates
-`.voice-models/uk-stop-v1.npy` (about 50 KiB). It contains spectral
-features of generated words. No microphone is used. Without that file,
-playback controls still use Vosk.
-With the model loaded, a short «Робот» can qualify for a wake check after
-128 ms of strong speech. During playback a brief «Стоп» can be checked
-without pausing for every short noise. Keep `AGENT_VAD_MIN_SPEECH_MS=256`
-for ordinary speech. If controls are unavailable or you set
-`AGENT_LOCAL_CONTROLS=0`, Whisper handles full local clips and the extra
-short checks are disabled. Keep Whisper installed for offline conversation
-and fallback. Piper speaks replies locally.
+Existing installations need no setup change. The agent ignores any old
+`.voice-models/uk-stop-v1.npy` file. With Vosk loaded, a short «Робот»
+can qualify for a wake check after 128 ms of strong speech. If controls
+are unavailable or you set `AGENT_LOCAL_CONTROLS=0`, Whisper handles
+full local clips. Keep Whisper for offline conversation and fallback.
 
-Run `.venv/bin/python -m eval.voice_smoke --controls` to check the default
-Vosk model and stop references with generated wake, approval, refusal,
-opt-out, stop and similar-sounding phrases. Compare the Vosk result with
-the playback decision on the same audio. A successful exit can include
-misses. The generating voice is also used for setup, so check your own
-voice at normal speaker volume before relying on the result.
+Run `.venv/bin/python -m eval.voice_smoke --controls` to check Vosk with
+generated wake, approval, refusal, opt-out and stop phrases. The report
+can include misses. Check your own voice after the listening cue too.
 
 ### What the provider hears
 
@@ -257,8 +254,8 @@ voice at normal speaker volume before relying on the result.
    prompt in default mode, this lets you give your name locally when the
    robot asks again. During strict face setup it cancels enrollment.
    A fresh command, including «Стоп» or the opt-out itself, can reach the
-   provider before the robot knows its meaning. Playback interruptions
-   are detected locally. If one «Стоп» is missed, try «Стоп, стоп, стоп».
+   provider before the robot knows its meaning. If a short stop is missed
+   while listening, try «Стоп, стоп, стоп».
    A fresh wake can enable uploads again. Set
    `AGENT_STT_PROVIDER=local` and restart to keep all recognition local.
 
@@ -274,7 +271,7 @@ credentials are missing, the budget is exhausted or the provider fails
 or times out. Set `AGENT_STT_DAILY_SECONDS=0` to disable uploads. A
 recognized but ambiguous answer needs a fresh reply. The agent never
 asks another recognizer to reinterpret a refusal as consent.
-Interruption discards the result, including any late response.
+Loss of verified access discards the result, including any late response.
 
 Check the foreground diagnostic for route, duration, latency and estimated
 cost. The daily limit is shared across providers and profiles in the same
@@ -331,9 +328,8 @@ A missed or unclear setup answer gets one more attempt at that step.
 
 After a face setup question, choice prompt or strict consent prompt, the
 first reply can start after three speech frames (96 ms at the defaults).
-An answer that overlaps the prompt or its echo cannot count. During
-playback, a possible interruption must meet the stricter
-[speech checks](robot-agent-voice-pi5.md#6-hands-free-mode).
+An answer that overlaps the prompt or its echo cannot count. Wait for
+the [listening cue](robot-agent-voice-pi5.md#6-hands-free-mode).
 
 | What you see or hear | What to try |
 | --- | --- |

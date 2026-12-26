@@ -212,7 +212,7 @@ AGENT_MOUTH_PORT=/dev/cu.usbserial-0001
 ```
 
 Run `python -m robot_agent --voice` for the development profile.
-For wake and interruption tests, complete the
+For wake and listening tests, complete the
 [hands-free setup](robot-agent-voice-pi5.md#6-hands-free-mode) and run
 `AGENT_HANDS_FREE=1 python -m robot_agent --voice`. With a configured
 [registered profile](registered-voice.md) and `AGENT_MODE=robot`, run
@@ -338,9 +338,9 @@ Reboot once and confirm both devices respond without logging in.
       with playback. The eyes should return to listening.
 - [ ] Try “Робот, котра година?” directly from standby. The eyes should
       stay in standby until the local wake check accepts the request.
-- [ ] Ask for a replay with “Повтори”. Interrupt a longer reply. Check that
-      the mouth settles and the eyes leave speaking. Say “До побачення”
-      and check standby, then wake the robot again.
+- [ ] Ask for a replay with “Повтори”. Speak over the reply. The eyes should
+      keep showing speech and the mouth should track the full reply. After
+      listening resumes, say “До побачення” and check standby, then wake again.
 - [ ] Stop the host with both boards powered. The eyes should settle at
       idle and the mouth should return to its flat line. Restart with each
       port disabled in turn and verify voice and the other controller.

@@ -210,9 +210,7 @@ def test_abort_while_waiting_for_next_cue_is_a_normal_interruption():
     cues.get.side_effect = Empty
     cancelled = iter([False, True])
     with pytest.raises(Interrupted):
-        mouth._send_on_playback_clock(
-            stream, cues, Mock(), 1, lambda: next(cancelled)
-        )
+        mouth._send_on_playback_clock(stream, cues, Mock(), 1, lambda: next(cancelled))
 
 
 def test_long_speech_discards_prefix_and_tail_until_silence(monkeypatch):

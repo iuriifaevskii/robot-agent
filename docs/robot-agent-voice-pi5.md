@@ -132,7 +132,7 @@ path explicitly.
    Listen for the local cue. See [manual checks](registered-voice.md#manual-checks).
 3. Press **Ctrl+C**, then run `systemctl --user start robot-agent.service`.
    Reboot and leave SSH and the desktop logged out. Say «Робот, котра година?»
-   as a known user or in ordinary voice. Check playback and interruption.
+   as a known user or in ordinary voice. Check playback and a fresh follow-up.
    Repeat with the microphone unplugged at boot, then reconnect it.
 
 The Pi launcher forces hands-free mode. Both the foreground run and the
@@ -158,7 +158,7 @@ audio. Verify physical input and output with the spoken test above.
 
 Start on a MacBook with its built-in microphone and speakers. After setup, press
 Enter, speak Ukrainian, and pause. The terminal shows the recognized text and
-the agent's reply. For wake-up and interruption see [hands-free mode](#6-hands-free-mode). The same
+the agent's reply. For wake-up and follow-ups see [hands-free mode](#6-hands-free-mode). The same
 command works on 64-bit Raspberry Pi OS. For the optional LED mouth, see
 [Uno wiring, Mac USB and Pi 5 UART](led-mouth.md) or [ESP32 wiring](esp32-mouth.md).
 
@@ -325,10 +325,20 @@ to the room are independent of the push-to-talk prototype.
 
 ## 6. Hands-free mode
 
-First check the ordinary Enter mode in section 3. The following mode keeps the
-microphone open, including during model generation, synthesis and playback.
-It requires simultaneous mono PCM16 input and output at 16 kHz. Start at a
-moderate volume on Mac. On Raspberry Pi OS install `libportaudio2` and use a
+Wait until the robot finishes and shows `Listening.` or returns to its
+listening eyes. Without a display, leave about half a second after the
+last syllable. Then ask your next question without pressing Enter.
+The same timing applies in registered robot mode.
+
+The input stream remains open. During recognition, model work, synthesis
+and audio output the robot accepts no new commands, including «Стоп».
+It waits 350 ms after playback for echo to fade. If you start early and keep
+talking into the listening window, pause and repeat the whole request.
+There is no interruption setting to tune or new model to install.
+Ctrl+C still ends a foreground hands-free session.
+
+Use simultaneous mono PCM16 input and output at 16 kHz. Start at moderate
+volume on Mac. On Raspberry Pi OS install `libportaudio2` and use a
 full-duplex device or compatible default input and output.
 
 From the project root with the existing venv active, install the optional
@@ -358,34 +368,25 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `AGENT_HANDS_FREE` | `0` | Set to `1` for wake-up, follow-ups and natural interruption. |
-| `AGENT_LOCAL_CONTROLS` | `1` | Use installed Ukrainian controls for wake and playback in both hands-free modes. Set to `0` to disable. |
+| `AGENT_HANDS_FREE` | `0` | Set to `1` for wake-up and hands-free follow-ups. |
+| `AGENT_LOCAL_CONTROLS` | `1` | Use installed Ukrainian controls for wake and private prompts in both hands-free modes. Set to `0` to disable. |
 | `AGENT_WAKE_WORDS` | `Robot,Робот,Робут,Роботе` | Comma-separated addresses matched only at the start of the transcript. Your list replaces the defaults. |
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
-| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a normal turn, from 32 to 1000 ms. Lower values make short background sounds more likely to cancel ongoing work. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a normal turn, from 32 to 1000 ms. Shorter settings can admit brief noises while listening. |
 | `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
 The table lists defaults for missing settings. The speaker profile in
 `.env.example` uses a 0.60 threshold, 550 ms silence and 320 ms each for
-onset and pre-roll. With local controls loaded,
-four strong 32 ms frames (128 ms) in standby can qualify
-for a wake check. During playback an isolated burst can be checked locally
-for «Стоп» while the reply continues. Missing or disabled controls leave
-full local clips to Whisper and disable these short checks.
-After updating an existing installation, run `bash scripts/setup-controls.sh`
-once and restart the agent. Setup uses the default Ukrainian Piper model
-to [build stop references](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
-on either platform. This checks individual words during playback only.
-
-A normal interruption still needs at least eight consecutive frames with a
-Silero score of at least 0.75 to pause playback. Higher configured values
-still apply. A sustained noise that resembles speech can trigger a pause.
-A completed prompt for a choice, face setup or voice consent opens a
+onset and pre-roll. These settings affect listening only. With local controls
+loaded, four strong 32 ms frames (128 ms) in standby can qualify for a wake
+check. A completed prompt for a choice, face setup or voice consent opens a
 [short reply window](registered-voice.md#if-the-robot-misses-так).
+Without local controls, Whisper handles full local clips. If its output
+only repeats the supplied recognition hint, the agent keeps listening.
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before
@@ -403,10 +404,9 @@ a clear request saves or deletes a fact immediately by default. Use
 
 1. Say «Робот» and wait for «Слухаю», then «Котра година?». Try «Робот, котра
    година?» without a pause. Follow up with «Повтори» without pressing Enter.
-2. Say «Що ти вмієш?» and interrupt the reply with «Котра година?». The first
-   reply and mouth should stop before transcription finishes. Say «Повтори»
-   and interrupt again with a single «Стоп». Expect silence and continued
-   listening. If missed, try «Робот, стоп» or «Стоп, стоп, стоп».
+2. Say «Що ти вмієш?» and talk over the reply. Expect the full answer
+   with no pause or queued question. Try «Стоп» during replay. It should
+   also finish. After the listening cue, ask «Котра година?» once.
 3. Say «Запам’ятай, що я люблю чай». Let the robot read it back, then say «Так».
    «Так, збережи» also works, and «Ні, чорний чай» corrects the fact. Say «Що ти
    пам'ятаєш?», then «Забудь про чай». Try «Ні» first. For changes
@@ -427,7 +427,7 @@ a clear request saves or deletes a fact immediately by default. Use
    The robot should say that it kept your words. Try «Прочитай чернетку», then
    reconnect and say «Спробуй ще раз».
 7. Ask for something slow. After 4 seconds expect one «Дай мені секунду».
-   Speak over it to replace the request.
+   Speak over the cue. The original request should still finish once.
 
 ### Hands-free audio routes
 
@@ -459,25 +459,20 @@ routes apply only to hands-free modes. Enter mode uses the SoX defaults.
 
 On Mac first, then on the 4 GB Pi with its fan, microphone and speaker, run
 20 speaker-only replies including prompts. Repeat with a fan and clicks.
-Expect zero pauses or wake-ups from playback alone. Interrupt another ten
-replies with «Стоп» and ten with a new question at the same volume and
-distance. In robot mode, overlapping audio can stop playback but cannot
-authorize an action. Wait for the listening cue and repeat the question
-if necessary. Check the first word and one action per request. On exit compare
-`AudioStats` counts across routes. A suspected echo can include a person
-speaking during playback. A false pause is audible even when playback resumes.
-Record median and worst time to silence for intentional interruptions. Include interruptions during generation,
-synthesis and replay. In ordinary voice and strict robot mode, start a yes
-just before a confirmation prompt ends, then try an unrelated question in
-place of yes. Neither should save the fact.
-After an interrupted reply, restart and check that completed turns appear
-once and that rejected facts stay out of context. During generation press
-Ctrl+C and verify microphone release. Record false wakes, self-triggered turns,
-missed first words, latency from speech onset to silence, peak RAM and CPU.
-Check mouth stop, device loss and Ctrl+C. Compare headphones against speakers.
-Reverberation, clipping and high-latency Bluetooth devices may still cause
-short pauses in a reply. After three false pauses the robot reports too much
-echo and suppresses further pauses for that reply. The local short stop
-check stays available when enabled. Lower the speaker
-volume or move the mic before retesting. Keep Enter mode for
-devices that fail this check. Automated simulations do not validate acoustics.
+Expect zero pauses, duplicate actions or wake-ups caused by the speaker.
+Talk over generation, synthesis, the waiting cue, a long reply and a replay.
+Try both «Стоп» and a new question. The robot should finish its answer and
+ignore the overlap. Check mouth timing, then ask a fresh question. Verify the
+first word is present and the request runs once.
+
+In ordinary voice and strict robot mode, start a yes just before the prompt
+ends. Let it run past the echo guard. No fact should be saved. Try a fresh
+short answer after the next listening cue. Restart and verify that completed
+turns appear once and rejected actions stay out of context.
+
+Compare `AudioStats` clip and dropped-frame counts across routes. Record
+false wakes, missed first words, time to listening, peak RAM and CPU. Check
+device loss, loss of face access and Ctrl+C. Compare headphones with speakers.
+Long room reflections and nearby speech may still affect **listening**. Reduce
+speaker volume or move the mic if the robot hears itself after the guard.
+Automated simulations cannot validate physical acoustics.
