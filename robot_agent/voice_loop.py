@@ -41,6 +41,12 @@ def wake_request(text: str, aliases: str) -> str | None:
     return None
 
 
+def local_only(text: str, aliases: str) -> bool:
+    while (tail := wake_request(text, aliases)) is not None:
+        text = tail
+    return normalize(text) == "тільки локально"
+
+
 def wake_name(aliases: str) -> str:
     """Prefer a Cyrillic alias for the on-screen hint and the Whisper prompt."""
     names = [alias.strip() for alias in aliases.split(",") if alias.strip()]
@@ -107,6 +113,7 @@ class VoiceLoop:
         self.show = show
         self.verify: Callable[[], None] | None = None
         self.listen = voice.listen
+        self.listen_request: Callable[[int, str], str] | None = None
         self.report = conversation.chat.report
         self.duplex = conversation.limits.cancelled is not None
         self.transcription_failures = 0
@@ -157,10 +164,17 @@ class VoiceLoop:
             answer = self.voice.listen()
         return answer if time.monotonic() - after <= CONFIRM_SECONDS else ""
 
+    def _handle_opt_out(self, text: str) -> str:
+        if self.listen_request and local_only(text, self.aliases):
+            self.listen_request = None
+            self.voice.speak("Хмарне розпізнавання вимкнено.")
+            raise Interrupted
+        return text
+
     def _listen_for_choice(self) -> str:
         """An answer that could not be understood is never an approval."""
         try:
-            return self.listen(CONFIRM_SECONDS)
+            return self._handle_opt_out(self.listen(CONFIRM_SECONDS))
         except (SpeechTooLong, TranscriptionError) as exc:
             self.report(str(exc))
             return ""
@@ -243,7 +257,10 @@ class VoiceLoop:
         sleeping = self.dialog.sleeping
         args = (None, wake_prompt(self.aliases)) if sleeping else (idle, COMMAND_PROMPT)
         try:
-            text = self.listen(*args)
+            if self.listen_request and not sleeping and not self.reading_prompt:
+                text = self.listen_request(idle, COMMAND_PROMPT)
+            else:
+                text = self.listen(*args)
         except SpeechTooLong:
             problem = TOO_LONG_CLIP
         except TranscriptionError as exc:
@@ -254,7 +271,7 @@ class VoiceLoop:
             problem = NOT_HEARD
         else:
             self.transcription_failures = 0
-            return text
+            return self._handle_opt_out(text)
         # In standby the speech was probably not meant for the robot.
         if not sleeping:
             self.eyes(Eye.ERROR)

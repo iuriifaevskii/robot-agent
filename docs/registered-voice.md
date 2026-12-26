@@ -39,7 +39,7 @@ commands in the trial.
 
 ```bash
 export AGENT_DB_PATH=./registered-trial.sqlite3
-export OPENAI_API_KEY='' OPENAI_MODEL=''
+export OPENAI_API_KEY='' OPENAI_MODEL='' AGENT_STT_PROVIDER=local
 ```
 
 ## Choose the profile
@@ -109,6 +109,90 @@ Robot mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
 voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
 to a nonnegative index (default `0`). For the standalone face tool, pass
 the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
+
+## Optional cloud recognition
+
+Use this to improve ordinary Ukrainian questions after identification. First
+[check the speaker and microphone route](robot-agent-voice-pi5.md#hands-free-audio-routes).
+An STT service receives a finished clip. It cannot fix an interruption that
+happened before the clip was captured. Keep Whisper, Piper and Silero installed.
+
+Add the following to the project `.env` for OpenAI and set your existing
+`OPENAI_API_KEY` privately. For ElevenLabs change only the provider to
+`elevenlabs` and supply `ELEVENLABS_API_KEY`. Leave the model empty to follow
+the provider. Text chat has its own `OPENAI_MODEL` setting and needs its own
+OpenAI credentials even with ElevenLabs transcription.
+
+```dotenv
+AGENT_MODE=robot
+AGENT_STT_PROVIDER=openai
+AGENT_STT_MODEL=
+AGENT_STT_LANGUAGE=uk
+AGENT_STT_FALLBACK=local
+AGENT_STT_DAILY_SECONDS=1800
+AGENT_STT_TIMEOUT_SECONDS=5
+```
+
+| Provider | Model | Audio sent |
+| --- | --- | --- |
+| `local` or unset | `AGENT_WHISPER_MODEL` | None |
+| `openai` | [gpt-transcribe](https://developers.openai.com/api/docs/guides/speech-to-text) | One eligible WAV per request |
+| `elevenlabs` | [scribe_v3](https://elevenlabs.io/docs/api-reference/speech-to-text/convert) | One eligible WAV per request |
+
+1. Restart with `python -m robot_agent --registered` on Mac or restart the
+   configured Pi service. Ordinary `--voice` stays local for speech.
+2. Say «Робот» and complete the local checks. A request in the wake phrase
+   stays local for transcription. The robot asks separately about sending
+   audio to the selected service. Check the provider's retention settings and
+   use a private room. A face check alone cannot identify off-camera voices.
+3. After a short pause, say «Так, дозволяю хмарне розпізнавання» to opt in.
+   A missing, late or unclear answer leaves recognition local. With a linked
+   voice, the answer must also pass the local speaker check.
+4. Ask a full question without repeating the wake word. Whisper checks the
+   clip for controls first. For a verified ordinary question the selected
+   service can replace a wrong transcript, even if Whisper returned words.
+   This adds a network wait to the local recognition time. A missed onset or
+   empty local transcript requires a fresh question. Local commands, enrollment,
+   approvals, wake audio and clips flagged as echo are excluded. Keep private
+   data out of ordinary questions. A recognizer can mishear an intended command.
+5. Say «Тільки локально» to turn uploads off for this encounter. Goodbye or
+   loss of identity also ends permission. Set `AGENT_STT_PROVIDER=local` and
+   restart to disable the option on later wakes.
+
+Missing credentials, a zero or exhausted budget, unavailable network,
+a timeout or an invalid response keep the local transcript. Check the
+foreground diagnostic for the route, attempted seconds, latency and estimated
+cost. A late reply cannot start a second chat turn. A provider might charge
+for an upload even if you interrupt it. The daily limit covers both services
+in this database, counts attempted clips including pauses, and resets on
+the next local date. Chat, synthesis and transcription have separate costs.
+The fallback restores recognition. General chat still needs a connection.
+
+## Compare recognizers
+
+Use a private directory **outside Git** with 20 non-sensitive samples from
+consenting speakers. Use the same room, microphone and volume for each run.
+Include Ukrainian names, numbers, corrections, negations, technical terms and
+fan noise. Never reuse biometric enrollment media. Put one expected sentence
+per line in UTF-8 `references.txt` and matching mono 16 kHz PCM16 files
+`sample-01.wav` through `sample-20.wav` (up to 15 seconds each).
+
+```bash
+python -m eval.stt_compare /private/approved-set
+```
+
+The command above always runs locally. A paid comparison requires explicit
+permission from everyone recorded for that provider. Only then append
+`--consented-upload openai` or `--consented-upload elevenlabs` to the command,
+matching `AGENT_STT_PROVIDER`. This sends the 20 clips individually, subject to
+the same budget. The comparison uses a separate file input without a live face
+or voice check. It never sends the reference file.
+
+Report normalized exact matches, failed and skipped clips, local fallbacks,
+median and p95 transcription times, estimated cost, CPU and peak RSS. Review
+meaning-changing errors privately. These timings cover each recognizer alone.
+For the full robot, measure end-of-speech to response with the camera running.
+Keep Mac and Pi results separate. Publish only aggregate measurements.
 
 ## If the robot misses «Так»
 
@@ -209,7 +293,9 @@ voice reference is encrypted too. See [key storage and
 removal](local-faces.md#what-stays-on-the-device). Chats, facts and greeting
 preferences in SQLite do not share the template encryption.
 
-Wake, enrollment, refusal and greetings run locally. Ordinary chat can send
+Wake, enrollment, refusal and greetings run locally. With explicit opt-in,
+the speech service can receive conversational audio and retain it under
+its own policies. SQLite stores daily STT counters by provider. Chat can send
 transcribed text and selected context to OpenAI. For a related follow-up,
 this can include the [recent object category](local-objects.md#what-runs)
 during a 15-second window. Registered voice skips

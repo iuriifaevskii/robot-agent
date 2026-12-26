@@ -217,7 +217,9 @@ Latin abbreviations can sound incomplete with this voice. [Whisper model files](
 | Save | SQLite stores each completed chat turn once. A model-selected voice action retains the paired call and proposal status with private text removed. The terminal prints the reply before synthesis. Drafts, summaries and budgets follow existing chat configuration. |
 | Speak | Piper synthesizes the reply locally. SoX plays the WAV by default. With the optional serial mouth, the playback device clock also drives the LEDs. Playback finishes before the next recording starts. Failed output leaves the text available. Temporary audio and STT output are cleaned up on normal completion, cancellation and handled failures. |
 
-Speech recognition and synthesis have no per-minute API charge. General
+Enter mode uses free local speech recognition and synthesis. Only
+[verified robot conversations](registered-voice.md#optional-cloud-recognition)
+support paid transcription. General
 conversation still uses the existing paid text provider, which receives the
 transcript and relevant text context. The voice adapter keeps raw audio on the
 machine. Each utterance starts the models afresh. Measure this startup cost on

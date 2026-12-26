@@ -316,11 +316,16 @@ class DuplexVoice:
         self._sample = None
         self.capture.discard()
 
-    def listen_for_check(self, timeout=None, prompt: str = "") -> str:
+    def listen_for_check(
+        self, timeout=None, prompt: str = "", *, single: bool = False
+    ) -> str:
         """Keep only the corresponding clip until the local speaker check."""
         self._sample = None
         self._collect_sample = True
         try:
+            if single:
+                reply = self.listen_once(timeout)
+                return reply[0] if reply and not reply[1] else ""
             return self.listen(timeout, prompt)
         finally:
             self._collect_sample = False

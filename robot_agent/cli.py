@@ -862,9 +862,24 @@ def _hands_free(engine, device, dialog):
         VoiceLoop(voice, dialog, _show).hands_free(aliases, idle)
 
 
+def _speech_provider():
+    from robot_agent.cloud_stt import cloud_stt
+
+    client = cloud_stt(os.environ, _database_path())
+    if client is None:
+        return None
+    if not client.available:
+        reason = "missing credentials" if not client.key else "zero daily budget"
+        _report(f"STT {client.provider} unavailable ({reason}). Using local Whisper.")
+        return None
+    _report(f"STT local until separate consent for {client.provider}.")
+    return client
+
+
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
     from robot_agent.registered import RegisteredVoice, check_face_setup
+    from robot_agent.speech_session import SpeechSession
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
@@ -873,6 +888,7 @@ def _registered_voice(limits: ModelLimits) -> None:
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     settings = _chat_settings()
     try:
+        client = _speech_provider()
         check_face_setup()
         engine = LocalVoice(*_voice_models())
         engine.check()
@@ -906,6 +922,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 index,
                 speaker_verification=speaker,
                 object_recognition=objects,
+                speech=SpeechSession(client, voice) if client else None,
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

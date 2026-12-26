@@ -21,6 +21,7 @@ from robot_agent import (
 )
 from robot_agent.agent import ModelReply
 from robot_agent.camera import PreviewError
+from robot_agent.cloud_stt import CloudSTT, Result
 from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import ECHO_SECONDS, Capture, DuplexVoice
 from robot_agent.eyes import Eye
@@ -1014,3 +1015,188 @@ def test_late_samples_never_reach_chat(devices, setup_voice, monkeypatch):
     assert devices.store.load_draft(owner, session) is None
     setup_voice.return_value.sample.assert_not_called()
     devices.provider.assert_not_called()
+
+
+@pytest.fixture
+def cloud(devices, monkeypatch):
+    _configure(monkeypatch)
+    monkeypatch.setenv("AGENT_STT_PROVIDER", "openai")
+    transcribe = Mock(return_value=Result("Яка погода у Львові?", "STT complete"))
+    monkeypatch.setattr(CloudSTT, "transcribe", transcribe)
+    devices.provider.side_effect = None
+    turn = [
+        ModelRequest(parts=[UserPromptPart("question")]),
+        ModelResponse(parts=[TextPart("answer")]),
+    ]
+    usage = UsageCounts(1, 5, 3)
+    devices.provider.return_value = ModelReply("answer", turn, turn, usage)
+    return transcribe
+
+
+@pytest.mark.parametrize(
+    ("remote", "expected"),
+    [
+        ("Яка погода у Львові?", "Яка погода у Львові?"),
+        ("", "Яка погода у Льоні?"),
+        ("Підтверджую код 372", "Яка погода у Льоні?"),
+    ],
+)
+def test_cloud_transcript_or_local_fallback_dispatched_once(
+    devices, cloud, remote, expected
+):
+    owner = devices.known()
+    cloud.return_value = Result(remote, "safe diagnostic")
+    devices.run(
+        ("Робот", b"wake"),
+        ("Так, погоджуюся", b"consent"),
+        ("Яка погода у Льоні?", b"question"),
+        "",
+    )
+    cloud.assert_called_once()
+    assert cloud.call_args.args[0] == b"question"
+    assert not cloud.call_args.args[1]()
+    devices.provider.assert_called_once()
+    assert devices.provider.call_args.args[2].text == expected
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 1
+    assert devices.spoken.count("answer") == 1
+
+
+@pytest.mark.parametrize(
+    "reply", [("Ні", b"no"), ("Так?", b"unsure"), ("Так", None), ""]
+)
+def test_cloud_requires_separate_fresh_recognized_consent(devices, cloud, reply):
+    devices.known()
+    devices.run("Робот", reply, ("Де мій чай?", b"question"), "")
+    cloud.assert_not_called()
+    devices.provider.assert_called_once()
+    assert devices.spoken.count("answer") == 1
+
+
+def test_cloud_never_receives_enrollment_stop_or_revoked_turns(devices, cloud):
+    devices.run(
+        "Робот",
+        "Так",
+        "Юра",
+        "Так",
+        ("Так, я згоден", b"cloud consent"),
+        ("Стоп", b"stop"),
+        ("Запам'ятай, що я люблю чай.", b"command"),
+        ("Так", b"approval"),
+        ("Тільки локально", b"disable"),
+        ("Де мій чай?", b"question"),
+        "",
+    )
+    cloud.assert_not_called()
+    devices.provider.assert_called_once()
+    assert "Хмарне розпізнавання вимкнено." in devices.spoken
+    assert devices.voice.take_sample() is None
+
+
+def test_cloud_is_gated_by_each_local_speaker_check(devices, enrolled, cloud):
+    owner, _ = enrolled
+    devices.run(
+        ("Робот, привіт, давай поговоримо", b"owner"),
+        ("Так, я згоден", b"owner"),
+        ("Робот, покажи мої факти", b"owner"),
+        ("Запам'ятай, що я люблю чай.", b"owner"),
+        ("Підтверджую код 372", b"owner"),
+        ("Стоп", None),
+        ("Яка погода у Львові?", b"other"),
+    )
+    assert len(devices.store.list_memories(owner)) == 1
+    assert devices.spoken[-1] == registered._VOICE_REFUSAL
+    cloud.assert_not_called()
+    devices.provider.assert_not_called()
+
+
+def test_cloud_success_after_face_loss_never_reaches_chat(devices, cloud):
+    devices.known()
+
+    def lose_face(_pcm, allowed):
+        assert allowed()
+        devices.watch.valid.return_value = False
+        assert not allowed()
+        return Result("stale words", "success")
+
+    cloud.side_effect = lose_face
+    devices.run("Робот", ("Так", b"yes"), ("Яка погода?", b"question"))
+    cloud.assert_called_once()
+    devices.provider.assert_not_called()
+    assert devices.spoken[-1] == registered.REFUSAL
+
+
+def test_cloud_can_be_stopped_while_http_is_pending(devices, cloud):
+    from threading import Event
+
+    release = Event()
+    stopped = Event()
+    devices.known()
+
+    def wait_for_stop(_pcm, allowed):
+        assert allowed()
+        devices.voice.capture.active.set()
+        if release.wait(2) and not allowed():
+            stopped.set()
+        return Result("stale", "success")
+
+    def stop():
+        devices.voice.capture.active.clear()
+        release.set()
+        return "Стоп"
+
+    cloud.side_effect = wait_for_stop
+    devices.run("Робот", ("Так", b"yes"), ("Яка погода?", b"question"), stop, "")
+    assert stopped.wait(2)
+    cloud.assert_called_once()
+    devices.provider.assert_not_called()
+
+
+def test_cloud_missing_key_skips_consent_and_uses_local(devices, cloud, monkeypatch):
+    devices.known()
+    monkeypatch.setenv("AGENT_STT_PROVIDER", "elevenlabs")
+    devices.run("Робот", ("Яка погода?", b"ordinary"), "")
+    assert devices.spoken == ["Привіт, Юра!", "answer", STANDBY]
+    cloud.assert_not_called()
+
+
+def test_cloud_opt_out_during_choice_also_cancels_local_write(devices, cloud):
+    owner = devices.known()
+    devices.run(
+        "Робот",
+        ("Так, дозволяю хмарне розпізнавання.", b"consent"),
+        ("Запам'ятай, що я люблю чай.", b"command"),
+        ("Робот, тільки локально", b"withdraw"),
+        ("Де мій чай?", b"question"),
+        "",
+    )
+    assert "Хмарне розпізнавання вимкнено." in devices.spoken
+    assert not devices.store.list_memories(owner)
+    cloud.assert_not_called()
+    devices.provider.assert_called_once()
+
+
+def test_cloud_unclear_voice_consent_keeps_verified_local_chat(devices, enrolled, cloud):
+    devices.run(
+        ("Робот, привіт, давай поговоримо", b"owner"),
+        ("Так", b"short"),
+        ("Де мій чай?", b"owner"),
+        "",
+    )
+    cloud.assert_not_called()
+    devices.provider.assert_called_once()
+    assert devices.spoken[-2:] == ["answer", STANDBY]
+
+
+def test_cloud_never_sends_an_addressed_question_after_voice_check(
+    devices, enrolled, cloud
+):
+    devices.run(
+        ("Робот, привіт, давай поговоримо", b"owner"),
+        ("Так, дозволяю хмарне розпізнавання", b"owner"),
+        ("Робот, де мій чай?", b"owner"),
+        ("Де мій чай?", b"owner"),
+        "",
+    )
+    cloud.assert_called_once()
+    assert devices.provider.call_count == 2

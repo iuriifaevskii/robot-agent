@@ -32,8 +32,11 @@ and repeat measurements on the 4 GB Pi with its fan and camera running.
 2. Compare the built-in echo filter, [PipeWire WebRTC AEC](docs/pi-audio-connections.md)
    on Pi and an echo-cancelling speakerphone (#164). Log false pauses, missed
    interruptions, stop latency, CPU and peak memory under #103, #104 and #145.
-3. Compare local Ukrainian recognition on identical samples (#107). Evaluate
-   optional per-utterance cloud recognition separately under #165.
+3. Compare [local and cloud recognition](docs/registered-voice.md#compare-recognizers)
+   on the same approved Ukrainian recordings. Keep the local model comparison
+   in #107. Under #165 verify opt-in, offline fallback, cancellation and cost
+   for OpenAI and ElevenLabs. Measure the full local check plus network wait
+   before changing any Pi defaults.
 4. Check [registered voice](docs/registered-voice.md) with two consenting
    people, one at a time. Verify enrollment, refusal, owner isolation, face
    calibration and greetings (#139–#142), [speaker checks](docs/local-speaker.md)
@@ -175,8 +178,10 @@ Hardware acceptance covers tile order, playback timing and link loss.
 [Uno wiring and bench test](docs/led-mouth.md) · [ESP32 wiring](docs/esp32-mouth.md) ·
 [Setup and first conversation](docs/robot-agent-voice-pi5.md)
 
-- Choose speech recognition and synthesis after the Pi feasibility checks;
-  prefer local processing where quality and latency are acceptable.
+- Keep Whisper and Piper available offline. Registered conversations can use
+  one optional provider after local identity, command and consent checks.
+  Measure recognition errors and latency separately from the sound of the voice.
+  Revisit cloud synthesis only if the local voice needs improvement.
 - Handle silence, unrecognized speech, audio failures and recording limits.
 - Keep local interruption and echo rejection active during playback.
 - Send audio to a cloud service only when the selected speech feature needs it; avoid

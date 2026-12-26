@@ -78,9 +78,9 @@ Keep terminal I/O separate from agent logic. Add identity resolution when introd
 the fixed profile; add session, storage and memory functions with their roadmap steps.
 Prefer small modules and functions over a framework, plugin system or extra agents.
 Do not create empty hardware adapters, unused classes or speculative database tables.
-Keep paid services and dependencies to the existing stack. Handle deterministic work
-locally; add a cloud call only for a user-visible capability that needs it, and measure
-its API use before enabling speech or vision.
+Keep deterministic actions, identity checks and playback on the device.
+Chat and optional speech recognition have independent provider settings,
+permissions and usage limits. A chat credential alone never enables audio uploads.
 
 | Responsibility | First implementation | Later evolution |
 | --- | --- | --- |
@@ -110,6 +110,8 @@ robot_agent/
   chat.py       shared chat turns, context, usage accounting and persistence
   voice.py      optional local recording, transcription, synthesis and playback
   voice_loop.py shared voice interaction, wake and confirmation prompts
+  speech_session.py  per-encounter opt-in, local controls and STT cancellation
+  cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
@@ -186,7 +188,8 @@ The hands-free player retries an unavailable serial mouth before a later reply.
 Both clients use the same chat turn and application-selected session.
 Enter mode records on request and automatically listens for a choice after a
 confirmation prompt. In hands-free mode the microphone stays open. Both modes
-use the same whisper.cpp transcription and Piper synthesis.
+use whisper.cpp and Piper. Registered conversation can also request an
+[optional cloud transcript](#optional-cloud-recognition).
 Audio failures can be recovered independently of a completed, persisted chat
 turn. When `AGENT_MOUTH_PORT` is set, the optional playback adapter in
 `mouth.py` sends levels calculated from the outgoing WAV at its playback times.
@@ -226,8 +229,8 @@ recovery by restarting in Enter mode.
 
 The input worker owns only PCM, segmentation and cancellation events. Each
 confirmed speech onset signals the previous operation and starts a fresh event.
-The main loop owns the agent, SQLite, approvals, serial writes and replay. It cancels and
-joins in-flight provider tasks, kills and reaps unfinished synthesis or audio
+The main loop owns the agent, conversation store, approvals, serial writes and replay.
+It cancels and joins in-flight chat tasks, kills and reaps unfinished synthesis or audio
 conversion, and aborts PortAudio output with a mouth stop. Each playback owns
 its own cues. A cancelled generation cannot append a partial answer. A chat
 turn completed before synthesis stays in history even if speech is cut short.
@@ -277,6 +280,45 @@ confirms a person and cancels the reply. A shorter clip is transcribed locally.
 A stop word or leading address cancels, unless the reply contains those words.
 Anything else is dropped before the chat and playback resumes. After three false
 candidates the rest of that reply plays without voice interruption.
+
+### Optional cloud recognition
+
+The default is local. Only registered conversations can enable remote STT.
+The agent names the selected service and explains possible retention. Consent
+applies to one encounter. A refusal, missing evidence or interruption leaves
+local speech available. Losing the face, ending the encounter or saying
+«Тільки локально» clears the permission. New speaker enrollment also resets
+the active listener.
+
+```mermaid
+flowchart TD
+    Audio["Cleaned microphone clip"] --> Local["Local Whisper and control checks"]
+    Local --> Gate{"Verified ordinary turn with consent?"}
+    Gate -->|No| LocalPath["Handle locally or reject"]
+    Gate -->|Yes| Budget{"Audio budget available?"}
+    Budget -->|Yes| Remote["One HTTPS WAV request"]
+    Budget -->|No| Fallback["Reuse local text"]
+    Remote -->|Unavailable or unsafe| Fallback
+    Remote -->|Usable| Check["Recheck speaker context and cancellation"]
+    Fallback --> Check
+    Check -->|Current| Turn["Dispatch one turn"]
+    Check -->|Stale| Drop["Discard"]
+```
+
+Whisper runs first so the device can keep wake, stop, enrollment, spoken
+codes and confirmations local. Cloud recognition adds latency. It can replace
+a plausible but wrong conversational transcript. It cannot recover audio
+discarded by VAD or an empty local transcript. Only the existing verified
+dialog can approve an action. The optional provider receives one utterance
+without profile metadata, memory, camera data or biometric references.
+
+One bounded worker uses a separate SQLite connection to reserve 16 kHz
+samples in `stt_usage` before upload. The device limit covers both providers
+and all profiles by local calendar date. Count attempted audio conservatively
+even after timeout. The active listener checks interruption and face validity
+while waiting. A late worker blocks further uploads until it finishes and its
+result is ignored. There is no provider cascade. Piper and the selected audio
+route serve every reply. [Configuration and comparison](docs/registered-voice.md#optional-cloud-recognition)
 
 ## Current implementation notes
 
@@ -692,8 +734,9 @@ proposed change asks for a fresh three-digit code. Only a timely verified
 response with those digits becomes a local approval. The code is cleared on
 return or interruption and stays out of chat history. A rejection ends the
 encounter and requires a fresh wake. Model failure, incompatible templates
-and changed references block access. Local stop stays available. Audio and
-embeddings stay out of the provider context. No voice can choose a profile,
+and changed references block access. Local stop stays available. Biometric references stay local.
+An opted-in query may send the same verified conversational audio to the
+speech provider. The chat model receives text. No voice can choose a profile,
 restore a missing face match or authorize a handover.
 
 A photo can fool the camera. Overlap can go undetected and recorded speech
