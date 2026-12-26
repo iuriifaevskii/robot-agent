@@ -3,6 +3,7 @@ name: macOS voice smoke
 on:
   pull_request:
     paths:
+      - .env.example
       - robot_agent/voice.py
       - robot_agent/detection.py
       - tests/test_echo_filter.py

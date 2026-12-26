@@ -6,6 +6,8 @@ import wave
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from dotenv import dotenv_values
+
 from robot_agent import onboarding
 from robot_agent.voice import SAMPLE_RATE, LocalVoice
 
@@ -16,8 +18,17 @@ AGREEMENTS = (
     "Підтверджую.",
     "Так, я згоден.",
     "Так, я згодна.",
+    "Так, я підтверджую.",
+    "Так, я погоджуюся.",
 )
-REFUSALS = ("ні.", "Скасуй реєстрацію.", "Стоп, стоп, стоп.")
+REFUSALS = ("ні.", "Ні, дякую.", "Скасуй реєстрацію.", "Стоп, стоп, стоп.")
+WAKE_PHRASES = (
+    "Робот.",
+    "Робот, привіт.",
+    "Робот, котра година?",
+    "Робот, тільки локально.",
+    "Робот, вимкни хмару.",
+)
 
 
 def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
@@ -31,20 +42,12 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
     return speech
 
 
-def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
+def _detect(speech: Path, config, *, short_reply: bool = False) -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
-    from robot_agent.detection import (
-        DEFAULT_VAD,
-        FRAME,
-        Detection,
-        Segmenter,
-        Silero,
-        pcm_samples,
-    )
+    from robot_agent.detection import DEFAULT_VAD, FRAME, Segmenter, Silero, pcm_samples
 
     score = Silero(DEFAULT_VAD)
     clips = []
-    config = Detection()
     segmenter = Segmenter(config, short=short_reply)
     with wave.open(str(speech), "rb") as wav:
         pcm = wav.readframes(wav.getnframes())
@@ -60,12 +63,13 @@ def _detect(speech: Path, *, short_reply: bool = False) -> list[bytes]:
     return clips
 
 
-def _check_replies(voice: LocalVoice, directory: Path) -> None:
+def _check_replies(voice: LocalVoice, directory: Path, config) -> None:
     """Report synthetic misses without treating a Piper voice as a human benchmark."""
     correct = 0
     for phrase in (*AGREEMENTS, *REFUSALS):
         with TemporaryDirectory(dir=directory) as tmp:
-            clips = _detect(_synthesize(voice, Path(tmp), phrase), short_reply=True)
+            speech = _synthesize(voice, Path(tmp), phrase)
+            clips = _detect(speech, config, short_reply=True)
         text = ""
         if not clips:
             result = "no speech detected"
@@ -91,7 +95,7 @@ def _check_replies(voice: LocalVoice, directory: Path) -> None:
         print("Some replies were missed. Check the individual results above.")
 
 
-def _check_wake(voice: LocalVoice, directory: Path) -> None:
+def _check_wake(voice: LocalVoice, directory: Path, config) -> None:
     from robot_agent.voice_loop import (
         DEFAULT_WAKE,
         local_only,
@@ -100,10 +104,13 @@ def _check_wake(voice: LocalVoice, directory: Path) -> None:
     )
 
     prompt = wake_prompt(DEFAULT_WAKE)
-    for phrase in ("Робот, привіт.", "Робот, тільки локально."):
+    for phrase in WAKE_PHRASES:
         with TemporaryDirectory(dir=directory) as tmp:
-            clips = _detect(_synthesize(voice, Path(tmp), phrase))
-        text = voice.transcribe_pcm(clips[0], prompt) if clips else ""
+            clips = _detect(_synthesize(voice, Path(tmp), phrase), config)
+        if not clips:
+            print(f"Synthetic wake «{phrase}» -> no speech detected")
+            continue
+        text = voice.transcribe_pcm(clips[0], prompt)
         awake = wake_request(text, DEFAULT_WAKE) is not None
         private = awake and local_only(text, DEFAULT_WAKE)
         print(f"Synthetic wake «{phrase}» -> {text!r} (wake={awake}, local={private})")
@@ -118,12 +125,17 @@ def main() -> None:
         directory = Path(tmp)
         voice.check()
         speech = _synthesize(voice, directory, PHRASE)
-        if args.duplex and not _detect(speech):
-            raise SystemExit("Silero did not segment the Ukrainian Piper phrase.")
         text = voice.transcribe(speech, directory / "recognized")
         if args.duplex:
-            _check_wake(voice, directory)
-            _check_replies(voice, directory)
+            from robot_agent.detection import Detection
+
+            template = Path(__file__).resolve().parents[1] / ".env.example"
+            config = Detection.from_settings(dotenv_values(template, interpolate=False))
+            print(f"Voice check with .env.example: {config}")
+            if not _detect(speech, config):
+                raise SystemExit("Silero did not segment the Ukrainian Piper phrase.")
+            _check_wake(voice, directory, config)
+            _check_replies(voice, directory, config)
     print(text)
     keywords = ("привіт", "олена", "україн")
     if sum(word in text.casefold() for word in keywords) < 2:

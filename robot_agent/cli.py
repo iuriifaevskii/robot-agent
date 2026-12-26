@@ -808,7 +808,7 @@ def _audio_session(engine, device, route):
         import_module("onnxruntime")
         import_module("sounddevice")
 
-        from robot_agent.detection import DEFAULT_MIN_SPEECH_MS, DEFAULT_VAD, Detection
+        from robot_agent.detection import DEFAULT_VAD, Detection
         from robot_agent.duplex import DuplexVoice, microphone
     except (ImportError, OSError) as exc:
         raise VoiceError(
@@ -819,15 +819,7 @@ def _audio_session(engine, device, route):
         raise VoiceError("Set at least one name in AGENT_WAKE_WORDS.")
     model = Path(os.getenv("AGENT_VAD_MODEL") or DEFAULT_VAD).expanduser()
     idle = _parse_limit(_LimitSpec("AGENT_IDLE_SECONDS", 30, 3, 600, "3 to 600"))
-    try:
-        config = Detection(
-            float(os.getenv("AGENT_VAD_THRESHOLD", "0.5")),
-            int(os.getenv("AGENT_VAD_SILENCE_MS", "600")),
-            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", str(DEFAULT_MIN_SPEECH_MS))),
-            int(os.getenv("AGENT_VAD_PRE_ROLL_MS", "256")),
-        )
-    except ValueError as exc:
-        raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
+    config = Detection.from_settings(os.environ)
     with (
         asyncio.Runner() as runner,
         _eyes(device) as eyes,

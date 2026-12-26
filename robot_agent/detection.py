@@ -3,8 +3,10 @@
 import math
 import time
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import numpy as np
 
@@ -14,7 +16,6 @@ FRAME = 512
 FRAME_MS = FRAME * 1000 // SAMPLE_RATE
 MAX_FRAMES = MAX_RECORD_SECONDS * SAMPLE_RATE // FRAME
 DEFAULT_VAD = Path(".voice-models/silero_vad.onnx")
-DEFAULT_MIN_SPEECH_MS = 256
 _REPLY_FRAMES = 3
 
 
@@ -22,8 +23,20 @@ _REPLY_FRAMES = 3
 class Detection:
     threshold: float = 0.5
     silence_ms: int = 600
-    minimum_ms: int = DEFAULT_MIN_SPEECH_MS
+    minimum_ms: int = 256
     pre_roll_ms: int = 256
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, str]) -> Self:
+        try:
+            return cls(
+                threshold=float(settings.get("AGENT_VAD_THRESHOLD", cls.threshold)),
+                silence_ms=int(settings.get("AGENT_VAD_SILENCE_MS", cls.silence_ms)),
+                minimum_ms=int(settings.get("AGENT_VAD_MIN_SPEECH_MS", cls.minimum_ms)),
+                pre_roll_ms=int(settings.get("AGENT_VAD_PRE_ROLL_MS", cls.pre_roll_ms)),
+            )
+        except (TypeError, ValueError) as exc:
+            raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
 
     def __post_init__(self) -> None:
         if not (

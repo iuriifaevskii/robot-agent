@@ -202,7 +202,7 @@ installed, restart the agent after updating. No additional wake model or
 setup command is needed.
 
 Standby uses the same minimum speech duration as conversation. If a quick
-«Робот» is missed, say «Робот, привіт» in one breath. For a private
+«Робот» is missed, say «Робот, котра година?» in one breath. For a private
 encounter, use «Робот, тільки локально» and wait for the local cue.
 
 ### What the provider hears
@@ -326,8 +326,9 @@ These diagnostics omit the transcript, name and audio. The optional
 speaker check after face enrollment has its own sample and code checks.
 
 For a microphone-free check, run `python -m eval.voice_smoke --duplex`.
-It generates Ukrainian wake phrases and replies with Piper. Check whether
-Whisper recognized the address and whether «Робот, тільки локально»
+It uses the speech detection settings in `.env.example` and generates
+Ukrainian wake phrases and replies with Piper. Check whether Whisper
+recognized the address and whether «Робот, тільки локально»
 selected local recognition. Review the individual answers and total
 classified correctly. Only generated samples appear in this report.
 A successful exit allows missed phrases, but a synthetic refusal mistaken

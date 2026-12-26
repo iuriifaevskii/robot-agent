@@ -323,12 +323,7 @@ def test_robot_example_needs_only_one_openai_key(robot_example, tmp_path):
 def test_short_reply_needs_a_fresh_clip_outside_echo(
     devices, monkeypatch, robot_example
 ):
-    config = Detection(
-        threshold=float(robot_example["AGENT_VAD_THRESHOLD"]),
-        silence_ms=int(robot_example["AGENT_VAD_SILENCE_MS"]),
-        minimum_ms=int(robot_example["AGENT_VAD_MIN_SPEECH_MS"]),
-        pre_roll_ms=int(robot_example["AGENT_VAD_PRE_ROLL_MS"]),
-    )
+    config = Detection.from_settings(robot_example)
     assert config == Detection(0.60, 550, 320, 320)
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim, config=config)

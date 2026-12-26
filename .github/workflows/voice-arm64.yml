@@ -3,6 +3,7 @@ name: Pi voice on Linux ARM64
 on:
   pull_request:
     paths:
+      - .env.example
       - .github/workflows/voice-arm64.yml
       - robot_agent/cli.py
       - robot_agent/registered.py
