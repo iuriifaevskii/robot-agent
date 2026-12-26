@@ -39,6 +39,8 @@ from robot_agent.voice import (
 
 # Device latency plus the room tail. Sound this soon after output may be echo.
 ECHO_SECONDS = 0.35
+# A single low VAD score can occur inside a syllable at the listening boundary.
+_BOUNDARY_QUIET_FRAMES = 2
 DEFAULT_ROUTE = AudioRoute()
 
 
@@ -93,9 +95,8 @@ class Capture:
         self._reply_after = float("inf")
         self._window: _Window | None = None
         # The VAD worker alone tracks speech spanning a closed window.
-        self._overlap = False
         self._draining = False
-        self._quiet = 0
+        self._quiet = _BOUNDARY_QUIET_FRAMES
         self.permitted: Callable[[], bool] | None = None
         self.poll_access: Callable[[], None] | None = None
 
@@ -168,23 +169,18 @@ class Capture:
             if self._quiet * FRAME_MS >= self.config.silence_ms:
                 self._draining = False
             return
-        if (
-            window is None
-            or window.finished
-            or self.gate.playing
-            or timestamp < window.after
-        ):
-            # Keep only local voice activity across the boundary. Never build
-            # a clip, queue a command or prime pre-roll while the robot is busy.
-            self._overlap = voiced
+        listening = (
+            window is not None
+            and not window.finished
+            and not self.gate.playing
+            and timestamp >= window.after
+        )
+        if not listening or self._quiet < _BOUNDARY_QUIET_FRAMES:
+            # Keep only activity across the boundary, never audio or pre-roll.
+            # If speech continues into listening, require full end silence.
+            self._draining = listening and voiced
+            self._quiet = 0 if voiced else min(self._quiet + 1, _BOUNDARY_QUIET_FRAMES)
             return
-        if self._overlap:
-            self._overlap = False
-            if voiced:
-                # Speech already in progress cannot become a partial command.
-                self._draining = True
-                self._quiet = 0
-                return
         clip = window.segmenter.feed(samples, timestamp, score)
         if clip is not None:
             window.finished = True

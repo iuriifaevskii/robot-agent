@@ -240,6 +240,24 @@ def test_overlapping_yes_never_reaches_consent_or_the_next_sample(
     assert room.listen(1) == ""
 
 
+@pytest.mark.parametrize("offset", [-1, 0])
+def test_one_quiet_frame_at_the_boundary_cannot_split_a_reply(monkeypatch, offset):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    room.engine.transcribe_pcm.return_value = "Так."
+    sim.talk(sim.now, 1.0)
+    sim.sleep(0.25)
+    # The frame in flight started too early. Drop it or the one just after it.
+    gap = round(sim.next_mic * SAMPLE_RATE) + offset * FRAME
+    sim.near[gap : gap + FRAME] = 0
+    fresh = sim.now + 1.8
+    sim.talk(fresh, 0.192)
+    with sim.capture.short_reply(sim.now):
+        assert room.listen(3) == "Так."
+    assert sim.capture.received >= fresh - FRAME / SAMPLE_RATE
+    room.engine.transcribe_pcm.assert_called_once()
+
+
 def test_processing_and_recognition_do_not_queue_a_second_turn(monkeypatch):
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim)
