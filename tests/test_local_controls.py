@@ -125,3 +125,24 @@ class StopWordTests(TestCase):
             refs[-1] = word
             np.save(path, refs)
             self.assertFalse(load_stop(path)(pcm))
+
+    def test_setup_retries_only_invalid_synthetic_words_and_has_a_bound(self):
+        import numpy as np
+
+        from scripts import setup_stop
+
+        voice = Mock()
+        tone = np.sin(2 * np.pi * np.arange(3200) / 16) * 5000
+        pcm = tone.astype("<i2").tobytes()
+        with patch.object(setup_stop.subprocess, "check_output") as convert:
+            convert.side_effect = [b"", pcm, pcm]
+            for phrase in ("Стоп", "Стопа"):
+                self.assertIsNotNone(setup_stop._example(voice, "file.wav", phrase))
+            words = [call.args[0] for call in voice.synthesize.call_args_list]
+            self.assertEqual(words, ["Стоп", "Стоп", "Стопа"])
+            convert.side_effect = None
+            convert.return_value = b""
+            voice.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "three attempts"):
+                setup_stop._example(voice, "file.wav", "Стоп")
+            self.assertEqual(voice.synthesize.call_count, 3)
