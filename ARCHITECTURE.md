@@ -43,26 +43,35 @@ session, loads a memory or sends a provider request. Device calibration is
 outstanding. The [registered voice trial](docs/registered-voice.md) reuses
 these references after a deliberate wake.
 
-### Planned local vision path on Pi
+### Camera capture and local vision on Pi
+
+The robot opens a camera after wake. With `AGENT_CAMERA_BACKEND=auto`, the
+device tree identifies a Raspberry Pi and selects `rpicam-vid` for Camera
+Module 3. Mac and ordinary Linux use OpenCV. Select `opencv` explicitly
+for a USB camera on Pi, or `rpicam` to require the native camera path.
+`AGENT_CAMERA_INDEX` is the nonnegative camera number for that backend.
 
 ```mermaid
 flowchart TD
-    Camera["Camera Module 3"] --> Capture["Frame capture on Pi 5"]
-    Capture --> Prep["Prepare frame on Pi CPU"]
-    Prep -->|Compatible model| Hailo["Hailo-8L via M.2 HAT+"]
-    Hailo --> Decode["Interpret detections on Pi CPU"]
-    Decode --> Observation["Local observation"]
-    Observation --> Match["Local identity check"]
-    Wake["Deliberate wake"] --> Access{"Verified owner?"}
-    Match --> Access
+    Wake["Local wake"] --> Backend{"Camera backend"}
+    Backend -->|rpicam| Module["Camera Module 3 via rpicam-vid"]
+    Backend -->|opencv| USB["OpenCV capture"]
+    Module --> Worker["Face worker"]
+    USB --> Worker
+    Worker --> Face["YuNet and SFace on CPU"]
+    Face --> Access{"Verified owner?"}
     Access -->|Yes| Agent["Open owner's conversation"]
     Access -->|No| Prompt["Profile setup or refusal"]
 ```
 
-After verification, an on-demand object query can pass a label and confidence
-to the conversation logic. Keep frames local. OpenAI handles conversational
-inference. Evaluate each vision model separately before assigning it to the
-accelerator.
+For Camera Module 3, request unmirrored 640 × 480 YUV420 frames at 10 FPS
+from `rpicam-vid` without a preview. Read its pipe continuously and retain
+only the latest frame in memory. A new request waits for fresh data. The
+Pi service uses headless OpenCV for local face processing on either camera
+route. After verification, optional object checks reuse the active camera.
+Keep frames local. The chat model can receive a tentative object category
+for a related follow-up. Hailo-8L acceleration needs separate integration
+and validation with compatible models.
 
 - **On Mac**, exercise the camera locally and use synthetic observations for
   repeatable tests. Keep Pi camera and Hailo imports inside Pi-specific code
@@ -115,6 +124,7 @@ robot_agent/
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
+  pi_camera.py  headless rpicam-vid capture for Camera Module 3
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
@@ -186,8 +196,16 @@ another check. Set `AGENT_VOICE_CONFIRMATIONS=1` for explicit spoken
 permission, setup confirmations and approval prompts. This setting leaves
 terminal and development voice behavior unchanged.
 
-On Pi 5, the [one-time installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
-enables a lingering systemd user service. It waits for default PipeWire input
+On Pi 5, set `AGENT_MODE=robot` before `./scripts/pi.sh setup`. The
+[installer](docs/robot-agent-voice-pi5.md#pi-5-automatic-start) adds the
+headless face stack, models and video access in robot mode. It installs
+the camera tools for `auto` or `rpicam` and attempts optional Vosk setup
+for Ukrainian cloud recognition at the default controls path. Speaker
+verification and object detection require separate model setup.
+
+The installer enables a lingering systemd user service. Both the service
+and `./scripts/pi.sh run` read the same `.env` from the checkout. Stop the
+service before a foreground run. The service waits for default PipeWire input
 and output, runs the same voice CLI in hands-free mode from the checkout and
 retries failures after 15 seconds. A requested exit ends that process until
 the next boot or manual start. Model installation happens only during setup.
@@ -692,7 +710,7 @@ never trigger a paid summary.
 
 ## Recognition and conversation lifecycle
 
-The opt-in [Mac voice trial](docs/registered-voice.md) runs one face watch per
+The [registered voice flow](docs/registered-voice.md) runs one face watch per
 wake. Its camera worker handles frames and local inference. The main thread
 owns the verified user, SQLite and conversation state.
 

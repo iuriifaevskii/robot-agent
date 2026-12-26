@@ -50,8 +50,8 @@ and repeat measurements on the 4 GB Pi with its fan and camera running.
    (#143, #159) and [object questions](docs/local-objects.md). Test loss of
    identity during playback and recognition.
 
-Set `AGENT_MODE=robot` for verified conversations. The Pi service defaults to
-ordinary voice until the local camera stack is installed and configured.
+Set `AGENT_MODE=robot` before `./scripts/pi.sh setup` for registered voice
+at boot. With no mode configured, the Pi launcher uses ordinary voice.
 
 ## 1. Usable text agent on a computer
 
@@ -163,6 +163,10 @@ memories. Recognition can later select a profile without changing the storage mo
 - [Boot the hands-free agent on Pi 5](docs/robot-agent-voice-pi5.md#pi-5-automatic-start)
   (#134). Validate cold boot without login, audio recovery, SQLite persistence
   and the optional USB mouth on the physical 4 GB board.
+- [Test registered voice on Pi](docs/robot-agent-voice-pi5.md#check-the-camera-and-service)
+  with Camera Module 3 via `rpicam-vid` and a USB camera via `opencv`.
+  Verify a name-only enrollment, repeat wake, refusal with no visible face
+  and a local-only wake. Compare cloud startup with and without Vosk.
 - Add startup/restart handling, useful logs and basic health/error reporting.
 - Check camera, microphone and speaker individually.
 - [Prepare the two GC9A01 eyes](docs/esp32-eyes.md) (#157). Verify the
@@ -208,8 +212,8 @@ Hardware acceptance covers tile order, playback timing and link loss.
 
 [Voice integration (#126)](https://github.com/iuriifaevskii/robot-agent/issues/126)
 is implemented in [PR #127](https://github.com/iuriifaevskii/robot-agent/pull/127).
-Enter mode remains available. The Mac example enables hands-free mode. Test on Mac
-before enabling hands-free listening on the 4 GB Pi. See the
+Enter mode remains available. The Mac example and Pi launcher enable hands-free
+mode. Test both setups with real speakers and the intended microphone. See the
 [setup and acceptance checks](docs/robot-agent-voice-pi5.md#6-hands-free-mode).
 
 1. Use the same local operations for spoken shortcuts and typed output tools
@@ -242,7 +246,7 @@ controls and microphone recovery on Mac, then on Pi 5 with the actual speaker.
 
 The [standalone preview](docs/mac-camera.md) and [local matching tools](docs/local-faces.md)
 run independently of voice. Try steps 4–9 in robot mode
-and follow the [Mac checklist](docs/registered-voice.md#manual-checks).
+and follow the [registered voice checklist](docs/registered-voice.md#manual-checks).
 Review the [ownership rules](ARCHITECTURE.md#recognition-and-conversation-lifecycle)
 when testing loss and recovery. Step 7 adds an optional voice check to the
 same command. Real-person calibration and Pi measurements remain open.
@@ -258,7 +262,7 @@ same command. Real-person calibration and Pi measurements remain open.
 | 7 | [#143](https://github.com/iuriifaevskii/robot-agent/issues/143) | Check each utterance against the face-selected owner's optional voice reference. Reject uncertain approvals and keep local stop available. |
 | 8 | [#153](https://github.com/iuriifaevskii/robot-agent/issues/153) | Configure registered hands-free startup once. Wake and continue by voice without entering a mode or a command per turn. |
 | 9 | [#159](https://github.com/iuriifaevskii/robot-agent/issues/159) | Enroll a voice on request with three local samples and a challenge. Verify the next utterance without restarting. |
-| 10 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Run the same interaction headlessly on Pi 5 with Camera Module 3 and a validated Hailo-8L path. |
+| 10 | [#144](https://github.com/iuriifaevskii/robot-agent/issues/144) | Validate headless Camera Module 3 capture and CPU face matching on a physical Pi 5. Evaluate Hailo-8L separately. |
 | 11 | [#145](https://github.com/iuriifaevskii/robot-agent/issues/145) | Verify isolation, latency, sustained memory use and audio under combined load on both platforms. |
 
 For #143, [measure false accepts and rejects](docs/local-speaker.md#measure-accuracy-and-cost)

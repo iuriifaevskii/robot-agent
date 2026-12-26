@@ -1,5 +1,7 @@
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -13,6 +15,24 @@ from robot_agent.objects import Box
 _A = normalize([1, 0] + [0] * (DIMENSION - 2))
 _B = normalize([0, 1] + [0] * (DIMENSION - 2))
 _WEAK = normalize([0.46, 0.89] + [0] * (DIMENSION - 2))
+
+
+class CameraBackendTests(TestCase):
+    def test_detect_pi_only_on_matching_board_and_respect_usb_override(self):
+        with TemporaryDirectory() as tmp:
+            model = Path(tmp) / "model"
+            self.assertEqual(face_watch.camera_backend("auto", model), "opencv")
+            model.write_bytes(b"Other ARM64 board")
+            self.assertEqual(face_watch.camera_backend("auto", model), "opencv")
+            model.write_bytes(b"Raspberry Pi 5 Model B Rev 1.0\0")
+            with patch("shutil.which", return_value="/usr/bin/rpicam-vid"):
+                self.assertEqual(face_watch.camera_backend("auto", model), "rpicam")
+            with patch("shutil.which", return_value=None):
+                self.assertEqual(face_watch.camera_backend("opencv", model), "opencv")
+                with self.assertRaisesRegex(PreviewError, "rpicam-vid"):
+                    face_watch.camera_backend("auto", model)
+                with self.assertRaisesRegex(PreviewError, "AGENT_CAMERA_BACKEND"):
+                    face_watch.camera_backend("unknown", model)
 
 
 class FaceWatchTests(TestCase):
@@ -40,6 +60,24 @@ class FaceWatchTests(TestCase):
     def wait_for(self, condition):
         with self.watch._changed:
             self.assertTrue(self.watch._changed.wait_for(condition, 1))
+
+    def test_pi_frames_use_the_same_identity_checks_and_release_on_exit(self):
+        self.watch = face_watch.FaceWatch(1, {"a": _A}, backend="rpicam")
+
+        def read():
+            self.watch._stop.wait(0.002)
+            self.camera.captured_at = face_watch.monotonic()
+            return True, self.frame
+
+        self.camera.read.side_effect = read
+        with patch("robot_agent.pi_camera.PiCamera", return_value=self.camera) as pi:
+            with self.watch as current:
+                self.assertEqual(current.owner, "a")
+                self.rows = [1, 2]
+                self.wait_for(lambda: not current.valid())
+            pi.assert_called_once_with(1, stop=self.watch._stop)
+        self.camera.release.assert_called_once()
+        self.cv.VideoCapture.assert_not_called()
 
     def test_wake_known_pause_on_bystander_only_resume_same_owner(self):
         with self.watch as current:

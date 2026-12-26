@@ -100,6 +100,7 @@ def devices(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "1")
     monkeypatch.setenv("AGENT_VOICE_PROFILES", "1")
     monkeypatch.setenv("AGENT_CAMERA_INDEX", "2")
+    monkeypatch.setenv("AGENT_CAMERA_BACKEND", "opencv")
     monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "1")
     monkeypatch.setattr(cli, "resolve_user", Mock(side_effect=AssertionError))
     monkeypatch.setattr(cli, "LocalVoice", Mock())
@@ -174,7 +175,7 @@ def test_missing_face_setup_aborts_before_listening(
 def test_only_wake_activates_camera_and_ambiguity_refuses_once(devices):
     devices.camera.side_effect = PreviewError("unavailable")
     devices.run("Привіт", "Робот, стоп", "Робот", "так")
-    devices.camera.assert_called_once_with(2, {})
+    devices.camera.assert_called_once_with(2, {}, backend="opencv")
     assert devices.spoken == [registered.REFUSAL]
     assert devices.store.list_users() == []
 
@@ -1065,7 +1066,7 @@ class SpeechRoutes:
     def local(self):
         return [call.args[0] for call in self.whisper.call_args_list]
 
-    def run(self, *clips):
+    def run(self, *clips, pi=False):
         script = iter(clips)
 
         def next_clip(_timeout):
@@ -1081,7 +1082,7 @@ class SpeechRoutes:
             return clip, False
 
         self.capture.next_clip = next_clip
-        cli.main()
+        cli.main(pi=pi)
         assert self.capture.permitted is None
         assert self.capture.poll_access is None
 
@@ -1102,6 +1103,26 @@ def cloud(devices, monkeypatch):
     usage = UsageCounts(1, 5, 3)
     devices.provider.return_value = ModelReply("answer", turn, turn, usage)
     return routes
+
+
+@pytest.mark.parametrize("pi", [True, False])
+def test_same_robot_flow_with_platform_camera(devices, cloud, monkeypatch, pi):
+    monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
+    backend = "rpicam" if pi else "opencv"
+    monkeypatch.setenv("AGENT_CAMERA_BACKEND", backend)
+    monkeypatch.setattr("robot_agent.face_watch.shutil.which", lambda exe: exe)
+    cloud.remote.side_effect = [
+        Result("Юра", "ok"),
+        Result("Яка погода?", "ok"),
+        Result("", "offline", fallback=True),
+    ]
+    cloud.whisper.side_effect = ["Покажи мої факти"]
+    cloud.run(b"wake", b"name", b"request", b"fallback", None, pi=pi)
+    devices.camera.assert_called_once_with(2, {}, backend=backend)
+    assert cloud.uploads == [b"name", b"request", b"fallback"]
+    assert cloud.local == [b"fallback"]
+    assert devices.spoken[-4:] == ["Привіт, Юра!", "answer", NO_FACTS, STANDBY]
+    devices.provider.assert_called_once()
 
 
 @pytest.mark.parametrize("clip", [b"owner", b"other"])

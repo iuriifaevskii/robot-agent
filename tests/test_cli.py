@@ -29,6 +29,8 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "OPENAI_API_KEY",
         "OPENAI_MODEL",
         "AGENT_MODE",
+        "AGENT_CAMERA_INDEX",
+        "AGENT_CAMERA_BACKEND",
         "AGENT_FACE_RECOGNITION",
         "AGENT_SPEAKER_VERIFICATION",
         "AGENT_VOICE_CONFIRMATIONS",

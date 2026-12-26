@@ -270,6 +270,7 @@ class RegisteredVoice:
     open_dialog: Callable[[UserProfile], Conversation]
     camera_index: int
     usage_untrusted: bool = False
+    camera_backend: str = field(default="opencv", kw_only=True)
     confirmations: bool = field(default=False, kw_only=True)
     speaker_verification: bool = field(default=True, kw_only=True)
     object_recognition: bool = field(default=True, kw_only=True)
@@ -308,7 +309,9 @@ class RegisteredVoice:
         notice = STANDBY
         try:
             rows = self.store.face_references()
-            with FaceWatch(self.camera_index, _known(rows)) as watch:
+            with FaceWatch(
+                self.camera_index, _known(rows), backend=self.camera_backend
+            ) as watch:
                 access = _Access(self.store, watch, rows)
                 self.voice.capture.permitted = watch.valid
                 self.voice.capture.poll_access = access.poll

@@ -891,6 +891,7 @@ def _speech_session(client, voice):
 
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
+    from robot_agent.face_watch import camera_backend
     from robot_agent.registered import RegisteredVoice, check_face_setup
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
@@ -903,6 +904,7 @@ def _registered_voice(limits: ModelLimits) -> None:
     try:
         client = _speech_provider()
         check_face_setup()
+        backend = camera_backend(os.getenv("AGENT_CAMERA_BACKEND", "auto"))
         engine = LocalVoice(*_voice_models())
         engine.check()
         with (
@@ -933,6 +935,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 store,
                 open_dialog,
                 index,
+                camera_backend=backend,
                 confirmations=confirmations,
                 speaker_verification=speaker,
                 object_recognition=objects,

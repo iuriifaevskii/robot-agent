@@ -20,19 +20,28 @@ class PiLauncherTests(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.log = self.home / "calls"
-        self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin"}
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "TEST_PYTHON": sys.executable,
+            "PYTHONPATH": str(SCRIPTS.parent),
+        }
         self.stub("sudo", "exit 0")
         self.stub("systemctl", "exit 0")
         self.stub("uname", "echo Linux")
         self.stub("dpkg", "echo arm64")
         self.stub("wpctl", "echo usb")
         self.stub("whisper-cli", "exit 0")
+        self.stub("curl", 'echo model > "${@: -2:1}"')
         self.stub(
             "python3.12",
             'mkdir -p .venv/bin\ncp "$HOME/bin/fake-python" .venv/bin/python',
         )
         self.stub(
             "fake-python",
+            'if [[ $* == "-m scripts.pi_setup" ]]; then exec "$TEST_PYTHON" "$@"; fi\n'
+            'if [[ $1 == - && $2 == .vision-models/* ]]; then exit "${CAMERA:-0}"; fi\n'
+            'if [[ "$*" == - ]]; then exit "${CONTROLS:-0}"; fi\n'
             'echo "$PWD $AGENT_HANDS_FREE" >> "$HOME/calls"\n'
             'echo private >&2\necho private\nexit "${RESULT:-0}"',
         )
@@ -90,6 +99,60 @@ class PiLauncherTests(unittest.TestCase):
         self.assertIn("-m scripts.check_audio", calls)
         self.assertIn("eval.voice_smoke --duplex", calls)
         self.assertNotIn("-m robot_agent", calls)
+        self.assertNotIn("requirements-pi-camera", calls)
+        self.assertNotIn("requirements-controls", calls)
+        self.assertNotIn("rpicam", calls)
+
+    @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
+    def test_robot_setup_requires_verified_camera_but_controls_are_optional(self):
+        (self.repo / ".env").write_text(
+            "export AGENT_MODE='robot' # use the agent venv\n"
+            'AGENT_STT_PROVIDER="OpenAI"\n'
+            "UNUSED=$(touch unsafe)\n"
+        )
+        self.assertNotEqual(self.launch("setup", CAMERA="1").returncode, 0)
+        self.assertNotIn("enable robot-agent", self.log.read_text())
+        self.assertFalse(list((self.repo / ".vision-models").glob("*.onnx")))
+        result = self.launch("setup", CONTROLS="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.repo / "unsafe").exists())
+        self.assertIn("Whisper", result.stderr)
+        calls = self.log.read_text()
+        self.assertIn("apt-get install -y rpicam-apps-lite", calls)
+        self.assertIn("usermod -aG audio,dialout,video", calls)
+        self.assertIn("requirements-pi-camera.txt", calls)
+        self.assertNotIn(".venv-camera", calls)
+        self.assertIn(
+            ".venv/bin/python -m pip install -r requirements-controls.txt", calls
+        )
+        self.assertIn("restart robot-agent.service", calls)
+        self.assertEqual(len(list((self.repo / ".vision-models").glob("*.onnx"))), 2)
+
+    @unittest.skipIf(os.geteuid() == 0, "Installer requires a regular user")
+    def test_usb_setup_respects_custom_controls_and_reuses_camera_models(self):
+        (self.repo / ".env").write_text(
+            "AGENT_MODE=robot\nAGENT_CAMERA_BACKEND=opencv\n"
+            "AGENT_STT_PROVIDER=elevenlabs\nAGENT_CONTROLS_MODEL='my model'\n"
+        )
+        result = self.launch("setup")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertIn(
+            ".venv/bin/python -m pip install -r requirements-controls.txt", calls
+        )
+        self.assertNotIn(".venv/bin/python -\n", calls)
+        self.assertNotIn("rpicam", calls)
+        self.log.write_text("")
+        self.stub("curl", "exit 1")
+        self.stub("rpicam-vid", "exit 1")
+        result = self.launch(
+            "setup", AGENT_CAMERA_BACKEND="rpicam", AGENT_STT_LANGUAGE="en"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text()
+        self.assertNotIn("requirements-controls", calls)
+        self.assertNotIn("rpicam-apps", calls)
+        self.assertNotIn("/bin/curl ", calls)
 
     def test_service_waits_for_audio_and_preserves_exit_status(self):
         runtime = self.repo / ".venv/bin"

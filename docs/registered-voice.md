@@ -1,4 +1,4 @@
-# Try registered voice on Mac
+# Registered voice on Mac and Raspberry Pi 5
 
 Use a private room and test data. The microphone stays open in standby.
 Say «Робот» to open the camera and check one face locally. No profile is
@@ -18,7 +18,12 @@ calibration and Pi 5 validation remain open.
 
 ## Set up
 
-Start from a working Python 3.12 [hands-free setup](robot-agent-voice-pi5.md#6-hands-free-mode)
+**Pi 5.** Set `AGENT_MODE=robot` in `.env` before running
+`./scripts/pi.sh setup`. Follow the [Pi setup and device checks](robot-agent-voice-pi5.md#pi-5-automatic-start)
+for Camera Module 3 or a USB camera. Setup installs the headless face
+dependencies and models and starts the service. Skip the Mac steps below.
+
+**Mac.** Start from a working Python 3.12 [hands-free setup](robot-agent-voice-pi5.md#6-hands-free-mode)
 with Whisper, Piper and Silero. From the repository root, install camera
 dependencies in the same environment that runs the voice agent.
 
@@ -48,14 +53,15 @@ export OPENAI_API_KEY='' OPENAI_MODEL='' AGENT_STT_PROVIDER=local
 
 ## Choose the profile
 
-**New person.** For optional voice enrollment, run
+**New person.** For optional voice enrollment, stop any running agent,
+activate the voice environment with `source .venv/bin/activate` and run
 `bash scripts/setup-speaker.sh` once before [starting the agent](#start).
 The robot explains that it will store your name and an encrypted face
 template locally. Give one name to create a new profile. Saying an existing
 name cannot restore or link an account. Voice enrollment is a separate step.
 
-**Existing profile.** To keep history from the development account, use its
-original database. In a trusted terminal, check the exact ID and enrollment
+**Existing profile on Mac.** To keep history from the development account,
+use its original database. In a trusted terminal check the ID and enrollment
 status. If `local-user` already has a reference, skip the enrollment command.
 
 ```bash
@@ -94,11 +100,15 @@ AGENT_SPEAKER_VERIFICATION=1
 AGENT_OBJECT_RECOGNITION=1
 ```
 
-From the project root, start the robot the same way every time.
+On Mac, run this from the project root.
 
 ```bash
 .venv/bin/python -m robot_agent
 ```
+
+On Pi the boot service starts the robot automatically. For a foreground
+trial, [stop the service first](robot-agent-voice-pi5.md#check-the-camera-and-service)
+and run `./scripts/pi.sh run`. Both use the same `.env`.
 
 Say «Робот». For a new face, wait for the explanation and name prompt.
 Say «Юра» once and stay in view. No «Так» or name confirmation is needed.
@@ -116,9 +126,14 @@ development session.
 
 Robot mode always runs hands-free and ignores `AGENT_HANDS_FREE` and
 `AGENT_VOICE_PROFILES`. Profile listing, creation by command and switching by
-voice are disabled. For another camera, set `AGENT_CAMERA_INDEX` in `.env`
-to a nonnegative index (default `0`). For the standalone face tool, pass
-the same index before the action, e.g. `python -m robot_agent.face_cli --camera 1 identify`.
+voice are disabled.
+
+In robot mode, `AGENT_CAMERA_BACKEND=auto` uses `rpicam-vid` on Raspberry
+Pi and OpenCV on Mac and ordinary Linux. Set `opencv` for a USB camera
+on Pi or `rpicam` to select the native camera explicitly. Set
+`AGENT_CAMERA_INDEX` to a nonnegative index on that backend (default `0`).
+The standalone Mac face tool takes its own camera index before the action,
+for example `python -m robot_agent.face_cli --camera 1 identify`.
 
 ## When the robot asks again
 
@@ -168,9 +183,11 @@ AGENT_STT_TIMEOUT_SECONDS=5
 
 ### Use a small Ukrainian recognizer for local controls
 
-With a cloud provider selected, run this once from the project root to use
-Vosk for Ukrainian wake detection, strict approvals, playback controls and
-other private prompts.
+With a cloud provider selected, Vosk can handle Ukrainian wake detection,
+strict approvals, playback controls and other private prompts. Pi setup
+tries to install it in robot mode with `AGENT_STT_LANGUAGE=uk` and the
+default controls path. On Mac or to retry on Pi, run this once from the
+project root.
 
 ```bash
 bash scripts/setup-controls.sh
@@ -188,7 +205,7 @@ stop phrases. Review each result. A successful exit can include missed words.
 
 ### What the provider hears
 
-1. Start with `.venv/bin/python -m robot_agent` or restart the configured Pi
+1. On Mac run `.venv/bin/python -m robot_agent`. On Pi restart the configured
    service. Say «Робот» and wait. The wake phrase, including any question in
    the same breath, is transcribed locally. To keep this encounter local
    from the start, say «Робот, тільки локально» in one breath and listen
@@ -272,8 +289,9 @@ Keep Mac and Pi results separate. Publish only aggregate measurements.
 
 ## If the robot misses «Так»
 
-Keep `AGENT_VAD_MIN_SPEECH_MS=256` for normal listening. Try this from
-the project root if you previously changed it to 96.
+Keep `AGENT_VAD_MIN_SPEECH_MS=256` in `.env` for normal listening. If you
+previously changed it to 96, restart the Pi service after restoring 256.
+On Mac you can test the setting for a single run.
 
 ```bash
 AGENT_VAD_MIN_SPEECH_MS=256 .venv/bin/python -m robot_agent
