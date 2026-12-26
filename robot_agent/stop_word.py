@@ -24,6 +24,10 @@ CONTRAST = (
 )
 _STEPS = 32
 _BANDS = 20
+# A high absolute match matters more than a large gap between close vowels.
+_MIN_SIMILARITY = 0.85
+_MIN_MARGIN = 0.02
+_CONTRAST_WORDS = frozenset(word.casefold() for word in CONTRAST)
 
 
 def _banks():
@@ -97,7 +101,7 @@ def load_stop(path: Path = DEFAULT_PATH):
 
     def match(pcm: bytes) -> bool:
         target, other = scores(pcm, references)
-        return target >= 0.8 and target >= other + 0.04
+        return target >= _MIN_SIMILARITY and target >= other + _MIN_MARGIN
 
     return match
 
@@ -105,7 +109,7 @@ def load_stop(path: Path = DEFAULT_PATH):
 def playback_text(text: str, pcm: bytes, match) -> str:
     """Only recover an isolated stop. Never reinterpret sentences or near misses."""
     word = text.casefold().strip(" .,!?…")
-    if len(word.split()) > 1 or word in {w.casefold() for w in CONTRAST}:
+    if len(word.split()) > 1 or word in _CONTRAST_WORDS:
         return text
     if match is not None and match(pcm):
         return "стоп"

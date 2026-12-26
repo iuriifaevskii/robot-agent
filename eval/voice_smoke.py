@@ -162,9 +162,25 @@ def _compare(voice, directory, cases, recognize):
         "Степ",
         "Столик",
         "Дякую",
+        "Старт",
+        "Стік",
+        "Стукіт",
+        "Стук",
+        "Струм",
+        "Досі",
+        "Стеля",
+        "Стіна",
+        "Сток",
+        "Час",
+        "Дощ",
+        "Вітер",
+        "Голос",
+        "Хто",
+        "Стовп",
     )
     cases += tuple((w, "unrelated") for w in negatives)
     cases += (("Стоп", "stop"),) * 4
+    cases += (("Стоп!", "stop"), ("Стоп.", "stop")) * 2
     detected = 0
     for phrase, expected in cases:
         playback = expected in {"unrelated", "stop"}
