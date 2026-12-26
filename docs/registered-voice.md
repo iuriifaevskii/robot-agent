@@ -207,7 +207,7 @@ The agent looks for `.voice-models/vosk-model-small-uk-v3-small` automatically.
 Set `AGENT_CONTROLS_MODEL` to the model directory if it lives elsewhere.
 Run setup again if you installed Vosk before the stop update. With the
 default Ukrainian Piper voice installed, setup creates
-`.voice-models/uk-stop-v1.npy` (about 50 KiB). It contains spectral
+`.voice-models/uk-stop-v1.npy` (about 60 KiB). It contains spectral
 features of generated words. No microphone is used. Without that file,
 playback controls still use Vosk.
 With the model loaded, a short «Робот» can qualify for a wake check after

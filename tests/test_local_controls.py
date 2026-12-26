@@ -64,7 +64,17 @@ class StopWordTests(TestCase):
         from robot_agent.stop_word import playback_text
 
         match = Mock(return_value=True)
-        for text in ("Стопа!", "Сироп", "робот", "не кажи стоп", "що це"):
+        for text in (
+            "Стопа!",
+            "Сироп",
+            "робот",
+            "не кажи стоп",
+            "що це",
+            "Сток",
+            "Стовп",
+            "Стук!",
+            "Стік",
+        ):
             self.assertEqual(playback_text(text, b"clip", match), text)
         match.assert_not_called()
         self.assertEqual(playback_text("", b"clip", match), "стоп")

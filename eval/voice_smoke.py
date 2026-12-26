@@ -200,6 +200,8 @@ def _compare(voice, directory, cases, recognize):
                 target, other = scores(clip, references)
                 print(f"Scores {phrase} {target:.3f} vs {other:.3f}")
         print(f"Synthetic «{phrase}» expected {expected}, Vosk {baseline} -> {results}")
+        if expected == "unrelated" and "stop" in results:
+            print(f"False stop for synthetic «{phrase}» with local text {words}.")
         if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:
