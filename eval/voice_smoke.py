@@ -126,25 +126,77 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
     return _compare(voice, directory, cases, recognize)
 
 
-def _variations(phrase, clip, recognize):
+def _features(samples):
+    import numpy as np
+
+    samples = samples[:SAMPLE_RATE] / max(samples.max(), 1)
+    frames = np.lib.stride_tricks.sliding_window_view(
+        np.pad(samples, (0, SAMPLE_RATE - samples.size)), 480
+    )[::320]
+    spectrum = abs(np.fft.rfft(frames * np.hanning(481)[:-1], n=512))
+
+    def mel(hz):
+        return np.log1p(hz / 700)
+
+    edges = np.linspace(mel(20), mel(4000), 42)
+    frequencies = mel(np.fft.rfftfreq(512, 1 / SAMPLE_RATE))[:, None]
+    weights = np.maximum(0, 1 - abs(frequencies - edges[1:-1]) / (edges[1] - edges[0]))
+    log_mel = np.log(spectrum @ weights + 1e-6)
+    angles = np.pi / 40 * (np.arange(40)[:, None] + 0.5) * np.arange(10)
+    return (log_mel @ np.cos(angles) * np.sqrt(2 / 40)).astype(np.float32)
+
+
+def _classifier():
+    import hashlib
+    import json
+    from urllib.request import urlopen
+
+    import onnxruntime as ort
+
+    name = "ketiswp/mlcommons-DS-CNN-SpeechCommands-fp32-onnx"
+    with urlopen(f"https://huggingface.co/api/models/{name}?blobs=true", timeout=20) as r:
+        info = json.load(r)
+    sha = info["sha"]
+    target = next(f for f in info["siblings"] if f["rfilename"] == "model.onnx")
+    print("DS-CNN", sha, target)
+    url = f"https://huggingface.co/{name}/resolve/{sha}/model.onnx"
+    with urlopen(url, timeout=20) as r:
+        data = r.read(200000)
+    if hashlib.sha256(data).hexdigest() != target["lfs"]["sha256"]:
+        raise ValueError("Unexpected model")
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(data, options, providers=["CPUExecutionProvider"])
+    spec = session.get_inputs()[0]
+    print("Input", spec.name, spec.shape, spec.type)
+
+    def scores(x):
+        return session.run(None, {spec.name: _features(x).reshape(spec.shape)})[0][0]
+
+    return scores
+
+
+def _variations(phrase, clip, scores):
     import numpy as np
 
     samples = np.frombuffer(clip, "<i2").astype(float)
     speech = np.flatnonzero(abs(samples) > abs(samples).max() * 0.035)
     if not speech.size:
         return
-    short = samples[max(0, speech[0] - 1800) : speech[-1] + 1500]
+    short = samples[max(0, speech[0] - 1400) : speech[-1] + 800]
     if short.size > SAMPLE_RATE:
         return
     results = []
-    for rate in (1, 0.90, 1.12):
+    for rate in (1, 0.9, 1.12):
         pcm = np.interp(np.arange(0, short.size, rate), np.arange(short.size), short)
-        block = pcm.astype("<i2").tobytes()
-        results.append([recognize(block), recognize(block * 3)])
-    print("Variants", phrase, results)
+        for lead in (0, 1600, 3200):
+            values = scores(np.pad(pcm, (lead, 0)))
+            results.append((int(values.argmax()), round(float(values[7]), 3)))
+    print("DS-CNN", phrase, results)
 
 
 def _compare(voice, directory, cases, recognize):
+    scores = _classifier()
     negatives = (
         "Сто",
         "Стіл",
@@ -177,7 +229,7 @@ def _compare(voice, directory, cases, recognize):
             clips = _detect(speech, short_reply=expected in {"yes", "no"})
         detected += len(clips)
         for clip in clips:
-            _variations(phrase, clip, recognize)
+            _variations(phrase, clip, scores)
         words = [recognize(clip) for clip in clips]
         results = [_control(text) for text in words]
         print(f"Synthetic Vosk «{phrase}» {words} expected {expected}, got {results}")
