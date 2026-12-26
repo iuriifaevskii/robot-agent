@@ -49,7 +49,7 @@ class SpeakerCliTests(TestCase):
         self.camera = self.enterContext(patch.object(speaker_cli, "FaceWatch"))
         self.camera.return_value = nullcontext(self.watch)
         self.capture = Mock()
-        self.capture.next_clip.return_value = (b"private-pcm", False)
+        self.capture.next_clip.return_value = b"private-pcm"
         self.capture.cancelled.return_value = False
         self.mic = self.enterContext(patch.object(duplex, "microphone"))
         self.mic.return_value = nullcontext(self.capture)
@@ -125,15 +125,15 @@ class SpeakerCliTests(TestCase):
 
         def remove_face(_):
             self.store.remove_face(self.store.face_references()[0])
-            return b"unused", False
+            return b"unused"
 
         self.capture.next_clip.side_effect = remove_face
         self.assertEqual(self.command(), 1)
         self.model.sample.assert_not_called()
         self.assertIsNone(self.store.speaker_reference(self.owner))
 
-    def test_timeout_overlap_and_bad_audio_cannot_enroll(self):
-        for item in (None, (b"", False), (b"uncertain", True)):
+    def test_timeout_empty_and_bad_audio_cannot_enroll(self):
+        for item in (None, b""):
             self.capture.next_clip.return_value = item
             self.assertEqual(self.command(), 1)
         self.model.sample.assert_not_called()

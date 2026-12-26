@@ -64,9 +64,9 @@ def _collect(model, vad, watch, check):
             deadline = monotonic() + SAMPLE_SECONDS
             clip = capture.next_clip(SAMPLE_SECONDS)
             check()
-            if not clip or not clip[0] or clip[1] or monotonic() > deadline:
+            if not clip or monotonic() > deadline:
                 raise PreviewError("No clear sample. Restart in a quiet room.")
-            samples.append(model.sample(clip[0]))
+            samples.append(model.sample(clip))
             del clip
             if capture.cancelled():
                 raise Interrupted

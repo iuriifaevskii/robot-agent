@@ -113,9 +113,8 @@ def _audio_callback(clip, cues, audio):
 
 
 def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
-    # duration() grows while a reply is paused, so a pause cannot time out.
-    deadline = time.monotonic() + 5
-    while (remaining := deadline + duration() - time.monotonic()) > 0:
+    deadline = time.monotonic() + 5 + duration
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
             if cancelled and cancelled():
                 raise Interrupted
@@ -137,7 +136,7 @@ def _send_on_playback_clock(stream, cues, send, duration, cancelled=None):
 
 
 def _check_stream(stream, cancelled):
-    # CallbackAbort can race an empty cue queue. This is an ordinary handover.
+    # Check for loss of access before reporting a device failure.
     if cancelled and cancelled():
         raise Interrupted
     if not stream.active:
@@ -165,10 +164,7 @@ def playback_feedback(send, eyes: ShowEyes):
 
     def publish(packet: bytes):
         nonlocal speaking
-        if packet == STOP:
-            speaking = False
-            eyes(Eye.LISTENING)
-        elif not speaking:
+        if not speaking:
             speaking = True
             eyes(Eye.SPEAKING)
         send(packet)
@@ -199,18 +195,21 @@ class _MouthPlayer:
             )
             return False
         self.connected = True
-        self.send(b"\nS\n")  # Resync a partial line or a bench test on GPIO UART.
+        self._write(b"\nS\n")  # Leave a bench test on GPIO UART.
         return self.connected
 
     def send(self, packet: bytes) -> None:
+        # A one-way UART can lose a newline even after a successful write.
+        # Invalidate any partial level, then send one complete command.
+        self._write(b"!\n" + packet)
+
+    def _write(self, packet: bytes) -> None:
         if self.connected:
             try:
                 if self.port.write(packet) != len(packet):
                     raise OSError("incomplete serial write")
             except self.timeout_error:
-                # A slow USB write only loses this level. The next one resyncs;
-                # the firmware also drops to silence after 200 ms without input.
-                pass
+                pass  # Skip this update. The next packet starts a fresh line.
             except OSError as exc:
                 self.connected = False
                 self.close()
@@ -255,7 +254,7 @@ class _MouthPlayer:
                 stream.start()
                 duration = clip.frames / clip.rate
                 send = playback_feedback(self.send, eyes)
-                _send_on_playback_clock(stream, cues, send, lambda: duration)
+                _send_on_playback_clock(stream, cues, send, duration)
                 stream.stop()
             except self.audio.PortAudioError as exc:
                 raise VoiceError(f"Audio playback failed: {exc}") from exc

@@ -32,10 +32,11 @@ and repeat measurements on the 4 GB Pi with its fan and camera running.
    private device, test «Робот», the notice and one name. Try silence, a
    refusal, an unclear name and a reply during playback. In strict mode test
    [short setup replies](docs/registered-voice.md#if-the-robot-misses-так) (#162).
-   Keep normal onset at 256 ms and check interruptions through speakers.
-2. Compare the built-in echo filter, [PipeWire WebRTC AEC](docs/pi-audio-connections.md)
-   on Pi and an echo-cancelling speakerphone (#164). Log false pauses, missed
-   interruptions, stop latency, CPU and peak memory under #103, #104 and #145.
+   Verify that a reply must start after the listening cue.
+2. Test hands-free turn-taking (#175) with the built-in echo filter,
+   [PipeWire WebRTC AEC](docs/pi-audio-connections.md) on Pi and a speakerphone.
+   The earlier interruption targets in #103 and #164 are superseded. Measure
+   unintended pauses, false turns, missed first words, CPU and peak memory.
 3. Compare [local and cloud recognition](docs/registered-voice.md#compare-recognizers)
    on the same approved Ukrainian recordings. Keep the local model comparison
    in #107. Under #165 test the disclosure before face setup, spoken
@@ -196,7 +197,7 @@ Hardware acceptance covers tile order, playback timing and link loss.
   Measure recognition errors and latency separately from the sound of the voice.
   Revisit cloud synthesis only if the local voice needs improvement.
 - Handle silence, unrecognized speech, audio failures and recording limits.
-- Keep local interruption and echo rejection active during playback.
+- Ignore speech while processing and playing audio. Reject the echo tail.
 - Send audio to a cloud service only when the selected speech feature needs it; avoid
   continuous upload and account for the cost of each cloud speech path.
 - Keep terminal input available for development and recovery.
@@ -221,19 +222,18 @@ mode. Test both setups with real speakers and the intended microphone. See the
    the [voice tool policy](ARCHITECTURE.md#voice-tool-policy).
 2. In hands-free mode, say «Robot» and wait for a cue or say «Robot, котра
    година?» in one breath (#104). Continue without Enter or another wake word.
-3. Interrupt a long reply with any new question (#103). Stop alone silences the
-   robot. Goodbye returns to standby. Quitting closes the microphone.
+3. Speak over a long reply (#175). It should finish without accepting the
+   overlap as a request. Confirm a fresh follow-up works. Goodbye returns
+   to standby. Quitting closes the microphone.
 4. Request an explicit fact save (#105), then check corrections and deletion
    (#122), sessions, drafts and final summaries (#123). In robot mode expect
    one result per clear command and clarification for an ambiguous target.
    Repeat with `AGENT_VOICE_CONFIRMATIONS=1` to test approvals. Check trusted
    profile management (#124) separately in development voice.
-5. Verify cancellation and persistence together. Interrupt before generation
-   completes, during playback and during confirmation. Restart and check for
-   missing completed turns, duplicates and rejected proposals in context.
-   Test a new question in place of approval and speech over the capture limit.
-6. Keep hardware checks open in #103 and #104. Measure missed onsets,
-   false wake-ups, echo leakage, interruption latency,
+5. Verify persistence across noise, lost access and Ctrl+C. Restart and
+   check for missing completed turns, duplicates and rejected proposals in
+   context. Test a new question in place of approval and overlong speech.
+6. Measure missed onsets, false wake-ups, echo leakage, listening delay,
    CPU load and peak memory with real devices. Compare the three audio
    routes before changing defaults or adding a dedicated wake detector.
 
@@ -274,7 +274,7 @@ Use #107 to measure mistaken registrations, name errors and false approvals
 in the Ukrainian dialogue before wider use. Check both the default name-only
 answer and strict read-back. A trusted operator can adjust the greeting
 separately from the profile. Before verification, limit interaction to the
-speech disclosure, setup and clarification. Local stop remains available.
+speech disclosure, setup and clarification. A stop can be spoken while listening.
 There is no guest session or fallback to the development user.
 
 **Done when** two enrolled people can return separately, resume their own
@@ -308,16 +308,16 @@ stops reliably on command, lost identity, camera failure or link loss.
 [Eye firmware and wiring](docs/esp32-eyes.md) (#112) support two round
 displays on a dedicated ESP32. Test the two USB boards on Mac first, then
 the two GPIO UARTs on Pi 5. Verify the eye states and LED mouth together
-during wake, a slow reply, replay, interruption, standby and device loss.
+during wake, a slow reply, replay, nearby speech, standby and device loss.
 Check power and frame timing on the physical displays. Keep the microphone
 and echo checks in #103 and #104 open until measured on both systems.
 
 ## 8. Integrated hands-free controls
 
 Combine the verified session from stage 5 with the assembled devices.
-Check volume, audio feedback, interruption and immediate local stop while
-the head is moving. Verify essential offline controls with the provider
-unavailable. Always require a deliberate wake for a new encounter.
+Check volume, audio feedback and a spoken stop while listening. Test
+loss of access during movement and the physical power cutoff. Verify
+essential offline controls with the provider unavailable. Always require a deliberate wake for a new encounter.
 
 ## 9. Answer a question about a presented or held object
 
@@ -344,7 +344,8 @@ on the 4 GB Pi.
    Continuous tracking stays separate under #111.
 
 **Done when** the robot can name supported objects or explain uncertainty
-without losing the speaker, leaking camera data or delaying local stop.
+without losing the speaker or leaking camera data. Check a fresh spoken
+stop as soon as listening resumes.
 
 ## 10. Integrated robot-head MVP
 

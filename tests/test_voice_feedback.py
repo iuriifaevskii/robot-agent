@@ -10,9 +10,8 @@ import pytest
 from pydantic_ai import AgentRunError, UsageLimitExceeded, models
 from pydantic_ai.messages import ModelResponse, TextPart
 
-from robot_agent import agent, cli, commands, duplex, spoken, tools
+from robot_agent import agent, cli, commands, spoken, tools
 from robot_agent.context import select_fact_texts
-from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories, save_memory
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.usage import DailyBudget, SessionBudget
@@ -328,7 +327,31 @@ def test_a_slow_reply_has_one_cue_and_a_quick_one_has_none(
     assert heard == [*cues, "готово", "готово"]
 
 
-def test_speech_during_the_cue_cancels_the_slow_request(
+def test_speech_during_generation_keeps_one_reply_and_history(dialog, monkeypatch):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    requests = []
+
+    async def respond(messages, _info):
+        requests.append(messages[-1].parts[-1].content)
+        sim.talk(sim.now + 0.1, 1.2)
+        sim.sleep(2)
+        await asyncio.sleep(0.04)
+        return ModelResponse(parts=[TextPart("готово")])
+
+    ready(dialog, monkeypatch, respond)
+    with asyncio.Runner() as runner:
+        dialog.limits = replace(
+            dialog.limits, runner=runner, cancelled=sim.capture.cancelled
+        )
+        assert dialog.respond("про Марс") == "готово"
+    assert requests == ["про Марс"]
+    assert dialog.chat.store.turn_count(*dialog.owner) == 1
+    assert room.listen(1) == ""
+    room.engine.transcribe_pcm.assert_not_called()
+
+
+def test_access_loss_during_the_cue_cancels_the_slow_request(
     dialog,
     monkeypatch,
 ):
@@ -405,15 +428,14 @@ def test_noise_without_words_keeps_listening(monkeypatch):
     assert room.listen(10) == "Котра година?"
 
 
-def test_a_person_can_talk_over_the_waiting_cue(monkeypatch):
+def test_waiting_cue_does_not_accept_a_replacement_request(monkeypatch):
     sim = RoomSim(gain=0)
     room = build(monkeypatch, sim)
-    room.engine.transcribe_pcm.return_value = "Ні, про Венеру"
-    _, clip = reply(sim, 3)
+    pcm, clip = reply(sim, 3)
     room.clips[spoken.WAITING] = clip
     monkeypatch.setitem(sys.modules, "sounddevice", sim)
     sim.talk(1.5, 1.2)
-    with pytest.raises(Interrupted):
-        room.speak(spoken.WAITING)
-    assert room.listen(5) == "Ні, про Венеру"
-    assert duplex.ECHO_MESSAGE not in str(room.report.call_args_list)
+    room.speak(spoken.WAITING)
+    assert sim.stream.played == pcm
+    assert room.listen(1) == ""
+    room.engine.transcribe_pcm.assert_not_called()

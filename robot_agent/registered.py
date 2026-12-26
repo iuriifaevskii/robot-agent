@@ -140,17 +140,20 @@ class _Stop(Exception):
     """A local stop, regardless of who is speaking."""
 
 
-def _check_stop(aliases: str, text: str) -> None:
+def _check_stop(aliases: str, text: str, *, neck: Neck | None = None) -> None:
     """A stop takes priority over a pending prompt or speaker check."""
-    command = shortcut(wake_request(text, aliases) or text)
+    while (tail := wake_request(text, aliases)) is not None:
+        text = tail
+    command = shortcut(text)
     if command and command.name == "stop_speech":
+        # Latch the stop while recognition still holds the tracking worker.
+        if neck:
+            neck.stop()
         raise _Stop
 
 
 def _stop_turn(loop: VoiceLoop) -> None:
-    """Hold motion and drop pending actions without ending the encounter."""
-    if loop.dialog.neck:
-        loop.dialog.neck.stop()
+    """Drop pending actions without ending the encounter."""
     loop.pending = None
     loop.reading_prompt = False
     loop.dialog.verbs = ""
@@ -199,13 +202,19 @@ class _SpeakerCheck:
         if self.voice.capture.cancelled() or not matches(self.enrolled, candidate):
             raise _VoiceRejected
 
+    def _check_local_stop(self, text: str) -> None:
+        if self.voice.check_stop:
+            self.voice.check_stop(text)
+        else:
+            _check_stop(self.aliases, text)
+
     def before_upload(self, pcm: bytes) -> None:
-        """Even a person with insufficient voice evidence can stop playback."""
+        """A fresh stop can hold the neck even without speaker verification."""
         try:
             self.verify(pcm)
         except _VoiceRejected:
             text = self.voice.private_transcribe(pcm)
-            _check_stop(self.aliases, text)
+            self._check_local_stop(text)
             raise
 
     def checked_request(
@@ -214,9 +223,7 @@ class _SpeakerCheck:
         """Repeated wake words never become a request or an approval."""
         while (tail := wake_request(text, self.aliases)) is not None:
             text = tail
-        command = shortcut(text)
-        if command and command.name == "stop_speech":
-            raise _Stop
+        self._check_local_stop(text)
         phrase = " ".join(normalize(text).replace(",", " ").split())
         if phrase in {"", "так", "yes"}:
             raise _VoiceRejected
@@ -385,10 +392,9 @@ class RegisteredVoice:
         if reply is None:
             self.voice.report("Face setup: no speech detected.")
             return ""
-        answer, doubtful = reply
-        return self._face_reply(answer, doubtful, after)
+        return self._face_reply(reply, after)
 
-    def _face_reply(self, answer: str, doubtful: bool, after: float) -> str:
+    def _face_reply(self, answer: str, after: float) -> str:
         capture = self.voice.capture
         # An isolated stop can only cancel. Never interpret other words
         # from a stale or echo-prone clip as the person's decision.
@@ -397,7 +403,7 @@ class RegisteredVoice:
         if capture.received < after:
             self.voice.report("Face setup: speech started before the prompt ended.")
             return ""
-        if doubtful or capture.gate.may_be_echo(capture.received):
+        if capture.gate.may_be_echo(capture.received):
             self.voice.report("Face setup: possible speaker echo.")
             return ""
         if capture.received - after > CONFIRM_SECONDS:
@@ -610,7 +616,9 @@ class RegisteredVoice:
             try:
                 dialog.neck = neck
                 if neck:
-                    self.voice.check_stop = partial(_check_stop, loop.aliases)
+                    self.voice.check_stop = partial(
+                        _check_stop, loop.aliases, neck=neck
+                    )
                 if self.object_recognition and self._objects.available():
                     dialog.look = partial(self._look, access, neck)
                 self._active(access, loop, welcome, idle, new=new)
@@ -632,10 +640,7 @@ class RegisteredVoice:
         access.check()
 
         def check_active():
-            # Right after the cue a short stop may still be classified as
-            # possible echo. Yield to the listener without consuming that clip.
-            capture = self.voice.capture
-            if capture.cancelled() or capture.doubtful or not capture.clips.empty():
+            if self.voice.capture.cancelled():
                 raise Interrupted
 
         def cue():
@@ -651,16 +656,7 @@ class RegisteredVoice:
 
     def _use_provider(self, access: _Access, speaker: _SpeakerCheck | None) -> bool:
         session = self.speech
-        capture = self.voice.capture
-        if (
-            session is None
-            or access.local_only
-            or capture.cancelled()
-            or capture.doubtful
-            or not capture.clips.empty()
-            or self.voice.heard
-        ):
-            # A real interruption takes priority over the optional offer.
+        if session is None or access.local_only or self.voice.capture.cancelled():
             return False
         if not self.confirmations:
             return True
@@ -683,14 +679,10 @@ class RegisteredVoice:
         if session is None:
             return
         speaker = self._speaker(access, loop.aliases)
-        interrupted = False
 
         def request(timeout, prompt):
-            nonlocal interrupted
-            if interrupted or loop.after_enrollment:
-                # Keep the clip for the local speaker check, including a new
-                # request that replaced an in-flight transcription.
-                interrupted = False
+            if loop.after_enrollment:
+                # Keep late enrollment replies and speaker samples local.
                 return loop.listen(timeout)
             verified = False
 
@@ -704,11 +696,7 @@ class RegisteredVoice:
                 verified = bool(text)
                 return text
 
-            try:
-                text = self.voice.listen(timeout, prompt, recognize=recognize)
-            except Interrupted:
-                interrupted = self.voice.capture.active.is_set()
-                raise
+            text = self.voice.listen(timeout, prompt, recognize=recognize)
             if speaker and text:
                 return speaker.checked_request(text, None, verified=verified)
             return text

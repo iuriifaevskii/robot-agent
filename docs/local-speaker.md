@@ -106,7 +106,7 @@ the first request stays local until the separate permission step.
 | Say «Запам’ятай, що я люблю чай». | After speaker verification the robot saves the fact and reports the result by default. |
 | With `AGENT_VOICE_CONFIRMATIONS=1`, request a harmless memory change. Repeat «Підтверджую код» followed by the three digits you just heard. | The voice must match and the digits must be correct. A fixed «Так» or a different code cancels the proposal. |
 | Have another consenting person speak outside the frame, then try speaking together. | Expect no command, approval or saved turn from an uncertain clip. Record any false acceptance. |
-| Say «Стоп» during playback. | Local stop remains available without speaker verification. |
+| Say «Стоп» while the robot is listening. | A stop can be accepted without speaker verification. During playback the robot ignores speech. |
 
 For example, if the robot says 372, answer «Підтверджую код три сім два».
 Say the digits separately. In strict mode each change gets a new random prompt.

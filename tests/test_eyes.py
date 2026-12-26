@@ -108,7 +108,8 @@ class EyeTests(unittest.TestCase):
     def test_wake_capture_and_synthesis_never_claim_playback(self):
         capture = Mock()
         capture.blocked.return_value = False
-        capture.next_clip.side_effect = [(b"wake", False), (b"speech", False)]
+        capture.gate.may_be_echo.return_value = False
+        capture.next_clip.side_effect = [b"wake", b"speech"]
         engine = Mock()
         engine.transcribe_pcm.side_effect = ["Robot", "hello"]
         voice = DuplexVoice(engine, capture, None)

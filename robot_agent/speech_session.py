@@ -104,14 +104,12 @@ class SpeechSession:
         if self.busy.is_set():
             return Result("", "STT busy, using local recognition.", fallback=True)
         capture = self.voice.capture
-        active = capture.active
         stopped = Event()
         expires = time.monotonic() + self.client.timeout
 
         def allowed():
             return (
                 not stopped.is_set()
-                and not active.is_set()
                 and not capture.failed.is_set()
                 and not capture.blocked()
                 and time.monotonic() < expires

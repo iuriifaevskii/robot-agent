@@ -40,6 +40,7 @@ struct LineReader {
   char line[5];  // up to three digits, optional CR, and NUL
   uint8_t length;
   bool discard;
+  uint32_t lastByte;
 };
 
 void setPixel(uint8_t x, uint8_t y) {
@@ -130,6 +131,12 @@ void applyCommand(const char* line, uint32_t now) {
 void readLines(Stream& port, LineReader& in, uint32_t now) {
   while (port.available()) {
     char c = port.read();
+    // Expire fragments per port. A stop can replace a torn level immediately.
+    if (now - in.lastByte >= INPUT_TIMEOUT_MS || c == 'S') {
+      in.length = 0;
+      in.discard = false;
+    }
+    in.lastByte = now;
     if (c == '\n') {
       if (in.length && in.line[in.length - 1] == '\r') --in.length;
       in.line[in.length] = '\0';

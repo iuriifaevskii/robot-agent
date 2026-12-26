@@ -6,7 +6,7 @@ from typing import Any
 
 
 class Interrupted(Exception):
-    """A new speaker turn superseded the current operation."""
+    """The current operation is no longer authorized or valid."""
 
 
 async def until_interrupted(
@@ -14,7 +14,7 @@ async def until_interrupted(
     cancelled: Callable[[], bool],
     on_wait: Callable[[], None] | None = None,
 ):
-    """Run operation until it ends or a person speaks.
+    """Run until completion or cancellation, including loss of face access.
 
     on_wait may block to play a short cue. The reply could not start before
     the cue ends anyway.
@@ -28,7 +28,7 @@ async def until_interrupted(
                 on_wait()
             await asyncio.wait({task}, timeout=0.02)
         # The caller records reported usage before its final cancellation
-        # check. Retrieve completed tasks even if speech has just started.
+        # check. Retrieve completed tasks even if access just changed.
         return task.result()
     finally:
         if not task.done():

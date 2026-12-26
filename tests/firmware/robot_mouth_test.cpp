@@ -51,6 +51,27 @@ void step(const std::string& input, unsigned elapsed = 33, FakeSerial& port = Se
   loop();
 }
 
+void recoverAfterPartialLine(const Frame& idle, FakeSerial& port) {
+  step("!\n2", 25, port);  // Silent loss of the end of "28\n".
+  step("!\n55\n", 25, port);
+  assert(target == 55);
+  step("S\n", 33, port);
+  step("2", 33, port);
+  step("", 200, port);
+  step("55\n", 33, port);
+  assert(target == 55);
+  step("1", 33, port);
+  step("S\n", 33, port);
+  assert(target == 0 && panel() == idle);
+  // A stale overflow must not discard the next valid level, even at rollover.
+  ticks = UINT32_MAX - 90;
+  step("12345", 33, port);
+  step("90\r\n", 200, port);
+  assert(target == 90);
+  step("S\n", 33, port);
+  assert(panel() == idle);
+}
+
 #ifdef ARDUINO_ARCH_ESP32
 // Pi UART levels are applied, and a partial USB line does not corrupt them.
 void piUart(const Frame& idle) {
@@ -107,7 +128,9 @@ int main() {
   assert(panel() == idle);
   for (int i = 0; i < 8; ++i) step("0\n");
   assert(panel() == idle);
+  recoverAfterPartialLine(idle, Serial);
 #ifdef ARDUINO_ARCH_ESP32
+  recoverAfterPartialLine(idle, Serial2);
   piUart(idle);
 #endif
 }

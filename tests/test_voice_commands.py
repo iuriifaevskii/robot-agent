@@ -305,7 +305,7 @@ class Room:
             raise Interrupted
 
 
-def test_wake_sleep_replay_and_barge_in_without_duplicate_turns(dialog, monkeypatch):
+def test_wake_sleep_and_replay_without_duplicate_turns(dialog, monkeypatch):
     room = Room(
         [
             "це робот",
@@ -321,7 +321,6 @@ def test_wake_sleep_replay_and_barge_in_without_duplicate_turns(dialog, monkeypa
             "зайве",
             "Robot, заверши програму",
         ],
-        interrupt_on=(3, 5),
     )
     monkeypatch.setattr(tools, "spoken_ukrainian_time", lambda: "час")
     complete = Mock(side_effect=["перша", "друга"])
@@ -475,24 +474,12 @@ def test_question_replaces_proposal_and_interrupted_playback_is_saved_once(
     assert summary_transcript(restored) == f"User: {question}\nAssistant: Sky"
 
 
-def test_playback_error_and_simultaneous_onset_do_not_end_loop(dialog):
+def test_playback_error_does_not_end_listening(dialog):
     room = Room(["Robot", "заверши програму"])
-    onset = False
-
-    def fail(_text):
-        nonlocal onset
-        onset = True
-        raise VoiceError("playback failed")
-
-    def listen(_timeout, _prompt=""):
-        nonlocal onset
-        onset = False
-        return next(room.speech)
-
-    room.listen = listen
-    room.speak = fail
-    dialog.limits = replace(dialog.limits, cancelled=lambda: onset)
+    room.speak = Mock(side_effect=VoiceError("playback failed"))
+    dialog.limits = replace(dialog.limits, cancelled=lambda: False)
     VoiceLoop(room, dialog, Mock()).hands_free(DEFAULT_WAKE, 10)
+    room.speak.assert_called_once_with(spoken.LISTENING)
     assert dialog.done
 
 

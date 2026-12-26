@@ -122,7 +122,6 @@ robot_agent/
   voice_loop.py shared voice interaction, wake and confirmation prompts
   speech_session.py  per-encounter notice or opt-in, STT routing and cancellation
   local_controls.py  optional Ukrainian Vosk recognizer for local controls
-  stop_word.py  playback-only matching of synthetic Ukrainian stop examples
   cloud_stt.py  bounded WAV upload, provider selection and daily audio budget
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
@@ -150,7 +149,7 @@ robot_agent/
   speaker_store.py  encrypted, versioned per-owner voice references
   spoken.py     fixed spoken phrases and parsing of short spoken answers
   background.py one blocking provider call off the main thread (summaries)
-  duplex.py     concurrent capture and interruptible playback
+  duplex.py     hands-free listening windows and playback
   interrupt.py  cancellation of in-flight model work
   agent.py      PydanticAI agent and model calls
   conversation.py  builds the main chat instructions from the bundled prompt,
@@ -243,9 +242,9 @@ unrelated standby transcripts. Temporary audio and STT files are cleaned up.
 | Wake phrase alone | Give a local cue, then listen for a bounded time. |
 | Wake phrase followed by speech | Strip the leading address and dispatch the remainder once. Skip the cue. |
 | Active conversation | Use local speech activity detection and bounded capture. The prefix is optional. Reuse the selected session. |
-| Processing | New speech supersedes the current operation. Finish capturing the replacement utterance. |
-| Speaking | Check brief stops locally while playback continues. Sustained speech pauses the reply. Cancel on a confirmed interruption or resume from the same sample. |
-| Waiting | After 4 seconds without a reply say one local cue per request. Speech cancels the cue and the request. |
+| Processing | Finish recognition, model work, local tools and synthesis once. Audio heard while busy cannot replace the request. |
+| Speaking | Finish the prompt, reply or replay. Discard overlapping speech, including «Стоп». Wait 350 ms for the room echo to fade before listening. |
+| Waiting | After 4 seconds without a reply say one local cue. Keep the same request active. |
 | Sound without words | Keep listening. It neither starts a turn nor ends the conversation. |
 | Goodbye or inactivity | Cancel pending work, clear replay, say once that the robot must be called again and return to wake-only standby. In manual mode return to the prompt. |
 | Explicit program exit | Close capture and playback, stop the mouth and quit. Restart is required to hear a wake word again. |
@@ -255,17 +254,20 @@ create a new chat session or authorize an operation. Silence or failed capture
 must never start a model retry loop. Release a failed device and offer manual
 recovery by restarting in Enter mode.
 
-The input worker owns only PCM, segmentation and cancellation events. Each
-confirmed speech onset signals the previous operation and starts a fresh event.
-The main loop owns the agent, conversation store, approvals, serial writes and replay.
-It cancels and joins in-flight chat tasks, kills and reaps unfinished synthesis or audio
-conversion, and aborts PortAudio output with a mouth stop. Each playback owns
-its own cues. A cancelled generation cannot append a partial answer. A chat
-turn completed before synthesis stays in history even if speech is cut short.
-A completed provider run still counts toward enabled budgets if its result
-loses the race with new speech. Discard the stale answer or error before any
-turn or failed-input draft write. Ctrl+C during hands-free generation unwinds
-the device contexts. Provider cancellation does not guarantee a refund.
+The microphone stream stays open for both hands-free modes. Only
+`Capture.next_clip()` can accept an utterance. Each call owns a fresh
+segmenter, pre-roll and one result. A timeout, context change or return
+closes that window. A late result cannot enter another window. Between
+windows the input worker uses local activity detection to tell whether
+speech is already in progress. It builds no clip. If speech continues into
+listening, wait for silence before accepting a new utterance.
+
+The main loop owns the agent, SQLite, approvals, serial writes and replay.
+Loss of verified access still cancels provider work, terminates unfinished
+synthesis and silences playback. The output callback checks only in-memory
+state. On exit or abort the mouth stops. A completed exchange stays in
+history if output fails. Ctrl+C releases the devices. Provider cancellation
+does not guarantee a refund.
 
 Timestamp input at the first sample of each frame using the audio clock. A
 frame crossing the end of a question cannot approve it. If a clip fills the
@@ -274,31 +276,13 @@ This prevents a truncated instruction or its tail becoming a separate action.
 An awake robot asks for a shorter request. Three failed transcriptions in a row
 end the program.
 
-One Silero session scores each microphone frame once. Normal speech onset
-defaults to 256 ms. During playback the usual pause requires at least
-256 ms of continuous speech scoring 0.75 or higher. Stricter settings apply.
-With Ukrainian local controls loaded, four strong frames (128 ms) also
-qualify a standby clip for a wake check. During playback a short isolated
-burst can trigger a local stop check without pausing output. One check
-can run at a time and only the latest candidate waits. Discard stale
-results after a new utterance, prompt or encounter. A brief stop check
-cannot authorize another action or supply an answer. A candidate from the end
-of a reply can finish in the next listening window before a new onset.
-
-For an isolated playback stop, a second check compares a normalized mel
-spectrum against synthetic examples generated once by the Ukrainian Piper
-voice. Require agreement with at least two examples and a margin over
-similar words. Keep sentences and recognized contrast words intact. When
-Vosk supplies a word, require evidence of the vowel followed by a bilabial
-stop («оп» or «об») before allowing acoustic recovery. Only
-the local playback path can promote an unclear word to a stop. No personal
-recordings, extra microphone stream or continuous model are needed.
-
-After a completed face setup question, voice consent prompt or explicit
-choice, one short reply can trigger
-detection in three frames. The first onset, timeout,
-discard or interruption ends this exception. Keep the original onset time
-for echo and freshness checks.
+Silero scores each 32 ms frame once. Normal onset defaults to 256 ms
+and the example uses 320 ms. With Ukrainian controls available, four
+strong frames (128 ms) qualify a standby clip for a local wake check.
+The first fresh reply to a choice, face setup or voice consent prompt
+can qualify after three frames (96 ms). Normal sensitivity resumes after
+the clip, timeout or discard. Local Whisper output containing only the
+supplied recognition hint is treated as empty.
 
 ### Speakerphone audio
 
@@ -315,20 +299,11 @@ The local filter retains up to 18 output windows (450 ms) and runs on the
 input worker. It keeps quiet residual speech and rejects a predicted
 reflection if subtracting it would increase the remaining signal energy.
 External routes bypass the software reference subtraction. The robot still
-uses one microphone stream, one Silero session and the same interruption and
+uses one microphone stream, one Silero session and the same turn-taking and
 consent rules. An unavailable selected endpoint is a setup error. PipeWire
 uses process-local Pulse device names. See [Pi audio](docs/pi-audio-connections.md)
-for the paired nodes and a reversible setup. On exit, aggregate counts show
-the difference between a possible echo, a pause and a confirmed interruption.
-
-Even with echo cancellation, treat a normal onset within 350 ms of speaker output
-as a candidate. It pauses playback without moving the clip
-cursor. Echo then dies out, while 160 ms of continuous speech after that window
-confirms a person and cancels the reply. A shorter clip is transcribed locally.
-A stop word or leading address cancels, unless the reply contains those words.
-Anything else is dropped before the chat and playback resumes. After three
-false pauses, suppress further pauses for that reply. The local short
-stop check remains available.
+for the paired nodes and a reversible setup. On exit, `AudioStats` reports
+completed capture windows and dropped input frames.
 
 ### Optional cloud recognition
 
@@ -360,17 +335,16 @@ flowchart TD
 ```
 
 Route by the current dialogue step and audio timing **before** transcription.
-A successful cloud turn never runs Whisper. Silence, superseded audio and lost
+A successful cloud turn never runs Whisper. Silence, discarded audio and lost
 identity cannot trigger a second attempt. For unclear consent, request a
 fresh answer when that step permits it. Local code validates replies and
 authorizes any change.
 
 Standby, wake, strict cloud permission, voice enrollment, spoken codes,
-protected approvals and possible playback echo stay on device. Both hands-free
-modes use installed Ukrainian Vosk controls by default, independently of
-the conversation provider. Missing or disabled controls fall back to Whisper
-for full clips and skip the brief stop check. Playback interruption uses local
-audio detection. A command on a fresh turn, even «Стоп» or «Тільки локально»,
+and protected approvals stay on device. Both hands-free modes use installed
+Ukrainian Vosk controls by default, independently of the conversation
+provider. Missing or disabled controls fall back to Whisper for full clips.
+A command on a fresh turn, even «Стоп» or «Тільки локально»,
 can reach the provider before the application recognizes it. The service
 receives one utterance without profile metadata, memory, camera frames or
 biometric references.
@@ -378,7 +352,7 @@ biometric references.
 One bounded worker uses a separate SQLite connection to reserve 16 kHz
 samples in `stt_usage` before upload. The device limit covers both providers
 and all profiles by local calendar date. Count attempted audio conservatively
-even after timeout. The active listener checks interruption and face validity
+even after timeout. The main loop checks audio health and face validity
 while waiting. A late worker blocks further uploads until it finishes and its
 result is ignored. There is no provider cascade. Piper and the selected audio
 route serve every reply. [Configuration and comparison](docs/registered-voice.md#optional-cloud-recognition)
@@ -602,9 +576,9 @@ reserves UART4 for the neck. Use a head-mounted unmirrored camera.
   `FaceWatch`. It never opens a second camera, samples identity vectors or
   calls SQLite. Each fresh frame permits one proportional correction per
   axis outside a ±6% deadband. Missing, ambiguous or expired evidence,
-  speech interruption and encounter teardown halt movement.
-- Direct spoken directions override face focus for three seconds. Stop
-  cancels pending corrections and latches until an explicit resume or a
+  microphone failure and encounter teardown halt movement.
+- Direct spoken directions override face focus for three seconds. A stop
+  recognized while listening cancels pending corrections and latches until an explicit resume or a
   new verified encounter. Manual moves remain available. The chat model
   cannot supply a motor command. Mouth playback and eye animations never
   issue neck commands.
@@ -634,10 +608,10 @@ optional. The host never opens a display port for text chat.
 
 Voice and registered mode share the same eye feedback. Capture, recognition,
 waiting for a reply and audio playback drive the state directly. The two
-controllers share the playback clock for PortAudio output. A possible
-interruption stops the mouth and turns the eyes towards the listener.
-A real interruption cancels playback. After a false alarm, the next output
-cue restores speaking. SoX signals playback at the player boundary.
+controllers share the playback clock for PortAudio output. The eyes stay
+in the speaking state throughout playback. Once the speaker drains, the
+mouth stops. The listening cue follows the echo guard when another reply
+is expected. SoX signals playback at the player boundary.
 
 `eyes.py` keeps only the current state and a brief local reaction. Its
 independent serial worker refreshes the pose every 500 ms and retries an
@@ -686,7 +660,7 @@ Enrollment and profile linking must follow the local identity checks below.
 | `/replay` | `replay_last_reply` | Повтори відповідь | No, only for the current user and session |
 | Registered voice | `identify_object` | Що це? / Що в мене в руці? / Дивись, що я купив | Only for ambiguous intent, one check after verification |
 | Registered voice | `request_voice_enrollment` | Запам’ятай мій голос | Separate consent, three samples and a fresh spoken code |
-| Interrupt | `stop_speech` | Стоп | No |
+| Cancel a pending choice or hold the neck while listening | `stop_speech` | Стоп | No |
 | Voice standby | `sleep` | До побачення | No |
 | `/exit` | `exit_agent` | Заверши програму | No |
 | `/exit --summarize` | `summarize_and_exit` | Підсумуй і вийди | Yes, may use a paid request |
@@ -845,7 +819,7 @@ Only a timely verified response with those digits becomes a local approval.
 The code is cleared on
 return or interruption and stays out of chat history. A rejection ends the
 encounter and requires a fresh wake. Model failure, incompatible templates
-and changed references block access. Local stop stays available. Biometric references stay local.
+and changed references block access. Stop is available when listening. Biometric references stay local.
 With cloud STT active, a query can send the same verified audio to the
 speech provider. The chat model receives text. No voice can choose a profile,
 restore a missing face match or authorize a handover.
@@ -889,7 +863,7 @@ rest of the conversation available.
   from replay, stored turns and summaries. Normal tool proposals retain
   their neutral history. No image, coordinates, biometric reference or
   local detector reply goes to the model.
-- Interruption, loss of identity, unrelated turns, sleep and changing
+- A stop command, loss of identity, unrelated turns, sleep and changing
   sessions clear the reference. A correction does not save a fact. An
   explicit request uses the person's own words and the current confirmation policy.
 

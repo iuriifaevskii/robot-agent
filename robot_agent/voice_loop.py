@@ -18,10 +18,9 @@ from robot_agent.spoken import (
     WAITING,
 )
 from robot_agent.voice import SpeechTooLong, TranscriptionError, VoiceError
-from robot_agent.voice_tools import normalize, normalize_control, shortcut
+from robot_agent.voice_tools import normalize, shortcut
 
 DEFAULT_WAKE = "Robot,Робот,Робут,Роботе"
-MAX_STOP_WORDS = 3
 MAX_TRANSCRIPTION_FAILURES = 3
 # Whisper may repeat its own prompt on noise. Never suggest executable commands.
 COMMAND_PROMPT = "Розмова українською мовою."
@@ -72,35 +71,6 @@ def wake_prompt(aliases: str) -> str:
     return f"{name}, listen to me." if name.isascii() else f"{name}, слухай мене."
 
 
-def short_command(text: str, spoken: str, aliases: str) -> str:
-    """Return a stop or address too short to outlast echo, or an empty string.
-
-    Echo mixed into the start may add a word, so only the last one must be a stop.
-    Words from the reply being spoken are the robot's own voice.
-    """
-    words = normalize_control(text).split()
-    if not words or "не" in words or "not" in words:
-        return ""
-    command = shortcut(words[-1])
-    if len(words) <= MAX_STOP_WORDS and command and command.name == "stop_speech":
-        phrase = result = normalize(words[-1])
-    elif (control := shortcut(text)) and control.name == "stop_speech":
-        phrase = result = normalize(text)
-    elif wake_request(text, aliases) is not None:
-        # A clipped prefix of our own wake example is also speaker bleed.
-        if any(
-            re.search(rf"(?<!\w){re.escape(a.strip())}(?!\w)", spoken, re.IGNORECASE)
-            for a in aliases.split(",")
-            if a.strip()
-        ):
-            return ""
-        phrase, result = normalize(text), text
-    else:
-        return ""
-    said = re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", normalize(spoken))
-    return "" if said else result
-
-
 def _replacement(answer: str, aliases: str) -> bool:
     """Let a distinct new request take over. Keep uncertain replies local."""
     request = wake_request(answer, aliases)
@@ -141,7 +111,7 @@ class VoiceLoop:
             self.dialog.cue = self._cue
 
     def _cue(self) -> None:
-        """Say once that a slow request is still running. Speech cancels both."""
+        """Say once that a slow request is still running."""
         self.show(WAITING)
         try:
             self.voice.speak(WAITING)
@@ -167,6 +137,8 @@ class VoiceLoop:
         self.voice.speak(question)
         self.reading_prompt = False
         after = time.monotonic()
+        if self.duplex:
+            self.voice.capture.gate.wait_for_tail()
         self.show("Listening for your choice.")
         if self.duplex:
             with self.voice.capture.short_reply(after):
@@ -294,13 +266,7 @@ class VoiceLoop:
             problem = NOT_HEARD
         else:
             self.transcription_failures = 0
-            text = self._handle_opt_out(text)
-            if text and self.dialog.registered and not self.dialog.confirmations:
-                capture = self.voice.capture
-                if capture.gate.may_be_echo(capture.received):
-                    # Barge-in stopped playback. Do not act on possible speaker bleed.
-                    return None
-            return text
+            return self._handle_opt_out(text)
         # In standby the speech was probably not meant for the robot.
         if not sleeping:
             self.eyes(Eye.ERROR)
@@ -314,6 +280,7 @@ class VoiceLoop:
         while not self.dialog.done:
             waiting = self.dialog.sleeping
             if not waiting:
+                self.voice.capture.gate.wait_for_tail()
                 self.show("Listening.")
             elif not announced:
                 self.show("Standby. Local microphone on.")
@@ -343,6 +310,5 @@ class VoiceLoop:
             self.show("Interrupted. Listening.")
         except VoiceError as exc:
             self.dialog.object_followup = None
-            # A simultaneous onset must still reach the next listen.
             # Permanent input failures surface there and close the device.
             self.report(f"{exc} Try an explicit replay or exit.")

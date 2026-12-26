@@ -3,6 +3,7 @@
 
 import time
 from contextlib import closing, nullcontext
+from functools import partial
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,6 +15,7 @@ from robot_agent import (
     chat,
     cli,
     local_controls,
+    neck,
     objects_runtime,
     onboarding,
     registered,
@@ -82,12 +84,8 @@ class Devices:
                 line, self.voice._sample = line
             return line() if callable(line) else line
 
-        def listen_once(timeout):
-            text = listen(timeout)
-            return None if text is None else (text, False)
-
         self.voice.listen = listen
-        self.voice.listen_once = listen_once
+        self.voice.listen_once = listen
         cli.main(registered=registered, pi=pi)
         assert self.voice.capture.permitted is None
         assert self.voice.capture.poll_access is None
@@ -250,25 +248,21 @@ def test_face_loss_during_setup_explains_how_to_restart(devices):
     devices.provider.assert_not_called()
 
 
-def test_interrupted_prompt_discards_the_queued_yes(devices):
-    def interrupt(question):
-        devices.spoken.append(question)
-        if len(devices.spoken) == 1:
-            capture = devices.voice.capture
-            capture.segmenter.score = lambda audio: float(audio.any())
-            start = time.monotonic()
-            for i, value in enumerate([5000] * 10 + [0] * 20):
-                block = value.to_bytes(2, "little") * FRAME
-                capture.process(start + i * FRAME_MS / 1000, block)
-            assert capture.cancelled() and not capture.clips.empty()
-            raise Interrupted
+def test_noise_during_prompt_cannot_supply_consent_or_abort_setup(devices):
+    capture = devices.voice.capture
+    capture.score = lambda audio: float(audio.any())
 
-    devices.voice.speak = interrupt
-    devices.run("Робот", "Так", "Юра", "Так")
-    assert len(devices.spoken) == 2
-    assert "перервано" in devices.spoken[-1]
-    assert devices.voice.capture.clips.empty()
-    assert not devices.voice.capture.cancelled()
+    def speak(question):
+        devices.spoken.append(question)
+        start = time.monotonic()
+        for i, value in enumerate([5000] * 10 + [0] * 20):
+            block = value.to_bytes(2, "little") * FRAME
+            capture.process(start + i * FRAME_MS / 1000, block)
+        assert not capture.cancelled()
+        assert capture.stats.clips == 0
+
+    devices.voice.speak = speak
+    devices.run("Робот", "Ні")
     devices.watch.samples.assert_not_called()
     assert not devices.store.list_users()
     devices.provider.assert_not_called()
@@ -329,9 +323,8 @@ def test_robot_example_needs_only_one_openai_key(robot_example, tmp_path):
     assert client.available and client.provider == "openai"
 
 
-@pytest.mark.parametrize("early", ["Так.", "Не розібрав відповідь."])
 def test_short_reply_needs_a_fresh_clip_outside_echo(
-    devices, monkeypatch, early, robot_example
+    devices, monkeypatch, robot_example
 ):
     config = Detection(
         threshold=float(robot_example["AGENT_VAD_THRESHOLD"]),
@@ -350,8 +343,9 @@ def test_short_reply_needs_a_fresh_clip_outside_echo(
     def speak(question):
         prompts.append((sim.now, question))
         sim.capture.gate.audible_until = sim.now
-        delay = 0.1 if len(prompts) == 1 else 0.5
-        sim.talk(sim.now + delay, 0.192)
+        if len(prompts) == 1:
+            sim.talk(sim.now + 0.1, 0.192)
+        sim.talk(sim.now + 0.5, 0.192)
 
     def show(eye):
         if eye == Eye.LISTENING:
@@ -359,7 +353,7 @@ def test_short_reply_needs_a_fresh_clip_outside_echo(
 
     room.speak = speak
     room.eyes = show
-    room.engine.transcribe_pcm.side_effect = [early, "Так.", "Юра.", "Так."]
+    room.engine.transcribe_pcm.side_effect = ["Так.", "Юра.", "Так."]
     profile = onboarding.enroll_by_voice(
         devices.store,
         devices.watch,
@@ -367,13 +361,11 @@ def test_short_reply_needs_a_fresh_clip_outside_echo(
         expected=[],
         cancelled=sim.capture.cancelled,
     )
-    assert len(prompts) == len(listening) == 4
-    assert prompts[1][0] - prompts[0][0] < 2
-    assert "Так, погоджуюся" in prompts[1][1]
-    assert "профіль" in prompts[1][1] and "ім'я" in prompts[2][1]
+    assert len(prompts) == len(listening) == 3
+    assert room.engine.transcribe_pcm.call_count == 3
+    assert "ім'я" in prompts[1][1]
     for (end, _), cue in zip(prompts, listening, strict=True):
         assert cue >= end + ECHO_SECONDS
-    room.report.assert_any_call("Face setup: possible speaker echo.")
     assert profile.display_name == "Юра"
     devices.watch.samples.assert_called_once_with()
 
@@ -787,39 +779,22 @@ def test_model_guess_cannot_replace_a_local_observation(devices, monkeypatch):
     assert devices.store.turn_count(owner, session) == 0
 
 
-@pytest.mark.parametrize("complete", [False, True])
-def test_short_stop_in_echo_tail_cancels_before_a_label(devices, monkeypatch, complete):
+def test_noise_during_object_cue_does_not_cancel_observation(devices, monkeypatch):
     devices.known()
-    monkeypatch.setattr(objects_runtime, "ObjectModels", Mock())
     capture = devices.voice.capture
-    capture.segmenter.score = lambda audio: float(audio.any())
+    capture.score = lambda audio: float(audio.any())
 
-    def speak(text):
-        devices.spoken.append(text)
-        if "посунь" not in text:
-            return
-        end = time.monotonic()
-        capture.gate.audible_until = end
-        capture.gate.end()
-        sounds = [5000] * 8 + ([0] * 22 if complete else [])
-        for i, value in enumerate(sounds):
-            block = value.to_bytes(2, "little") * FRAME
-            capture.process(end + 0.05 + i * FRAME_MS / 1000, block)
-        assert not capture.cancelled()
+    def observe(_reader, _watch, _held, check, cue):
+        cue()
+        for value in [5000] * 12 + [0] * 20:
+            capture.process(time.monotonic(), value.to_bytes(2, "little") * FRAME)
+        check()
+        return Observation("книга", "книга")
 
-    def stop():
-        if complete:
-            pcm, doubtful = capture.take()
-            assert pcm and doubtful
-        else:
-            assert capture.doubtful
-        return "Стоп"
-
-    devices.voice.speak = speak
-    devices.run("Робот, подивись, що в моїй руці?", stop, "")
-    devices.watch.next_frame.assert_not_called()
-    assert len(devices.spoken) == 2
-    assert devices.spoken[-1] == STANDBY
+    monkeypatch.setattr(registered.ObjectReader, "ask", observe)
+    devices.run("Робот, подивись, що в моїй руці?", "")
+    assert devices.spoken[-2:] == ["книга", STANDBY]
+    assert capture.stats.clips == 0
     devices.provider.assert_not_called()
 
 
@@ -1123,6 +1098,46 @@ def test_unverified_stop_halts_neck(devices, enrolled, monkeypatch):
     devices.provider.assert_not_called()
 
 
+@pytest.mark.parametrize("reply", ["Стоп", "Привіт", None])
+def test_neck_holds_from_last_audio_frame_through_stop_decision(monkeypatch, reply):
+    sim = RoomSim(gain=0)
+    room = build(monkeypatch, sim)
+    monkeypatch.setattr(neck, "monotonic", sim.monotonic)
+    link = Mock(failed=False, sent=sim.now)
+    watch = Mock(owner="speaker")
+    watch.neck_target.side_effect = lambda: (sim.now, Box(0.8, 0.4, 0.9, 0.6))
+    head = neck.Neck(link, watch, sim.capture)
+    room.check_stop = partial(registered._check_stop, "Робот", neck=head)
+
+    # Schedule the tracking worker exactly between clip delivery and decoding.
+    def show(state):
+        if state == Eye.PROCESSING:
+            head._tick()
+
+    def recognize(_pcm):
+        head._tick()
+        if reply is None:
+            raise TranscriptionError("failed")
+        return reply
+
+    room.eyes = show
+    sim.talk(sim.now + 0.1, 0.5)
+    if reply == "Стоп":
+        with pytest.raises(registered._Stop):
+            room.listen_once(3, recognize=recognize)
+    elif reply is None:
+        with pytest.raises(TranscriptionError):
+            room.listen_once(3, recognize=recognize)
+    else:
+        assert room.listen_once(3, recognize=recognize) == reply
+    assert not sim.capture.transcribing
+    assert all(c.args[0] != "M" for c in link.send.call_args_list)
+    sim.sleep(0.2)
+    head._tick()
+    moves = [c.args for c in link.send.call_args_list if c.args[0] == "M"]
+    assert moves == ([] if reply == "Стоп" else [("M", 100, 0)])
+
+
 def test_only_verified_hand_geometry_drives_a_glance(devices, monkeypatch):
     devices.known()
     link = Mock(failed=False, sent=time.monotonic())
@@ -1153,9 +1168,6 @@ def neck_link(devices, monkeypatch):
         Box(0.4, 0.4, 0.6, 0.6),
     )
     monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(link))
-    devices.voice.short_command = lambda text, spoken: cli.short_command(
-        text, spoken, "Робот"
-    )
     return link
 
 
@@ -1167,24 +1179,12 @@ def _check_halt(link):
     return before_standby
 
 
-@pytest.mark.parametrize("during_playback", [False, True])
-def test_stop_during_voice_setup_halts_neck(
-    devices, setup_voice, cloud, neck_link, during_playback
+def test_stop_while_listening_during_voice_setup_halts_neck(
+    devices, setup_voice, cloud, neck_link
 ):
     owner = devices.known()
     cloud.remote.return_value = Result("Запам'ятай мій голос", "ok")
-
-    def speak(prompt):
-        devices.spoken.append(prompt)
-        if during_playback and "Можу перевіряти твій голос" in prompt:
-            devices.voice.spoken = prompt
-            clip = time.monotonic(), b"stop", cloud.capture.active, True
-            cloud.capture.clips.put(clip)
-            devices.voice._judge()
-
-    devices.voice.speak = speak
-    replies = [] if during_playback else [b"stop"]
-    cloud.run(b"wake", b"consent", b"command", *replies, _check_halt(neck_link))
+    cloud.run(b"wake", b"consent", b"command", b"stop", _check_halt(neck_link))
     assert devices.store.speaker_reference(owner) is None
     assert cloud.uploads == [b"command"]
     assert devices.voice.check_stop is None
@@ -1192,14 +1192,9 @@ def test_stop_during_voice_setup_halts_neck(
     devices.provider.assert_not_called()
 
 
-@pytest.mark.parametrize("strict", [True, False])
-def test_stop_before_cloud_consent_or_in_echo_tail(
-    devices, cloud, neck_link, monkeypatch, strict
-):
+def test_stop_at_the_cloud_consent_prompt_holds_the_neck(devices, cloud, neck_link):
     devices.known()
-    if not strict:
-        monkeypatch.delenv("AGENT_VOICE_CONFIRMATIONS")
-    cloud.run(b"wake", (b"stop", not strict), _check_halt(neck_link))
+    cloud.run(b"wake", b"stop", _check_halt(neck_link))
     assert cloud.uploads == []
     devices.provider.assert_not_called()
 
@@ -1235,17 +1230,15 @@ class SpeechRoutes:
     def run(self, *clips, pi=False):
         script = iter(clips)
 
-        def next_clip(_timeout):
+        def next_clip(_timeout, *, for_transcription=False):
             try:
                 clip = next(script)
             except StopIteration as exc:
                 raise KeyboardInterrupt from exc
             self.capture.received = time.monotonic()
-            if callable(clip):
-                clip = clip()
-            if clip is None or isinstance(clip, tuple):
-                return clip
-            return clip, False
+            pcm = clip() if callable(clip) else clip
+            self.capture.transcribing = for_transcription and bool(pcm)
+            return pcm
 
         self.capture.next_clip = next_clip
         cli.main(pi=pi)
@@ -1382,7 +1375,7 @@ def test_default_overlap_cannot_trigger_an_immediate_write(devices, cloud, monke
 
     def early_command():
         cloud.capture.gate.audible_until = cloud.capture.received
-        return b"command", False
+        return b"command"
 
     cloud.run(b"wake", early_command, None)
     assert cloud.uploads == []
@@ -1534,7 +1527,7 @@ def test_cloud_first_for_new_face_and_followup_without_reasking(devices, cloud):
     assert devices.provider.call_args.args[2].text == "Яка погода?"
 
 
-@pytest.mark.parametrize("reply", [b"no", b"unsure", (b"consent", True), None])
+@pytest.mark.parametrize("reply", [b"no", b"unsure", None])
 def test_cloud_requires_separate_fresh_recognized_consent(devices, cloud, reply):
     devices.known()
     cloud.whisper.side_effect = ["Де мій чай?"]
@@ -1570,7 +1563,7 @@ def test_cloud_unclear_consent_gets_a_fresh_reply(devices, cloud, unclear):
 def test_face_setup_rejects_unsafe_audio_before_upload(devices, cloud, timing):
     def unsafe():
         if timing == "echo":
-            # Speech outlasted the echo detector but started in the room tail.
+            # The clip started in the room tail.
             cloud.capture.gate.audible_until = cloud.capture.received
         elif timing == "early":
             cloud.capture.received = 0
@@ -1642,9 +1635,9 @@ def test_local_approval_starting_in_the_speaker_tail_cannot_write(devices, cloud
     cloud.remote.return_value = Result("Запам'ятай, що я люблю чай.", "ok")
 
     def early_yes():
-        # This started in the echo window but lasted long enough to clear doubtful.
+        # An early clip must be rejected before any recognition.
         cloud.capture.gate.audible_until = cloud.capture.received
-        return b"approve", False
+        return b"approve"
 
     cloud.run(b"wake", b"consent", b"command", early_yes, None)
     assert cloud.uploads == [b"command"]
@@ -1689,61 +1682,38 @@ def test_cloud_success_after_face_loss_never_reaches_chat(devices, cloud):
     assert devices.spoken[-1] == registered.REFUSAL
 
 
-def _interrupt_transcription(cloud, replacement):
-    from threading import Event
-
-    release = Event()
-    stopped = Event()
-
-    def wait_for_interruption(_pcm, allowed):
-        assert cloud.capture.transcribing
-        assert allowed()
-        cloud.capture.active.set()
-        if release.wait(2) and not allowed():
-            stopped.set()
-        return Result("stale", "success")
-
-    def interrupt():
-        cloud.capture.active.clear()
-        release.set()
-        return replacement
-
-    cloud.remote.side_effect = wait_for_interruption
-    return interrupt, stopped
-
-
-def test_cloud_can_be_stopped_while_http_is_pending(devices, cloud, neck_link):
+def test_cloud_consent_in_the_echo_tail_is_never_recognized(devices, cloud):
     devices.known()
-    stop, stopped = _interrupt_transcription(cloud, b"stop")
-    cloud.run(b"wake", b"consent", b"question", stop, _check_halt(neck_link))
-    assert stopped.wait(2)
-    assert not cloud.capture.transcribing
-    assert cloud.uploads == [b"question"]
-    cloud.controls.assert_called_with(b"stop")
+
+    def early_consent():
+        cloud.capture.gate.audible_until = cloud.capture.received
+        return b"consent"
+
+    cloud.run(b"wake", early_consent, None)
+    cloud.controls.assert_called_once_with(b"wake")
+    assert not cloud.uploads
     devices.provider.assert_not_called()
 
 
-@pytest.mark.parametrize("replacement", [b"owner", b"other"])
-def test_cloud_interruption_checks_the_new_clip_locally(
-    devices, enrolled, cloud, replacement
-):
-    _, factory = enrolled
-    cloud.controls.side_effect = [
-        "Робот, привіт, давай поговоримо",
-        "Так, я згоден",
-        "Яка сьогодні погода?",
-    ]
-    interrupt, stopped = _interrupt_transcription(cloud, replacement)
-    cloud.run(b"owner", b"owner", b"owner", interrupt, None)
-    assert stopped.wait(2)
-    assert cloud.uploads == [b"owner"]
-    factory.return_value.sample.assert_called_with(replacement)
-    if replacement == b"owner":
-        devices.provider.assert_called_once()
-        assert devices.provider.call_args.args[2].text == "Яка сьогодні погода?"
-    else:
-        assert devices.spoken[-1] == registered._VOICE_REFUSAL
-        devices.provider.assert_not_called()
+def test_room_noise_cannot_cancel_cloud_transcription_or_replace_a_turn(devices, cloud):
+    owner = devices.known()
+    cloud.capture.score = lambda audio: float(audio.any())
+
+    def transcribe(_pcm, allowed):
+        assert cloud.capture.transcribing and allowed()
+        for value in [5000] * 20 + [0] * 20:
+            cloud.capture.process(time.monotonic(), value.to_bytes(2, "little") * FRAME)
+        assert allowed()
+        return Result("Яка погода?", "success")
+
+    cloud.remote.side_effect = transcribe
+    cloud.run(b"wake", b"consent", b"question", None)
+    assert not cloud.capture.transcribing
+    assert cloud.uploads == [b"question"]
+    devices.provider.assert_called_once()
+    assert devices.spoken.count("answer") == 1
+    ((session, _),) = devices.store.list_sessions(owner)
+    assert devices.store.turn_count(owner, session) == 1
 
 
 @pytest.mark.parametrize("provider", ["local", "elevenlabs"])

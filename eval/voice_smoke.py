@@ -3,7 +3,6 @@
 import argparse
 import subprocess
 import wave
-from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -34,27 +33,30 @@ def _synthesize(voice: LocalVoice, directory: Path, phrase: str) -> Path:
 
 def _detect(speech: Path, *, short_reply: bool = False, mode: str = "") -> list[bytes]:
     """Exercise the installed model on actual Piper samples without opening a mic."""
-    from robot_agent.detection import DEFAULT_VAD, FRAME, Detection, Silero
-    from robot_agent.duplex import Capture
+    from robot_agent.detection import (
+        DEFAULT_VAD,
+        FRAME,
+        Detection,
+        Segmenter,
+        Silero,
+        pcm_samples,
+    )
 
-    capture = Capture(Detection(), Silero(DEFAULT_VAD))
+    score = Silero(DEFAULT_VAD)
     clips = []
-    if mode == "standby":
-        capture.segmenter.standby = True
-    elif mode == "playback":
-        capture.gate.begin()
-        capture.gate.audible_until = float("inf")
-        capture.segmenter.on_brief = lambda _at, clip: clips.append(clip)
+    config = Detection()
+    segmenter = Segmenter(config, standby=mode == "standby", short=short_reply)
     with wave.open(str(speech), "rb") as wav:
         pcm = wav.readframes(wav.getnframes())
     # A short lead-in for pre-roll and one second to finish the clip.
     pcm = bytes(SAMPLE_RATE // 2) + pcm + bytes(2 * SAMPLE_RATE)
     size = 2 * FRAME
-    with capture.short_reply(0) if short_reply else nullcontext():
-        for offset in range(0, len(pcm) - size + 1, size):
-            capture.process(offset / (2 * SAMPLE_RATE), pcm[offset : offset + size])
-    while item := capture.take():
-        clips.append(item[0])
+    for offset in range(0, len(pcm) - size + 1, size):
+        audio = pcm_samples(pcm[offset : offset + size])
+        clip = segmenter.feed(audio, offset / (2 * SAMPLE_RATE), score(audio))
+        if clip:
+            clips.append(clip)
+            segmenter = Segmenter(config, standby=mode == "standby")
     return clips
 
 
@@ -91,12 +93,8 @@ def _check_replies(voice: LocalVoice, directory: Path) -> None:
 
 def _control(text: str) -> str:
     from robot_agent.speech_session import _confirmed
-    from robot_agent.voice_loop import (
-        DEFAULT_WAKE,
-        local_only,
-        short_command,
-        wake_request,
-    )
+    from robot_agent.voice_loop import DEFAULT_WAKE, local_only, wake_request
+    from robot_agent.voice_tools import shortcut
 
     if _confirmed(text):
         return "yes"
@@ -105,7 +103,7 @@ def _control(text: str) -> str:
         return "wake-local" if addressed else "local"
     if addressed:
         return "wake"
-    if short_command(text, "", DEFAULT_WAKE):
+    if (command := shortcut(text)) and command.name == "stop_speech":
         return "stop"
     return "no" if onboarding.declined(text) else "unclear"
 
@@ -129,79 +127,15 @@ def _check_controls(voice: LocalVoice, directory: Path) -> None:
         ("Стоп", "stop"),
         ("Стоп, стоп, стоп", "stop"),
     )
-    _compare(voice, directory, cases, recognize)
-
-
-def _compare(voice, directory, cases, recognize):
-    import numpy as np
-
-    from robot_agent.stop_word import DEFAULT_PATH, load_stop, playback_text, scores
-
-    match = load_stop()
-    if match is None:
-        raise SystemExit("Missing synthetic stop references.")
-    references = np.load(DEFAULT_PATH, allow_pickle=False)
-    negatives = (
-        "Сто",
-        "Стіл",
-        "Сон",
-        "Сироп",
-        "Робота",
-        "Робити",
-        "Мій робот",
-        "Добрий день",
-        "Стопка",
-        "Світло",
-        "Що?",
-        "Так",
-        "Хлопок",
-        "Стопа",
-        "Стою",
-        "Суп",
-        "Сотня",
-        "Степ",
-        "Столик",
-        "Дякую",
-        "Старт",
-        "Стік",
-        "Стукіт",
-        "Стук",
-        "Струм",
-        "Досі",
-        "Стеля",
-        "Стіна",
-        "Сток",
-        "Час",
-        "Дощ",
-        "Вітер",
-        "Голос",
-        "Хто",
-        "Стовп",
-    )
-    cases += tuple((w, "unrelated") for w in negatives)
-    cases += (("Стоп", "stop"),) * 4
-    cases += (("Стоп!", "stop"), ("Стоп.", "stop")) * 2
     detected = 0
     for phrase, expected in cases:
-        playback = expected in {"unrelated", "stop"}
-        mode = "playback" if playback else "standby"
+        mode = "standby" if expected.startswith("wake") else ""
         with TemporaryDirectory(dir=directory) as tmp:
             speech = _synthesize(voice, Path(tmp), phrase)
             clips = _detect(speech, short_reply=expected in {"yes", "no"}, mode=mode)
         detected += len(clips)
-        words = [recognize(clip) for clip in clips]
-        baseline = [_control(text) for text in words]
-        results = [
-            _control(playback_text(text, clip, match) if playback else text)
-            for text, clip in zip(words, clips, strict=True)
-        ]
-        if playback:
-            for clip in clips:
-                target, other = scores(clip, references)
-                print(f"Scores {phrase} {target:.3f} vs {other:.3f}")
-        print(f"Synthetic «{phrase}» expected {expected}, Vosk {baseline} -> {results}")
-        if expected == "unrelated" and "stop" in results:
-            print(f"False stop for synthetic «{phrase}» with local text {words}.")
+        results = [_control(recognize(clip)) for clip in clips]
+        print(f"Synthetic «{phrase}» expected {expected}, Vosk {results}")
         if expected in {"no", "stop", "local", "wake-local"} and "yes" in results:
             raise SystemExit("Vosk mistook a synthetic refusal for consent.")
     if not detected:

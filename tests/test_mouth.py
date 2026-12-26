@@ -156,7 +156,7 @@ class MouthTests(unittest.TestCase):
                     play(self.path)
                     self.assertEqual(
                         [p for _, p in self.packets],
-                        [b"0\n", b"115\n", b"255\n", b"S\n"],
+                        [b"!\n0\n", b"!\n115\n", b"!\n255\n", b"!\nS\n"],
                     )
                     for (t, _), offset in zip(
                         self.packets, (0.100, 0.125, 0.150, 0.157), strict=True
@@ -193,7 +193,10 @@ class MouthTests(unittest.TestCase):
         ):
             play(self.path)
         self.assertEqual(self.audio.streams[0].settings["samplerate"], 2000)
-        self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"0\n", b"S\n"])
+        self.assertEqual(
+            [p for _, p in self.packets],
+            [b"\nS\n", b"!\n0\n", b"!\nS\n"],
+        )
         self.assertFalse(converted_paths[0].exists())
 
     def test_device_without_dac_timestamp_uses_its_reported_latency(self):
@@ -236,7 +239,7 @@ class MouthTests(unittest.TestCase):
         original = self.port.write.side_effect
 
         def write(packet):
-            if packet == b"115\n" and timeouts:
+            if packet == b"!\n115\n" and timeouts:
                 raise timeouts.pop()
             return original(packet)
 
@@ -248,9 +251,9 @@ class MouthTests(unittest.TestCase):
             play(self.path)
             play(self.path)
         sent = [p for _, p in self.packets]
-        self.assertEqual(sent.count(b"115\n"), 1)
-        self.assertEqual(sent.count(b"255\n"), 2)
-        self.assertEqual(sent.count(b"S\n"), 2)
+        self.assertEqual(sent.count(b"!\n115\n"), 1)
+        self.assertEqual(sent.count(b"!\n255\n"), 2)
+        self.assertEqual(sent.count(b"!\nS\n"), 2)
         ordinary.assert_not_called()
         self.report.assert_not_called()
         self.assertEqual(self.serial.Serial.call_count, 1)
@@ -272,7 +275,7 @@ class MouthTests(unittest.TestCase):
             ordinary.assert_not_called()
             self.assertEqual(
                 [p for _, p in self.packets],
-                [b"\nS\n", b"0\n", b"115\n", b"255\n", b"S\n"],
+                [b"\nS\n", b"!\n0\n", b"!\n115\n", b"!\n255\n", b"!\nS\n"],
             )
         self.assertEqual(self.serial.Serial.call_count, 2)
         self.assertEqual(self.report.call_count, 1)
@@ -306,7 +309,7 @@ class MouthTests(unittest.TestCase):
                     self.assertRaises((KeyboardInterrupt, VoiceError)),
                 ):
                     play(self.path)
-                self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"S\n"])
+                self.assertEqual([p for _, p in self.packets], [b"\nS\n", b"!\nS\n"])
                 self.assertTrue(self.audio.streams[-1].closed)
                 ordinary.assert_not_called()
 
@@ -323,7 +326,7 @@ class MouthTests(unittest.TestCase):
         self.assertEqual(self.serial.Serial.call_count, 3)
         self.assertEqual(
             [packet for _, packet in self.packets],
-            [b"\nS\n", b"0\n", b"115\n", b"255\n", mouth.STOP],
+            [b"\nS\n", b"!\n0\n", b"!\n115\n", b"!\n255\n", b"!\nS\n"],
         )
 
     def test_speaker_open_failure_leaves_gate_idle(self):
@@ -339,4 +342,4 @@ class MouthTests(unittest.TestCase):
         with self.assertRaises(self.audio.PortAudioError):
             duplex.play(mouth._read_clip(self.path), self.audio)
         self.assertFalse(gate.playing)
-        self.assertFalse(gate.paused)
+        self.assertFalse(gate.may_be_echo(self.clock.now))

@@ -30,9 +30,9 @@ def _live(capture, prompt):
     capture.discard()
     deadline = monotonic() + 20
     item = capture.next_clip(20)
-    if not item or not item[0] or item[1] or monotonic() > deadline:
+    if not item or monotonic() > deadline:
         raise VoiceError("Missing or unusable clip.")
-    return item[0]
+    return item
 
 
 def _trial(model, anchor, pcm):
