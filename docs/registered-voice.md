@@ -156,8 +156,9 @@ AGENT_STT_TIMEOUT_SECONDS=5
    approvals, wake audio and clips flagged as echo are excluded. Keep private
    data out of ordinary questions. A recognizer can mishear an intended command.
 5. Say «Тільки локально» to turn uploads off for this encounter. Goodbye or
-   loss of identity also ends permission. Set `AGENT_STT_PROVIDER=local` and
-   restart to disable the option on later wakes.
+   loss of identity also ends permission. Starting voice enrollment switches
+   back to local recognition even when setup is declined or interrupted.
+   Set `AGENT_STT_PROVIDER=local` and restart to disable the option on later wakes.
 
 Missing credentials, a zero or exhausted budget, unavailable network,
 a timeout or an invalid response keep the local transcript. Check the

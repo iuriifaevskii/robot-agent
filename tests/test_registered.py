@@ -1255,3 +1255,18 @@ def test_cloud_consent_expires_at_standby(devices, cloud):
     cloud.assert_called_once()
     assert cloud.call_args.args[0] == b"first"
     assert devices.provider.call_count == 2
+
+
+def test_voice_setup_withdraws_uploads_even_on_refusal(devices, setup_voice, cloud):
+    owner = devices.known()
+    devices.run(
+        "Робот",
+        ("Так", b"consent"),
+        ("Запам'ятай мій голос", b"command"),
+        ("Тільки локально", b"withdraw"),
+        ("Як справи?", b"private"),
+        "",
+    )
+    assert devices.store.speaker_reference(owner) is None
+    cloud.assert_not_called()
+    devices.provider.assert_called_once()

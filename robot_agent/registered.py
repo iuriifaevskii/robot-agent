@@ -371,6 +371,9 @@ class RegisteredVoice:
             return "Перевірка голосу недоступна. Перевір налаштування."
         if access.owner is None or access.owner != loop.dialog.chat.user_id:
             raise Interrupted
+        # Enrollment owns its prompts, including a possible opt-out.
+        # Stay local even if setup is interrupted or declined.
+        loop.listen_request = None
         setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS)
         try:
             if not setup.consents():
