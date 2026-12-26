@@ -59,6 +59,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_AUDIO_OUTPUT_DEVICE",
         "AGENT_MOUTH_PORT",
         "AGENT_EYES_PORT",
+        "AGENT_NECK_PORT",
         "AGENT_REPLY_LANGUAGE",
         "AGENT_STYLE_FILE",
     ):

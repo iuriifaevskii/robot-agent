@@ -8,10 +8,16 @@ from unittest.mock import Mock, patch
 
 from robot_agent import objects_runtime as runtime
 from robot_agent.interrupt import Interrupted
-from robot_agent.objects import BURST, Box, Item, Observation, Scene
+from robot_agent.objects import BURST, Box, Item, Observation, Pose, Scene, decide
 
 _FACE = Box(0.4, 0.1, 0.6, 0.3)
 _SCENE = Scene(_FACE, [Item(Box(0.4, 0.4, 0.6, 0.6), "чашка")], [])
+
+
+def _held(x):
+    cup = Item(Box(x - 0.05, 0.4, x + 0.05, 0.55), "чашка")
+    person = Pose(_FACE.center, (((0.4, 0.75), (x, 0.57)), None))
+    return Scene(_FACE, [cup], [person])
 
 
 class ObjectReaderTests(TestCase):
@@ -144,6 +150,74 @@ class ObjectReaderTests(TestCase):
         self.assertEqual(result, runtime._TOO_SLOW)
         self.assertIsNone(result.label)
         self.models.observe.assert_called_once()
+
+    def test_held_target_uses_capture_time_and_expires_before_delivery(self):
+        clock = self.enterContext(patch.object(runtime, "monotonic", return_value=1.0))
+        captured = []
+
+        def frame(*_):
+            clock.return_value += 0.125
+            scene = _held(0.4 + 0.05 * (len(captured) % BURST))
+            captured.append((clock(), scene.items[0].box))
+            return clock(), scene, _FACE
+
+        def detect(scene, *_):
+            clock.return_value += 0.125
+            return scene
+
+        def delayed(scenes, *, held):
+            clock.return_value += runtime.FRAME_MAX_AGE
+            return decide(scenes, held=held)
+
+        self.watch.next_frame.side_effect = frame
+        self.models.observe.side_effect = detect
+        result = self.ask(held=True)
+        self.assertEqual(result.target, captured[-1])
+        with patch.object(runtime, "decide", delayed):
+            self.assertEqual(self.ask(held=True), runtime._TOO_SLOW)
+
+    def _observe_hand(self):
+        self.models.observe.side_effect = [_held(x) for x in (0.4, 0.45, 0.5)]
+        return self.ask(held=True)
+
+    def _wait_for_glance(self):
+        self.assertTrue(self.reader._busy.acquire(timeout=1))
+        self.reader._busy.release()
+
+    def test_glance_is_bounded_and_never_reacquires_after_ambiguity(self):
+        initial = self._observe_hand()
+        scenes = [_held(x) for x in (0.52, 0.53, 0.57, 0.55, 0.56)]
+        for expected in (4, 1):
+            if expected == 1:
+                scenes[1].items.append(scenes[1].items[0])
+            self.models.observe.side_effect = scenes
+            updates = []
+            self.reader.glance(self.watch, initial, lambda: False, updates.append)
+            self._wait_for_glance()
+            self.assertEqual(
+                [box for _, box in updates],
+                [scene.items[0].box for scene in scenes[:expected]],
+            )
+
+    def test_glance_drops_a_late_result_after_cancellation_or_owner_change(self):
+        initial = self._observe_hand()
+        cancel = Event()
+        update = Mock()
+
+        def changed():
+            self.watch.owner = "changed"
+
+        for interrupt in (cancel.set, changed):
+            cancel.clear()
+
+            def detect(*_, interrupt=interrupt):
+                interrupt()
+                return _held(0.52)
+
+            self.models.observe.side_effect = detect
+            self.reader.glance(self.watch, initial, cancel.is_set, update)
+            self._wait_for_glance()
+            update.assert_not_called()
 
     def test_corrupt_model_cannot_be_opened(self):
         with TemporaryDirectory() as folder:

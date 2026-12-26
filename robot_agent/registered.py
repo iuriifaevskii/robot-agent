@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from importlib import import_module
@@ -17,6 +17,7 @@ from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
+from robot_agent.neck import Link, Neck
 from robot_agent.objects_runtime import ObjectReader
 from robot_agent.speaker_enrollment import CODE_REPLY, Enrollment, confirms
 from robot_agent.speech_session import SpeechSession
@@ -139,6 +140,23 @@ class _Stop(Exception):
     """A local stop, regardless of who is speaking."""
 
 
+def _check_stop(aliases: str, text: str) -> None:
+    """A stop takes priority over a pending prompt or speaker check."""
+    command = shortcut(wake_request(text, aliases) or text)
+    if command and command.name == "stop_speech":
+        raise _Stop
+
+
+def _stop_turn(loop: VoiceLoop) -> None:
+    """Hold motion and drop pending actions without ending the encounter."""
+    if loop.dialog.neck:
+        loop.dialog.neck.stop()
+    loop.pending = None
+    loop.reading_prompt = False
+    loop.dialog.verbs = ""
+    loop.dialog.object_followup = None
+
+
 @dataclass
 class _SpeakerCheck:
     voice: "DuplexVoice"
@@ -187,9 +205,7 @@ class _SpeakerCheck:
             self.verify(pcm)
         except _VoiceRejected:
             text = self.voice.private_transcribe(pcm)
-            command = shortcut(wake_request(text, self.aliases) or text)
-            if command and command.name == "stop_speech":
-                raise _Stop from None
+            _check_stop(self.aliases, text)
             raise
 
     def checked_request(
@@ -274,6 +290,7 @@ class RegisteredVoice:
     confirmations: bool = field(default=False, kw_only=True)
     speaker_verification: bool = field(default=True, kw_only=True)
     object_recognition: bool = field(default=True, kw_only=True)
+    neck_link: Link | None = field(default=None, kw_only=True, repr=False)
     speech: SpeechSession | None = field(default=None, kw_only=True)
     _model: "SpeakerModel | None" = field(init=False, default=None, repr=False)
     _objects: ObjectReader = field(init=False, default_factory=ObjectReader, repr=False)
@@ -566,8 +583,6 @@ class RegisteredVoice:
         dialog = self.open_dialog(profile)
         dialog.registered = True
         dialog.confirmations = self.confirmations
-        if self.object_recognition and self._objects.available():
-            dialog.look = partial(self._look, access)
         dialog.chat.usage_untrusted = self.usage_untrusted
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
@@ -584,17 +599,36 @@ class RegisteredVoice:
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         self.voice.eyes(Eye.HAPPY)
-        try:
-            self._active(access, loop, welcome, idle, new=owner is None)
-        finally:
-            loop.listen_request = None
-            dialog.enroll_voice = None
-            dialog.reset()
-            # A failed usage write must block paid calls until process restart.
-            self.usage_untrusted = dialog.chat.usage_untrusted
+        self._run_dialog(access, loop, welcome, idle, new=owner is None)
         return dialog.done
 
-    def _look(self, access: _Access, held: bool) -> "Observation":
+    def _run_dialog(
+        self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, new: bool
+    ) -> None:
+        dialog = loop.dialog
+        with self._neck(access) as neck:
+            try:
+                dialog.neck = neck
+                if neck:
+                    self.voice.check_stop = partial(_check_stop, loop.aliases)
+                if self.object_recognition and self._objects.available():
+                    dialog.look = partial(self._look, access, neck)
+                self._active(access, loop, welcome, idle, new=new)
+            finally:
+                self.voice.check_stop = None
+                loop.listen_request = None
+                dialog.neck = dialog.look = None
+                dialog.enroll_voice = None
+                dialog.reset()
+                # A failed usage write must block paid calls until process restart.
+                self.usage_untrusted = dialog.chat.usage_untrusted
+
+    def _neck(self, access: _Access):
+        if self.neck_link is None:
+            return nullcontext()
+        return Neck(self.neck_link, access.watch, self.voice.capture)
+
+    def _look(self, access: _Access, neck: Neck | None, held: bool) -> "Observation":
         access.check()
 
         def check_active():
@@ -607,7 +641,13 @@ class RegisteredVoice:
         def cue():
             self.voice.speak("Повільно посунь руку разом із предметом.")
 
-        return self._objects.ask(access.watch, held, check_active, cue)
+        with neck.still() if neck else nullcontext():
+            result = self._objects.ask(access.watch, held, check_active, cue)
+            if neck and held and result.target:
+                check_active()
+                access.check()
+                neck.glance(self._objects, result)
+            return result
 
     def _use_provider(self, access: _Access, speaker: _SpeakerCheck | None) -> bool:
         session = self.speech
@@ -714,9 +754,7 @@ class RegisteredVoice:
                 else:
                     loop.step(idle)
             except _Stop:
-                loop.pending = None
-                loop.dialog.verbs = ""
-                loop.dialog.object_followup = None
+                _stop_turn(loop)
             except Interrupted:
                 if not access.watch.valid():
                     welcome = ""

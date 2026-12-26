@@ -18,15 +18,12 @@ dpkg --print-architecture
 systemctl --user show -p Version
 ```
 
-For an existing checkout of this version, start at `cp -n` in the project
-root. To try [PR #167](https://github.com/iuriifaevskii/robot-agent/pull/167)
-before merge, use its branch as shown. After merge omit `--branch` and the
-branch name.
+If you already have this version, start at `cp -n` in the project root.
 
 ```bash
 sudo apt-get update
 sudo apt-get install -y git
-git clone --branch feat/165-cloud-transcription https://github.com/iuriifaevskii/robot-agent.git
+git clone https://github.com/iuriifaevskii/robot-agent.git
 cd robot-agent
 cp -n .env.example .env
 nano .env
@@ -75,8 +72,8 @@ Robot mode adds headless OpenCV, cryptography, YuNet, SFace and membership
 in the `video` group. For `auto` or `rpicam`, setup installs the camera
 tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. For Ukrainian cloud
 STT it tries to install Vosk and its default model. If you set a custom
-`AGENT_CONTROLS_MODEL` path,
-supply the model yourself. If Vosk is unavailable, local controls use Whisper.
+`AGENT_CONTROLS_MODEL` path, supply the model yourself. If Vosk is
+unavailable, local controls use Whisper.
 
 [Speaker verification](local-speaker.md) and [object detection](local-objects.md)
 need separate optional models. Stop the Pi service before adding them in the
@@ -98,7 +95,10 @@ For GPIO UART, follow the [separate wiring and port instructions](led-mouth.md).
 With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-esp32-boards-to-pi-5).
 Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
 enabling both overlays. Setup already installs the serial dependencies.
-`./scripts/pi.sh check` reports access to both UARTs without opening them.
+For a third ESP32 on UART4, follow the [two-axis neck guide](esp32-neck.md).
+Leave `AGENT_NECK_PORT` empty until you have tested the camera and calibrated
+both axes.
+`./scripts/pi.sh check` reports access to UART0, UART2 and UART4 without opening them.
 The boot service uses the same settings as the foreground run.
 
 ### Check the camera and service

@@ -59,6 +59,11 @@ exercise tool choice, a follow-up and an explicit request to save a fact.
    `AGENT_VOICE_CONFIRMATIONS=1`, the robot asks before saving and requests
    a fresh spoken code for an enrolled voice. Declining leaves memory unchanged.
 
+«Розкажи про те, що я тримаю» starts one fresh hand check. On success
+the usual chat model can discuss the tentative label in the same turn.
+Without chat configuration, the local observation is the answer. An
+ambiguous hand check ends locally without sending a guess.
+
 Also try «Вгадай, що я тобі приніс» with one item, then «А зараз?» with a
 different one. Ordinary news like «Я сьогодні купив телефон» should not
 start a check. Quoting an example or saying «Не дивись» should not start
@@ -82,8 +87,12 @@ the request explicit. In strict mode the robot can ask «Подивитися н
 - Each observation uses three fresh, unmirrored frames from the existing
   face camera. Each frame must finish processing within 750 ms. A single
   worker gets 3.5 seconds, with a fresh window after the spoken motion cue.
-  Slow work can cause a refusal. No second camera, frame backlog, automatic
-  retry or movement command is involved.
+  Slow work can cause a refusal. There is no second camera or automatic retry.
+  With the optional [calibrated neck](esp32-neck.md), a successful hand
+  observation can also direct a brief glance. The head stays still during
+  the initial burst. A label alone cannot move it. Up to four more fresh
+  frames check the same item and wrist for two seconds. A new request can
+  interrupt this work. If native inference is still busy, ask again later.
 - For 15 seconds, the question type and one tentative category can stay
   in RAM for the same speaker and session. A related question may send
   the category as text to OpenAI with the usual conversation context.

@@ -45,9 +45,9 @@ class FaceWatchTests(TestCase):
         self.enterContext(patch.object(face_watch, "_INTERVAL", 0.003))
         self.enterContext(patch.object(face_watch, "_START_TIMEOUT", 1))
         self.watch = face_watch.FaceWatch(0, {"a": _A, "b": _B})
-        self.frame = Mock(size=1)
+        self.frame = Mock(size=1, shape=(320, 640, 3))
         self.vector = _A
-        self.rows = [1]
+        self.rows = [[64, 32, 128, 80]]
 
         def read():
             self.watch._stop.wait(0.002)
@@ -64,18 +64,39 @@ class FaceWatchTests(TestCase):
     def test_pi_frames_use_the_same_identity_checks_and_release_on_exit(self):
         self.watch = face_watch.FaceWatch(1, {"a": _A}, backend="rpicam")
 
+        stamps = []
+        stale = Mock(size=1)
+
         def read():
             self.watch._stop.wait(0.002)
-            self.camera.captured_at = face_watch.monotonic()
+            stamp = face_watch.monotonic()
+            if not stamps:
+                self.camera.captured_at = stamp - face_watch.FRAME_MAX_AGE
+                stamps.append(self.camera.captured_at)
+                return True, stale
+            self.camera.captured_at = stamp
+            stamps.append(stamp)
             return True, self.frame
 
         self.camera.read.side_effect = read
         with patch("robot_agent.pi_camera.PiCamera", return_value=self.camera) as pi:
             with self.watch as current:
                 self.assertEqual(current.owner, "a")
+                after, face = current.neck_target()
+                self.assertIn(after, stamps)
+                self.assertEqual(face, Box(0.1, 0.1, 0.3, 0.35))
+                stamp, frame, box = current.next_frame(after, lambda: False)
+                self.assertIn(stamp, stamps)
+                self.assertGreater(stamp, after)
+                self.assertIs(frame, self.frame)
+                self.assertEqual(face, box)
                 self.rows = [1, 2]
                 self.wait_for(lambda: not current.valid())
+                self.assertIsNone(current.neck_target())
             pi.assert_called_once_with(1, stop=self.watch._stop)
+        self.assertIsNone(current.neck_target())
+        observed = self.model.return_value.observe.call_args_list
+        self.assertTrue(all(call.args[0] is self.frame for call in observed))
         self.camera.release.assert_called_once()
         self.cv.VideoCapture.assert_not_called()
 
@@ -83,24 +104,29 @@ class FaceWatchTests(TestCase):
         with self.watch as current:
             self.assertEqual(current.owner, "a")
             self.assertTrue(current.valid())
+            self.assertEqual(current.neck_target()[1], Box(0.1, 0.1, 0.3, 0.35))
             self.rows = [1, 2]
             self.wait_for(lambda: not current.valid())
-            self.rows = [1]
+            self.assertIsNone(current.neck_target())
+            self.rows = [[64, 32, 128, 80]]
             self.wait_for(lambda: len(current._recent) == SAMPLES)
             self.assertFalse(current.valid())
             self.assertTrue(current.resume(1))
             self.assertTrue(current.valid())
             self.vector = _B
             self.wait_for(lambda: not current.valid())
+            self.assertIsNone(current.neck_target())
             self.assertFalse(current.resume(1))
             self.assertEqual(current.owner, "a")
         self.assertFalse(current.valid())
+        self.assertIsNone(current.neck_target())
         self.camera.release.assert_called_once()
 
     def test_unknown_samples_must_be_fresh_and_lost_consent_cannot_resume(self):
         self.watch = face_watch.FaceWatch(0, {"b": _B})
         with self.watch as current:
             self.assertIsNone(current.owner)
+            self.assertIsNone(current.neck_target())
             with self.assertRaises(Interrupted):
                 current.next_frame(0, lambda: False)
             start = face_watch.monotonic()
@@ -120,7 +146,8 @@ class FaceWatchTests(TestCase):
             self.assertEqual(current.owner, "new")
             self.rows = []
             self.wait_for(lambda: not current.valid())
-            self.rows = [1]
+            self.assertIsNone(current.neck_target())
+            self.rows = [[64, 32, 128, 80]]
             self.assertTrue(current.resume(1))
 
     def test_initial_subject_cannot_leave_a_request_for_the_next_face(self):
@@ -186,6 +213,7 @@ class FaceWatchTests(TestCase):
                 with self.assertRaises(Interrupted):
                     current.next_frame(face_watch.monotonic() + 1, lambda: False)
                 self.assertFalse(current.valid())
+                self.assertIsNone(current.neck_target())
                 self.assertFalse(current.resume(0))
             finally:
                 unblock.set()

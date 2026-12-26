@@ -1,0 +1,150 @@
+#pragma once
+
+#include <stdint.h>
+
+namespace neck {
+
+constexpr uint32_t WATCHDOG_MS = 450;
+constexpr uint32_t TICK_MS = 20;
+constexpr int SLEW = 10;  // Thousandths of calibrated half travel per PWM cycle.
+constexpr int MAX_STEP = 100;
+constexpr int HALF = 1000;
+constexpr uint32_t LAST_SEQ = 2147483647;
+
+struct Calibration {
+  int low, center, high;  // Nominal microseconds at 25 MHz, PRE_SCALE = 121.
+  bool invert;
+
+  bool valid() const {
+    return low >= 1000 && low < center && center < high && high <= 2000 &&
+           center - low >= 10 && high - center >= 10;
+  }
+
+  uint16_t ticks(int position) const {
+    int p = invert ? -position : position;
+    int span = p < 0 ? center - low : high - center;
+    int us = center + span * p / HALF;
+    // One PCA9685 tick is 122/25 us. Round endpoints towards the center.
+    int value = (us * 25 + 61) / 122;
+    int first = (low * 25 + 121) / 122, last = high * 25 / 122;
+    return value < first ? first : value > last ? last : value;
+  }
+};
+
+struct Command {
+  uint32_t sequence;
+  char op;
+  int x, y;
+};
+
+// Parse the entire line. Never treat a damaged suffix as a new command.
+class Reader {
+  char line[25];  // "N 2147483647 M -100 -100" and NUL
+  uint8_t length = 0;
+  bool discard = false;
+  uint32_t start = 0;
+
+  static bool number(const char *&p, uint32_t limit, uint32_t &value) {
+    if (*p < '0' || *p > '9') return false;
+    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return false;
+    value = 0;
+    while (*p >= '0' && *p <= '9') {
+      uint32_t digit = *p++ - '0';
+      if (value > (limit - digit) / 10) return false;
+      value = value * 10 + digit;
+    }
+    return true;
+  }
+
+  static bool step(const char *&p, int &result) {
+    bool negative = *p == '-';
+    if (negative) ++p;
+    uint32_t value;
+    if (!number(p, MAX_STEP, value) || (negative && !value)) return false;
+    result = negative ? -int(value) : int(value);
+    return true;
+  }
+
+  bool parse(Command &cmd) const {
+    const char *p = line;
+    if (*p++ != 'N' || *p++ != ' ' || !number(p, LAST_SEQ, cmd.sequence) ||
+        !cmd.sequence || *p++ != ' ' || !*p) return false;
+    cmd.op = *p++;
+    if (*p++ != ' ' || !step(p, cmd.x) || *p++ != ' ' || !step(p, cmd.y) || *p)
+      return false;
+    if (cmd.op == 'M') return cmd.x || cmd.y;
+    return (cmd.op == 'C' || cmd.op == 'S' || cmd.op == 'H') && !cmd.x && !cmd.y;
+  }
+
+ public:
+  bool feed(char c, uint32_t now, Command &cmd) {
+    if (!length) start = now;
+    if (now - start >= 50) discard = true;
+    if (c == '\n') {
+      line[length] = 0;
+      bool complete = !discard && parse(cmd);
+      length = 0;
+      discard = false;
+      return complete;
+    }
+    if (c < ' ' || c > '~' || length == sizeof(line) - 1) discard = true;
+    if (!discard) line[length++] = c;
+    return false;
+  }
+};
+
+struct Pose {
+  int pan, tilt;
+};
+
+class Motion {
+  uint32_t expected = 0, lastSeen = 0, lastTick = 0;
+  Pose current = {0, 0}, target = {0, 0};
+
+  static int bound(int value, int limit) {
+    return value < -limit ? -limit : value > limit ? limit : value;
+  }
+
+  void expire(uint32_t now) {
+    if (expected && now - lastSeen >= WATCHDOG_MS) {
+      target = current;
+      expected = 0;
+    }
+  }
+
+ public:
+  Pose pose() const { return current; }
+
+  bool accept(const Command &cmd, uint32_t now) {
+    expire(now);  // A late heartbeat must not revive an old slew.
+    if (cmd.op == 'S') {
+      target = current;  // Even an out-of-order stop wins.
+      if (expected && expected != cmd.sequence) {
+        expected = 0;    // Reject any delayed move from the previous session.
+        return false;
+      }
+    } else if (!expected || cmd.sequence != expected) {
+      return false;
+    }
+    expected = cmd.sequence == LAST_SEQ ? 1 : cmd.sequence + 1;
+    lastSeen = now;
+    if (cmd.op == 'C') target = {0, 0};
+    if (cmd.op == 'M') {
+      // Replace the old target, never queue movements behind it.
+      target = {bound(current.pan + cmd.x, HALF), bound(current.tilt + cmd.y, HALF)};
+    }
+    return true;
+  }
+
+  bool tick(uint32_t now) {
+    expire(now);
+    if (now - lastTick < TICK_MS ||
+        (current.pan == target.pan && current.tilt == target.tilt)) return false;
+    lastTick = now;  // No catch-up bursts after a stall.
+    current.pan += bound(target.pan - current.pan, SLEW);
+    current.tilt += bound(target.tilt - current.tilt, SLEW);
+    return true;
+  }
+};
+
+}  // namespace neck

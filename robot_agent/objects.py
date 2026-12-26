@@ -1,24 +1,27 @@
 """Decide one question from unmirrored, normalized observations of one burst."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import combinations
 from math import dist, hypot
 
 BURST = 3
+_GRIP_DRIFT = 0.025
 Point = tuple[float, float]
 Arm = tuple[Point, Point]  # elbow, wrist
 
 
 @dataclass(frozen=True)
 class Observation:
-    """Only a consistent burst supplies a label for subsequent conversation."""
+    """Only the label can enter conversation. Target geometry stays local."""
 
     reply: str
     label: str | None = None
+    target: tuple[float, "Box"] | None = field(default=None, repr=False)
+    grip: tuple[int, Point] | None = field(default=None, repr=False)
 
 
-def _identified(label: str) -> Observation:
-    return Observation(f"Схоже, це {label}.", label)
+def _identified(label: str, target=None, grip=None) -> Observation:
+    return Observation(f"Схоже, це {label}.", label, target, grip)
 
 
 _PRESENT = Observation("Потримай один предмет по центру кадру й запитай ще раз.")
@@ -69,6 +72,7 @@ class Scene:
     face: Box
     items: list[Item]
     poses: list[Pose]
+    stamp: float | None = None
 
 
 _FRAME = Box(0, 0, 1, 1)
@@ -77,7 +81,7 @@ _GUIDE = Box(0.30, 0.30, 0.70, 0.70)
 
 def _consistent(items: list[Item]) -> bool:
     """Keep unsupported and cropped candidates in the ambiguity check."""
-    if len(items) != BURST or not items[0].label:
+    if not items or not items[0].label:
         return False
     for item in items:
         box = item.box
@@ -128,6 +132,13 @@ class _Candidate:
     wrist: Point
     face: Point
 
+    def observation(self, stamp: float | None) -> Observation:
+        if stamp is None:
+            return _identified(self.item.label)
+        return _identified(
+            self.item.label, (stamp, self.item.box), (self.side, self.wrist)
+        )
+
 
 def _candidate(scene: Scene) -> _Candidate | None:
     owners = [pose for pose in scene.poses if scene.face.contains(pose.nose)]
@@ -161,7 +172,7 @@ def _together(choices: list[_Candidate]) -> bool:
     for a, b in combinations(choices, 2):
         hand = _offset(a.wrist, b.wrist)
         item = _offset(a.item.box.center, b.item.box.center)
-        if dist(hand, item) > 0.025 or hypot(*hand) > 0.30:
+        if dist(hand, item) > _GRIP_DRIFT or hypot(*hand) > 0.30:
             return False
         relative = dist(hand, _offset(a.face, b.face))
         if min(hypot(*hand), hypot(*item), relative) >= 0.04:
@@ -177,8 +188,30 @@ def decide(scenes: list[Scene], *, held: bool) -> Observation:
         return _presented(scenes)
     choices = [c for scene in scenes if (c := _candidate(scene)) is not None]
     items = [c.item for c in choices]
-    if len({c.side for c in choices}) != 1 or not _consistent(items):
+    if (
+        len(choices) != BURST
+        or len({c.side for c in choices}) != 1
+        or not _consistent(items)
+    ):
         return _SHOW_HAND
     if not _together(choices):
         return _MOVE
-    return _identified(items[0].label)
+    return choices[-1].observation(scenes[-1].stamp)
+
+
+def continue_glance(previous: Observation, scene: Scene) -> Observation | None:
+    """Never reacquire. Require the same hand, object size and relative motion."""
+    choice = _candidate(scene)
+    if not choice or not previous.grip or not previous.target or not previous.label:
+        return None
+    side, wrist = previous.grip
+    _, box = previous.target
+    movement = _offset(choice.item.box.center, box.center)
+    if (
+        side != choice.side
+        or not _consistent([Item(box, previous.label), choice.item])
+        or hypot(*movement) > min(0.15, max(box.size))
+        or dist(movement, _offset(choice.wrist, wrist)) > _GRIP_DRIFT
+    ):
+        return None
+    return choice.observation(scene.stamp)

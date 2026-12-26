@@ -87,6 +87,11 @@ The robot checks the speaker on the next request after enrollment.
 to ask «Робот, що це?» or «Що в мене в руці?» after verification. The
 camera stays under the face worker's control. Local stop remains available.
 
+**Optional neck.** Follow the [wiring and setup guide](esp32-neck.md).
+Leave `AGENT_NECK_PORT` empty until both axes are calibrated. Once enabled,
+the neck tracks the verified face using the same camera as the conversation.
+Say «Стоп» to hold position and «Подивись на мене» to resume tracking.
+
 ## Start
 
 Set the mode once in the project `.env`. The remaining entries show the

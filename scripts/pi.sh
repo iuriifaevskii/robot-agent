@@ -143,11 +143,11 @@ case "${1:-}" in
         pid=$(systemctl --user show "$service" -p MainPID --value)
         "$python" -m scripts.check_audio "${pid:-0}"
         ls /dev/serial/by-id/ 2>/dev/null || echo "No USB serial ID found."
-        for port in /dev/ttyAMA0 /dev/ttyAMA2; do
+        for port in /dev/ttyAMA0 /dev/ttyAMA2 /dev/ttyAMA4; do
             if [[ -r $port && -w $port ]]; then
                 echo "$port available to this account."
             else
-                echo "$port absent or inaccessible (optional). See docs/esp32-eyes.md."
+                echo "$port absent or inaccessible (optional). See docs/esp32-eyes.md and docs/esp32-neck.md."
             fi
         done
         check_models

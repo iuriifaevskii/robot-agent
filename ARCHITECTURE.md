@@ -68,10 +68,11 @@ For Camera Module 3, request unmirrored 640 × 480 YUV420 frames at 10 FPS
 from `rpicam-vid` without a preview. Read its pipe continuously and retain
 only the latest frame in memory. A new request waits for fresh data. The
 Pi service uses headless OpenCV for local face processing on either camera
-route. After verification, optional object checks reuse the active camera.
-Keep frames local. The chat model can receive a tentative object category
-for a related follow-up. Hailo-8L acceleration needs separate integration
-and validation with compatible models.
+route. After verification, optional object checks and [neck tracking](#two-axis-neck-168)
+reuse the same stream and frame timestamps. Keep frames local. The chat
+model can receive a tentative object category for a requested discussion
+or related follow-up. Hailo-8L acceleration needs separate integration and
+validation with compatible models.
 
 - **On Mac**, exercise the camera locally and use synthetic observations for
   repeatable tests. Keep Pi camera and Hailo imports inside Pi-specific code
@@ -125,6 +126,7 @@ robot_agent/
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
   pi_camera.py  headless rpicam-vid capture for Camera Module 3
+  neck.py       verified targets, local overrides and acknowledged UART commands
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
@@ -560,13 +562,40 @@ General conversation uses OpenAI. Natural-language tool calls may request only
 explicitly allowed actions, with arguments validated by the application; never execute
 arbitrary model text.
 
-Pi owns the application, camera/audio/display orchestration and SQLite. Arduino owns
-servo execution with calibrated bounds, speed limits, acknowledgements and defined
-link-loss behavior. Stop commands take priority over ongoing conversational work.
-Movement must not depend on a successful cloud response.
+Pi owns the application, camera, audio, displays, SQLite and target selection.
+A dedicated ESP32 controls both neck servos through a PCA9685. Movement
+does not depend on a successful chat response.
 
 Display and motion controllers react to application states without extra model calls.
 "Processing" means waiting for work to finish, not displaying hidden model reasoning.
+
+### Two-axis neck (#168)
+
+[Wiring, calibration, protocol and tests](docs/esp32-neck.md) cover the
+third ESP32. A blank `AGENT_NECK_PORT` disables the link. The Pi example
+reserves UART4 for the neck. Use a head-mounted unmirrored camera.
+
+- After verification the neck reads only the newest face box from
+  `FaceWatch`. It never opens a second camera, samples identity vectors or
+  calls SQLite. Each fresh frame permits one proportional correction per
+  axis outside a ±6% deadband. Missing, ambiguous or expired evidence,
+  speech interruption and encounter teardown halt movement.
+- Direct spoken directions override face focus for three seconds. Stop
+  cancels pending corrections and latches until an explicit resume or a
+  new verified encounter. Manual moves remain available. The chat model
+  cannot supply a motor command. Mouth playback and eye animations never
+  issue neck commands.
+- Hold the camera steady during an object burst. Only a wrist-associated
+  hand result can redirect the head. For two seconds at most, the existing
+  reader can refine that target on four more frames while the reply plays.
+  Require consistent hand, item and relative motion. Never reacquire a
+  missing item or replay geometry from conversation. Fresh face focus can
+  return after 2.5 seconds.
+- The ESP32 enforces calibration, travel and slew limits. ACK means accepted.
+  After 450 ms of silence it cancels the remaining slew and holds the last
+  pulse. Missing or mismatched ACK disables host movement until restart.
+  I²C faults disable the PWM outputs until controller reset. The mechanism
+  must tolerate loss of holding torque.
 
 ### Two GC9A01 eyes
 
@@ -704,7 +733,7 @@ never trigger a paid summary.
   separate spoken permission first.
 - Model output must never go directly to a shell, arbitrary network call or actuator.
   Tools and local actions use an allowlist, validated arguments and trusted application
-  context. Arduino enforces movement bounds and safe link-loss behavior independently.
+  context. The neck ESP32 independently enforces motion bounds and a link watchdog.
 - Before persisting transcripts, face data or other personal data, define who can read
   it, how long it is kept, and how it can be deleted.
 

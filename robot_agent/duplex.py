@@ -107,6 +107,7 @@ class Capture:
         self.closed = Event()
         self.active = Event()
         self.latest = self.active
+        self.transcribing = False
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
@@ -304,6 +305,7 @@ class DuplexVoice:
         self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
         self.controls: Callable[[bytes], str] | None = None
+        self.check_stop: Callable[[str], None] | None = None
         self.capture = capture
         self.player = player
         self.short_command = short_command
@@ -400,17 +402,30 @@ class DuplexVoice:
         if not standby:
             self.eyes(Eye.PROCESSING)
         overlap = doubtful or self.capture.gate.may_be_echo(self.capture.received)
-        if overlap or standby or (not prompt and self._collect_sample):
-            text = self.private_transcribe(pcm, prompt) if pcm else ""
-        elif recognize:
-            text = recognize(pcm)
-        else:
-            text = self.engine.transcribe_pcm(pcm, prompt)
+        private = overlap or standby or (not prompt and self._collect_sample)
+        text = self._transcribe(pcm, prompt, recognize, private, overlap)
         if self.capture.blocked():
             raise Interrupted
         if text:
             self._retain_sample(pcm, doubtful)
         return text, doubtful
+
+    def _transcribe(self, pcm, prompt, recognize, private, overlap) -> str:
+        """Hold tracking through local recognition, remote STT and fallback."""
+        self.capture.transcribing = True
+        try:
+            if private:
+                text = self.private_transcribe(pcm, prompt) if pcm else ""
+            elif recognize:
+                text = recognize(pcm)
+            else:
+                text = self.engine.transcribe_pcm(pcm, prompt)
+            if self.check_stop and text:
+                command = self.short_command(text, self.spoken) if overlap else text
+                self.check_stop(command)
+            return text
+        finally:
+            self.capture.transcribing = False
 
     def _retain_sample(self, pcm: bytes, doubtful: bool) -> None:
         # A long barge-in may have outlasted echo suppression but still
@@ -438,9 +453,13 @@ class DuplexVoice:
             return
         pcm, _ = item
         text = self.private_transcribe(pcm) if pcm else ""
-        self.heard = self.short_command(text, self.spoken)
-        if self.heard:
+        command = self.short_command(text, self.spoken)
+        if command:
             self.capture.stats.interruptions += 1
+            # Enrollment and consent discard pending replies on interruption.
+            if self.check_stop:
+                self.check_stop(command)
+            self.heard = command
             raise Interrupted
         self.capture.stats.false_pauses += 1
         gate = self.capture.gate

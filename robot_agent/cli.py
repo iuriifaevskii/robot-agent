@@ -36,6 +36,7 @@ from robot_agent.memory import (
     update_memory,
 )
 from robot_agent.mouth import mouth_playback, mouth_player
+from robot_agent.neck import neck_session
 from robot_agent.sessions import (
     create_session,
     list_sessions,
@@ -910,6 +911,11 @@ def _registered_voice(limits: ModelLimits) -> None:
         with (
             closing(connect(_database_path())) as store,
             _duplex(engine, device) as (voice, runner, aliases, idle),
+            neck_session(
+                os.getenv("AGENT_NECK_PORT", "").strip(),
+                (device, os.getenv("AGENT_EYES_PORT", "").strip()),
+                _report,
+            ) as neck_link,
         ):
             guarded = replace(
                 limits,
@@ -939,6 +945,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 confirmations=confirmations,
                 speaker_verification=speaker,
                 object_recognition=objects,
+                neck_link=neck_link,
                 speech=_speech_session(client, voice),
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:

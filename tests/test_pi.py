@@ -95,6 +95,7 @@ class PiLauncherTests(unittest.TestCase):
         calls = self.log.read_text()
         self.assertIn("/dev/ttyAMA0", result.stdout)
         self.assertIn("/dev/ttyAMA2", result.stdout)
+        self.assertIn("/dev/ttyAMA4", result.stdout)
         self.assertIn("wpctl status", calls)
         self.assertIn("-m scripts.check_audio", calls)
         self.assertIn("eval.voice_smoke --duplex", calls)

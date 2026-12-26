@@ -901,3 +901,46 @@ def test_voice_setup_cannot_be_redirected_to_a_memory_proposal(robot, monkeypatc
     assert robot.respond("Навчися впізнавати мій голос") == spoken.UNCLEAR_REQUEST
     robot.ask.assert_not_called()
     assert not facts(robot)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Не повертай голову ліворуч",
+        "Що означає «поверни голову вліво»?",
+        "Скажи: поверни голову вправо",
+        "Поверни голову на 90 градусів",
+        "Подивись ліворуч і вгору",
+    ],
+)
+def test_examples_negations_and_raw_angles_do_not_move_neck(dialog, text):
+    dialog.registered = True
+    dialog.neck = Mock()
+    dialog.respond(text)
+    dialog.neck.command.assert_not_called()
+    dialog.neck.stop.assert_not_called()
+
+
+def test_discuss_held_item_looks_first_then_shares_only_the_label(robot, monkeypatch):
+    requests = []
+
+    def reply(messages, _info):
+        requests.append(messages[-1].instructions)
+        return ModelResponse(parts=[TextPart("З нього можна дзвонити.")])
+
+    _use_model(monkeypatch, _LocalFunctionModel(reply))
+    assert robot.respond("Розкажи про те, що я тримаю.") == "З нього можна дзвонити."
+    robot.look.assert_called_once_with(True)
+    assert len(requests) == 1 and "category «телефон»" in requests[0]
+    assert robot.chat.store.turn_count(*robot.owner) == 0
+    robot.look.return_value = Observation("Покажи ще раз.")
+    question = "Давай поговоримо про предмет у мене в руках"
+    assert robot.respond(question) == "Покажи ще раз."
+    assert len(requests) == 1
+
+
+def test_offline_discussion_of_current_item_stays_local(dialog):
+    dialog.registered = True
+    dialog.look = Mock(return_value=Observation("Схоже, це книга.", "книга"))
+    assert dialog.respond("Поговорімо про річ, яку я тримаю") == "Схоже, це книга."
+    dialog.look.assert_called_once_with(True)

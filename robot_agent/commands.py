@@ -26,6 +26,8 @@ from robot_agent.memory import (
     save_memory,
     update_memory,
 )
+from robot_agent.neck import UNAVAILABLE as NECK_UNAVAILABLE
+from robot_agent.neck import Neck
 from robot_agent.objects import Observation
 from robot_agent.objects_runtime import UNAVAILABLE
 from robot_agent.sessions import (
@@ -40,9 +42,11 @@ from robot_agent.voice_tools import (
     ObjectQuestion,
     allow_visual_proposal,
     direct_request,
+    discuss_held_item,
     enrollment_request,
     hand_request,
     named_object_fact,
+    neck_action,
     normalize,
     object_question,
     profile_command,
@@ -217,6 +221,7 @@ class Conversation:
     choice_context: tuple = ()
     expires: float = 0
     registered: bool = False
+    neck: Neck | None = field(default=None, repr=False)
     enroll_voice: Callable[[], str] | None = field(default=None, repr=False)
     offer_voice_enrollment: bool = False
     enrollment_reply: bool = field(default=False, init=False)
@@ -247,12 +252,17 @@ class Conversation:
             return None
         direct = not short_answer and direct_request(text)
         if direct and (result := shortcut(text)):
-            if result.name == "request_voice_enrollment":
-                return self._enroll()
-            return self._finish(result, text, explicit=True)
+            return self._shortcut(result, text)
         if self.registered or self.look:
             return self._registered_turn(text, previous)
         return self._finish(self._converse(text), text)
+
+    def _shortcut(self, result: Command, text: str) -> str | None:
+        if self.neck and result.name == "stop_speech":
+            self.neck.stop()
+        if result.name == "request_voice_enrollment":
+            return self._enroll()
+        return self._finish(result, text, explicit=True)
 
     def _enroll(self) -> str:
         self.reset()
@@ -262,6 +272,17 @@ class Conversation:
         return self.enroll_voice()
 
     def _registered_turn(self, text: str, previous: RecentObject | None) -> str | None:
+        if self.registered and (action := neck_action(text)):
+            return self.neck.command(action) if self.neck else NECK_UNAVAILABLE
+        if discuss_held_item(text):
+            answer = self._observe(True)
+            fresh = self.object_followup
+            if fresh and fresh.available() and not self.chat.missing_config:
+                return self._discuss(text, fresh)
+            return answer
+        return self._visual_turn(text, previous)
+
+    def _visual_turn(self, text: str, previous: RecentObject | None) -> str | None:
         if previous and (previous.owner != self.owner or not self.look):
             previous = None
         if normalize(text) in {"що ти щойно бачив", "що ти щойно побачив"}:
@@ -707,7 +728,9 @@ class Conversation:
             return f"{spoken.NO_DRAFT} Повтори, будь ласка, свій запит."
         if enrollment_request(draft):
             return "Для реєстрації голосу попроси мене про це ще раз."
-        if self.registered and (object_question(draft) or showing_now(draft)):
+        if self.registered and (
+            object_question(draft) or showing_now(draft) or discuss_held_item(draft)
+        ):
             return "Покажи предмет і запитай ще раз, будь ласка."
         result = self._converse(draft)
         self.limits.check_active()
