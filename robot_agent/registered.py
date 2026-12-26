@@ -20,7 +20,7 @@ from robot_agent.interrupt import Interrupted
 from robot_agent.objects_runtime import ObjectReader
 from robot_agent.speaker_enrollment import CODE_REPLY, Enrollment, confirms
 from robot_agent.speech_session import SpeechSession
-from robot_agent.spoken import STANDBY, approves
+from robot_agent.spoken import STANDBY, STT_FAILED, approves
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.voice import SpeechTooLong, TranscriptionError
 from robot_agent.voice_loop import (
@@ -324,7 +324,7 @@ class RegisteredVoice:
         except onboarding.EnrollmentStopped as exc:
             notice = str(exc)
         except (SpeechTooLong, TranscriptionError):
-            notice = "Не вдалося розібрати мовлення. Поклич мене ще раз."
+            notice = STT_FAILED
         except (PreviewError, StorageError, Interrupted):
             notice = REFUSAL
         finally:
