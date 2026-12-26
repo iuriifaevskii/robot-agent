@@ -45,6 +45,8 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_DB_PATH",
         "AGENT_MOUTH_PORT",
         "AGENT_EYES_PORT",
+        "AGENT_NECK_PORT",
+        "AGENT_CAMERA_INDEX",
         "AGENT_REPLY_LANGUAGE",
         "AGENT_STYLE_FILE",
     ):

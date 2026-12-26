@@ -5,14 +5,14 @@ import os
 import sys
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import monotonic
 
 from robot_agent.face_watch import FRAME_MAX_AGE, FaceWatch
 from robot_agent.interrupt import Interrupted
-from robot_agent.objects import BURST, Box, Observation, Scene, decide
+from robot_agent.objects import BURST, Box, Observation, Scene, continue_glance, decide
 
 # Share a single sequential inference with one helper on multi-core Macs.
 CPU_THREADS = 2 if sys.platform == "darwin" and (os.cpu_count() or 1) >= 3 else 1
@@ -29,6 +29,12 @@ UNAVAILABLE = "Локальне розпізнавання предметів з
 _TOO_SLOW = Observation("Забракло часу роздивитися предмет. Запитай ще раз.")
 _TIMEOUT = 3.5
 _POLL = 0.02
+_GLANCE_FRAMES = 4
+_GLANCE_SECONDS = 2.0
+
+
+def _recent(stamp: float) -> bool:
+    return 0 <= monotonic() - stamp < FRAME_MAX_AGE
 
 
 def verified_bytes(path: Path, expected: str) -> bytes:
@@ -122,6 +128,8 @@ class _Request:
                 return _TOO_SLOW
             if self.answer is None:
                 raise Interrupted
+            if self.answer.target and not _recent(self.answer.target[0]):
+                return _TOO_SLOW
             return self.answer
         finally:
             # Native work may drain but can never supply a later answer.
@@ -160,22 +168,23 @@ class ObjectReader:
         scenes = []
         for _ in range(BURST):
             check()
-            scenes.append(self._scene(watch, held, request, check))
+            scenes.append(self._scene(watch, held, request.cancelled))
         return decide(scenes, held=held)
 
-    def _scene(self, watch, held, request, check):
+    def _scene(self, watch, held, cancelled):
         after = monotonic()
-        stamp, image, face = watch.next_frame(after, request.cancelled)
+        stamp, image, face = watch.next_frame(after, cancelled)
 
         def fresh():
-            check()
-            if stamp <= after or monotonic() - stamp >= FRAME_MAX_AGE:
+            if cancelled() or not watch.valid():
+                raise Interrupted
+            if stamp <= after or not _recent(stamp):
                 raise TimeoutError
 
         fresh()
         scene = self._models.observe(image, face, held, fresh)
         fresh()
-        return scene
+        return replace(scene, stamp=stamp)
 
     def _work(self, watch: FaceWatch, held: bool, request: _Request) -> None:
         try:
@@ -216,3 +225,54 @@ class ObjectReader:
             self._busy.release()
             return Observation(UNAVAILABLE)
         return request.wait(watch, check_active, cue)
+
+    def glance(
+        self,
+        watch: FaceWatch,
+        observation: Observation,
+        cancelled: Callable[[], bool],
+        update: Callable[[tuple[float, Box]], None],
+    ) -> None:
+        """Briefly refine one held target without delaying the voice loop."""
+        owner = watch.owner
+        deadline = monotonic() + _GLANCE_SECONDS
+
+        def stopped():
+            return (
+                monotonic() >= deadline
+                or watch.owner != owner
+                or not watch.valid()
+                or cancelled()
+            )
+
+        if not owner or not observation.grip or not observation.target:
+            return
+        if self._models is None or not self._busy.acquire(blocking=False):
+            return
+        try:
+            Thread(
+                target=self._refine,
+                args=(watch, observation, stopped, update),
+                name="object-glance",
+                daemon=True,
+            ).start()
+        except RuntimeError:
+            self._busy.release()
+
+    def _refine(self, watch, current, stopped, update):
+        try:
+            for _ in range(_GLANCE_FRAMES):
+                if stopped() or not _recent(current.target[0]):
+                    return
+                scene = self._scene(watch, True, stopped)
+                if scene.stamp - current.target[0] >= FRAME_MAX_AGE:
+                    return
+                current = continue_glance(current, scene)
+                if not current or stopped() or not _recent(current.target[0]):
+                    return
+                update(current.target)
+        except (Interrupted, ImportError, OSError, ValueError):
+            # Optional refinements stop on the first failure, without a retry.
+            return
+        finally:
+            self._busy.release()

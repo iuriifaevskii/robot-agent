@@ -36,6 +36,7 @@ from robot_agent.memory import (
     update_memory,
 )
 from robot_agent.mouth import mouth_playback, mouth_player
+from robot_agent.neck import neck_session
 from robot_agent.sessions import (
     create_session,
     list_sessions,
@@ -829,7 +830,9 @@ def _registered_voice(limits: ModelLimits) -> None:
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
     speaker = _flag("AGENT_SPEAKER_VERIFICATION", default=1)
     objects = _flag("AGENT_OBJECT_RECOGNITION", default=1)
-    index = _parse_limit(_LimitSpec("AGENT_CAMERA_INDEX", 0, 0, None, "non-negative"))
+    index = _parse_limit(
+        _LimitSpec("AGENT_CAMERA_INDEX", 0, -1, None, "-1 or a nonnegative index")
+    )
     device = os.getenv("AGENT_MOUTH_PORT", "").strip()
     settings = _chat_settings()
     try:
@@ -839,6 +842,11 @@ def _registered_voice(limits: ModelLimits) -> None:
         with (
             closing(connect(_database_path())) as store,
             _duplex(engine, device) as (voice, runner, aliases, idle),
+            neck_session(
+                os.getenv("AGENT_NECK_PORT", "").strip(),
+                (device, os.getenv("AGENT_EYES_PORT", "").strip()),
+                _report,
+            ) as neck_link,
         ):
             guarded = replace(
                 limits,
@@ -866,6 +874,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 index,
                 speaker_verification=speaker,
                 object_recognition=objects,
+                neck_link=neck_link,
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

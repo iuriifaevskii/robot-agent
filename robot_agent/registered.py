@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from importlib import import_module
@@ -17,6 +17,7 @@ from robot_agent.face_watch import FaceWatch
 from robot_agent.greeting import greeting
 from robot_agent.identity import UserProfile, find_profile
 from robot_agent.interrupt import Interrupted
+from robot_agent.neck import Link, Neck
 from robot_agent.objects_runtime import ObjectReader
 from robot_agent.speaker_enrollment import CODE_REPLY, Enrollment, confirms
 from robot_agent.spoken import STANDBY, approves
@@ -232,6 +233,7 @@ class RegisteredVoice:
     usage_untrusted: bool = False
     speaker_verification: bool = field(default=True, kw_only=True)
     object_recognition: bool = field(default=True, kw_only=True)
+    neck_link: Link | None = field(default=None, kw_only=True, repr=False)
     _model: "SpeakerModel | None" = field(init=False, default=None, repr=False)
     _objects: ObjectReader = field(init=False, default_factory=ObjectReader, repr=False)
 
@@ -342,7 +344,8 @@ class RegisteredVoice:
             return "Перевірка голосу недоступна. Перевір налаштування."
         if access.owner is None or access.owner != loop.dialog.chat.user_id:
             raise Interrupted
-        setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS)
+        stop = loop.dialog.neck.stop if loop.dialog.neck else None
+        setup = Enrollment(self.voice, access.check, CONFIRM_SECONDS, stop)
         try:
             if not setup.consents():
                 return "Добре, голос не зберігаю. Можемо далі розмовляти."
@@ -407,8 +410,6 @@ class RegisteredVoice:
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
         dialog.registered = True
-        if self.object_recognition and self._objects.available():
-            dialog.look = partial(self._look, access)
         dialog.chat.usage_untrusted = self.usage_untrusted
         loop = VoiceLoop(self.voice, dialog, lambda _: None)
         loop.aliases = aliases
@@ -423,17 +424,27 @@ class RegisteredVoice:
         loop.pending = request or None
         welcome = greeting(self.store, profile, request=request)
         self.voice.eyes(Eye.HAPPY)
-        try:
-            offer = owner is None and dialog.offer_voice_enrollment
-            self._active(access, loop, welcome, idle, offer=offer)
-        finally:
-            dialog.enroll_voice = None
-            dialog.reset()
-            # A failed usage write must block paid calls until process restart.
-            self.usage_untrusted = dialog.chat.usage_untrusted
+        offer = owner is None and dialog.offer_voice_enrollment
+        with self._neck(access) as neck:
+            try:
+                dialog.neck = neck
+                if self.object_recognition and self._objects.available():
+                    dialog.look = partial(self._look, access, neck)
+                self._active(access, loop, welcome, idle, offer=offer)
+            finally:
+                dialog.neck = dialog.look = None
+                dialog.enroll_voice = None
+                dialog.reset()
+                # A failed usage write must block paid calls until process restart.
+                self.usage_untrusted = dialog.chat.usage_untrusted
         return dialog.done
 
-    def _look(self, access: _Access, held: bool) -> "Observation":
+    def _neck(self, access: _Access):
+        if self.neck_link is None:
+            return nullcontext()
+        return Neck(self.neck_link, access.watch, self.voice.capture)
+
+    def _look(self, access: _Access, neck: Neck | None, held: bool) -> "Observation":
         access.check()
 
         def check_active():
@@ -446,7 +457,13 @@ class RegisteredVoice:
         def cue():
             self.voice.speak("Повільно посунь руку разом із предметом.")
 
-        return self._objects.ask(access.watch, held, check_active, cue)
+        with neck.still() if neck else nullcontext():
+            result = self._objects.ask(access.watch, held, check_active, cue)
+            if neck and held and result.target:
+                check_active()
+                access.check()
+                neck.glance(self._objects, result)
+            return result
 
     def _active(
         self, access: _Access, loop: VoiceLoop, welcome: str, idle: int, *, offer: bool
@@ -463,6 +480,8 @@ class RegisteredVoice:
                 else:
                     loop.step(idle)
             except _Stop:
+                if loop.dialog.neck:
+                    loop.dialog.neck.stop()
                 loop.pending = None
                 loop.dialog.verbs = ""
                 loop.dialog.object_followup = None

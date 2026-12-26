@@ -817,3 +817,21 @@ def test_voice_setup_cannot_be_redirected_to_a_memory_proposal(robot, monkeypatc
     assert robot.respond("Навчися впізнавати мій голос") == spoken.UNCLEAR_REQUEST
     robot.ask.assert_not_called()
     assert not facts(robot)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Не повертай голову ліворуч",
+        "Що означає «поверни голову вліво»?",
+        "Скажи: поверни голову вправо",
+        "Поверни голову на 90 градусів",
+        "Подивись ліворуч і вгору",
+    ],
+)
+def test_examples_negations_and_raw_angles_do_not_move_neck(dialog, text):
+    dialog.registered = True
+    dialog.neck = Mock()
+    dialog.respond(text)
+    dialog.neck.command.assert_not_called()
+    dialog.neck.stop.assert_not_called()

@@ -119,6 +119,40 @@ def normalize(text: str) -> str:
     return " ".join(folded.split()).strip(" .!?,…")
 
 
+_DIRECTIONS = {
+    "left": ("ліворуч", "наліво", "вліво", "в ліво", "уліво"),
+    "right": ("праворуч", "направо", "вправо", "в право", "управо"),
+    "up": ("вгору", "вверх", "в верх", "в гору", "угору", "наверх"),
+    "down": ("вниз", "в низ", "униз", "донизу"),
+    "center": ("прямо", "вперед", "по центру", "в центр", "у центр"),
+    "follow": ("на мене", "мені в очі"),
+}
+
+
+def neck_action(text: str) -> str | None:
+    """Only standalone user imperatives can move the neck."""
+    phrase = " ".join(normalize(text).replace(",", " ").split())
+    phrase = phrase.removeprefix("будь ласка ").removesuffix(" будь ласка")
+    if phrase in {"стеж за мною", "слідкуй за мною", "стеж за мною далі"}:
+        return "follow"
+    if phrase in {"підніми голову", "підійми голову"}:
+        return "up"
+    if phrase in {"опусти голову", "нахили голову"}:
+        return "down"
+    if phrase in {"вирівняй голову", "відцентруй голову"}:
+        return "center"
+    direction = re.fullmatch(
+        r"(?:поверни(?: голову|сь|ся)?|нахили голову|(?:по)?диви(?:сь|ся)|"
+        r"поглянь|глянь)(?: трохи| трішки)? (.+)",
+        phrase,
+    )
+    if direction:
+        for action, words in _DIRECTIONS.items():
+            if direction[1] in words:
+                return action
+    return None
+
+
 @dataclass(frozen=True)
 class ObjectQuestion:
     held: bool | None  # None repeats the previous question with a new observation.
@@ -130,6 +164,14 @@ def object_question(text: str) -> ObjectQuestion | None:
     phrase = " ".join(normalize(text).replace(",", " ").split())
     if phrase in {"а зараз", "а тепер", "а зараз подивись ще раз будь ласка"}:
         return ObjectQuestion(None)
+    if re.fullmatch(
+        r"(?:будь ласка )?(?:подиви(?:сь|ся)|поглянь|глянь|диви(?:сь|ся)) на "
+        r"(?:(?:предмет|те) (?:що|який) я тримаю(?: [ву] ру(?:ці|ках))?|"
+        r"(?:предмет |те що )?"
+        r"(?:[ву] мене )?[ву] (?:моїй )?ру(?:ці|ках))(?: будь ласка)?",
+        phrase,
+    ):
+        return ObjectQuestion(True)
     phrase = re.sub(r"^а (?:зараз )?", "", phrase)
     phrase = re.sub(r"^(?:скажи |підкажи |подивись )?(?:будь ласка )?", "", phrase)
     phrase = phrase.removesuffix(" будь ласка")
@@ -283,6 +325,10 @@ _SHORTCUTS = {
     "stop_speech": (
         "стоп",
         "стій",
+        "зупини рух",
+        "зупини голову",
+        "зупини рух голови",
+        "припини стеження",
         "зупинись",
         "зупинися",
         "замовкни",

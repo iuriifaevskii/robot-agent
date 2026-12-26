@@ -76,6 +76,7 @@ class Enrollment:
     voice: "DuplexVoice"
     verify: Callable[[], None]
     confirm_seconds: int
+    stop_motion: Callable[[], None] | None = None
 
     def check(self) -> None:
         self.verify()
@@ -89,6 +90,12 @@ class Enrollment:
         after = monotonic()
         text = self.voice.listen_for_check(seconds).strip()
         pcm = self.voice.take_sample()
+        if self.stop_motion:
+            from robot_agent.voice_tools import shortcut
+
+            if (command := shortcut(text)) and command.name == "stop_speech":
+                self.stop_motion()
+                raise Cancelled
         self.check()
         if (
             not pcm

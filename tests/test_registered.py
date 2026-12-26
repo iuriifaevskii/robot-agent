@@ -25,7 +25,7 @@ from robot_agent.eyes import Eye
 from robot_agent.face_store import FaceVault
 from robot_agent.faces import DIMENSION, PIPELINE, SAMPLES
 from robot_agent.interrupt import Interrupted
-from robot_agent.objects import Observation
+from robot_agent.objects import Box, Observation
 from robot_agent.speaker_store import SpeakerVault
 from robot_agent.spoken import NO_FACTS, STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
@@ -128,6 +128,7 @@ def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explic
         ("AGENT_FACE_RECOGNITION", "0"),
         ("AGENT_SPEAKER_VERIFICATION", "yes"),
         ("AGENT_OBJECT_RECOGNITION", "2"),
+        ("AGENT_CAMERA_INDEX", "-2"),
     ],
 )
 def test_bad_robot_settings_never_open_a_session(monkeypatch, setting, value, capsys):
@@ -874,4 +875,83 @@ def test_late_samples_never_reach_chat(devices, setup_voice, monkeypatch):
     assert devices.store.turn_count(owner, session) == 0
     assert devices.store.load_draft(owner, session) is None
     setup_voice.return_value.sample.assert_not_called()
+    devices.provider.assert_not_called()
+
+
+def test_robot_local_neck_commands_before_chat_and_silent_stop(devices, monkeypatch):
+    devices.known()
+    monkeypatch.setenv("AGENT_CAMERA_INDEX", "-1")
+    monkeypatch.setenv("AGENT_NECK_PORT", "/dev/ttyAMA4")
+    link = Mock(failed=False, sent=time.monotonic())
+    devices.watch.neck_target.side_effect = lambda: (
+        time.monotonic(),
+        Box(0.4, 0.4, 0.6, 0.6),
+    )
+    connect_neck = Mock(return_value=nullcontext(link))
+    monkeypatch.setattr(cli, "neck_session", connect_neck)
+    devices.run(
+        "Робот, поверни голову в ліво.",
+        "Подивись праворуч, будь ласка.",
+        "Підніми голову",
+        "Подивися вниз",
+        "Дивись прямо",
+        "Стоп!",
+        "Поглянь на мене",
+        "",
+    )
+    assert devices.camera.call_args.args[0] == -1
+    assert connect_neck.call_args.args[0] == "/dev/ttyAMA4"
+    actions = [c.args for c in link.send.call_args_list if c.args != ("H",)]
+    assert actions == [
+        ("M", -100, 0),
+        ("M", 100, 0),
+        ("M", 0, -100),
+        ("M", 0, 100),
+        ("C",),
+        ("S",),
+        ("S",),
+        ("S",),
+    ]
+    devices.provider.assert_not_called()
+
+
+def test_disabled_neck_stays_local_and_hand_request_uses_pose(devices, monkeypatch):
+    devices.known()
+    look = Mock(return_value=Observation("телефон", "телефон"))
+    monkeypatch.setattr(registered.ObjectReader, "ask", look)
+    devices.run("Робот, подивись вгору", "Поглянь на те, що я тримаю", "")
+    assert "недоступне" in devices.spoken[0]
+    assert look.call_args.args[:2] == (devices.watch, True)
+    devices.provider.assert_not_called()
+
+
+def test_unverified_stop_halts_neck(devices, enrolled, monkeypatch):
+    link = Mock(failed=False, sent=time.monotonic())
+    devices.watch.neck_target.return_value = (time.monotonic(), Box(0.4, 0.4, 0.6, 0.6))
+    monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(link))
+    devices.run(("Робот, поверни голову ліворуч", b"owner"), ("Зупини рух", None), "")
+    actions = [c.args for c in link.send.call_args_list if c.args != ("H",)]
+    assert actions == [("M", -100, 0), ("S",), ("S",)]
+    devices.provider.assert_not_called()
+
+
+def test_only_verified_hand_geometry_drives_a_glance(devices, monkeypatch):
+    devices.known()
+    link = Mock(failed=False, sent=time.monotonic())
+    devices.watch.neck_target.side_effect = lambda: (
+        time.monotonic(),
+        Box(0.4, 0.4, 0.6, 0.6),
+    )
+    monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(link))
+
+    def observe(_reader, watch, held, check, cue):
+        check()
+        target = (time.monotonic(), Box(0.4, 0.8, 0.6, 0.9)) if held else None
+        return Observation("книга", "книга", target)
+
+    monkeypatch.setattr(registered.ObjectReader, "ask", observe)
+    devices.run("Робот, що це?", "Що в мене в руках?", "")
+    moves = [c.args for c in link.send.call_args_list if c.args[0] == "M"]
+    assert moves == [("M", 0, 100)]
+    assert devices.spoken == ["книга", "книга", STANDBY]
     devices.provider.assert_not_called()

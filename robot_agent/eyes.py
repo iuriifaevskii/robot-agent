@@ -29,7 +29,7 @@ def ignore_eyes(_state: Eye) -> None:
     pass
 
 
-def _port_id(device: str) -> str:
+def port_id(device: str) -> str:
     # Linux serial/by-id links and macOS call-in/call-out pairs can alias.
     return os.path.realpath(device).replace("/dev/tty.", "/dev/cu.", 1)
 
@@ -78,7 +78,7 @@ class _Display:
         warned = False
         while not self.closed.is_set():
             try:
-                if mouth and _port_id(device) == _port_id(mouth):
+                if mouth and port_id(device) == port_id(mouth):
                     raise OSError("AGENT_EYES_PORT and AGENT_MOUTH_PORT must differ")
                 with closing(
                     serial.Serial(device, baudrate=115200, timeout=0, write_timeout=0.1)

@@ -82,6 +82,7 @@ class Capture:
         self.closed = Event()
         self.active = Event()
         self.latest = self.active
+        self.transcribing = False
         self.segmenter = Segmenter(config, score, self._onset)
         self.started = 0.0
         self.received = 0.0
@@ -297,7 +298,11 @@ class DuplexVoice:
                 raise SpeechTooLong("Speech exceeded the capture limit.")
             if not standby:
                 self.eyes(Eye.PROCESSING)
-            text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+            self.capture.transcribing = True
+            try:
+                text = self.engine.transcribe_pcm(pcm, prompt) if pcm else ""
+            finally:
+                self.capture.transcribing = False
             if self.capture.blocked():
                 raise Interrupted
             if doubtful:

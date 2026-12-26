@@ -1,9 +1,10 @@
-name: Mouth and eye firmware
+name: Mouth, eye and neck firmware
 on:
   pull_request:
     paths:
       - firmware/robot_mouth/**
       - firmware/robot_eyes/**
+      - firmware/robot_neck/**
       - tests/firmware/**
       - .github/workflows/mouth-firmware.yml
 
@@ -28,6 +29,10 @@ jobs:
         run: |
           c++ -std=c++11 -Wall -Wextra -Werror firmware/robot_eyes/test/eyes.cpp -o "$RUNNER_TEMP/eyes-test"
           "$RUNNER_TEMP/eyes-test"
+      - name: Check neck framing, calibration, PWM and stop behaviour
+        run: |
+          c++ -std=c++11 -Wall -Wextra -Werror -Ifirmware/robot_neck/test firmware/robot_neck/test/neck.cpp -o "$RUNNER_TEMP/neck-test"
+          "$RUNNER_TEMP/neck-test"
       - uses: arduino/setup-arduino-cli@v2
       - name: Compile the sketch for Uno R3 and ESP32
         run: |
@@ -37,6 +42,7 @@ jobs:
           arduino-cli core install esp32:esp32@3.3.13
           arduino-cli compile --fqbn arduino:avr:uno firmware/robot_mouth
           arduino-cli compile --fqbn esp32:esp32:esp32 firmware/robot_mouth
+          arduino-cli compile --fqbn esp32:esp32:esp32 firmware/robot_neck
       - name: Compile the dedicated ESP32 eye sketch
         run: |
           arduino-cli lib install "Adafruit GC9A01A@1.2.0"

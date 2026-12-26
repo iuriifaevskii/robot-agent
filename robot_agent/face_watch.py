@@ -22,6 +22,7 @@ from robot_agent.faces import (
 from robot_agent.interrupt import Interrupted
 from robot_agent.objects import Box
 
+PICAMERA2 = -1
 _INTERVAL = 0.2
 FRAME_MAX_AGE = 0.75
 _START_TIMEOUT = 8.0
@@ -35,13 +36,11 @@ class _FrameRequest:
     after: float
     result: tuple[float, object, Box] | None = None
 
-    def offer(self, stamp, image, row):
-        if stamp <= self.after:
-            return
-        height, width = image.shape[:2]
-        x, y, w, h = map(float, row[:4])
-        face = Box(x / width, y / height, (x + w) / width, (y + h) / height)
-        self.result = stamp, image, face
+
+def _face_box(image, row) -> Box:
+    height, width = image.shape[:2]
+    x, y, w, h = map(float, row[:4])
+    return Box(x / width, y / height, (x + w) / width, (y + h) / height)
 
 
 def _near_known(vector: Vector, known: dict[str, Vector]) -> bool:
@@ -61,6 +60,7 @@ class FaceWatch:
         self._until = 0.0
         self._lost: float | None = None
         self._request: _FrameRequest | None = None
+        self._target: tuple[float, Box] | None = None
         self._changed = Condition()
         self._stop = Event()
         self._worker = Thread(target=self._run, name="face-watch", daemon=True)
@@ -91,6 +91,13 @@ class FaceWatch:
     def valid(self) -> bool:
         """Audio callbacks must never wait on camera I/O, inference or locks."""
         return not self._stop.is_set() and monotonic() < self._until
+
+    def neck_target(self) -> tuple[float, Box] | None:
+        """Read the verified owner's latest position without waiting for a frame."""
+        target = self._target
+        if target is None or self.owner is None or not self.valid():
+            return None
+        return target if monotonic() < target[0] + FRAME_MAX_AGE else None
 
     def next_frame(
         self, after: float, cancelled: Callable[[], bool]
@@ -170,6 +177,7 @@ class FaceWatch:
     def _pause(self, stamp: float) -> float:
         if self._lost is None:
             self._request = None
+            self._target = None
             self._lost = stamp
             self._until = 0.0
             self._recent.clear()
@@ -262,6 +270,9 @@ class FaceWatch:
 
         try:
             model = FaceModel(cv2)
+            if self._index == PICAMERA2:
+                self._capture_pi(model)
+                return
             camera = cv2.VideoCapture(self._index)
             try:
                 self._read(camera, model)
@@ -270,6 +281,19 @@ class FaceWatch:
                 camera.release()
         except cv2.error as exc:
             raise PreviewError("The local camera is unavailable.") from exc
+
+    def _capture_pi(self, model):
+        from robot_agent import pi_camera
+
+        with pi_camera.stream() as channel:
+            try:
+                while not self._stop.is_set():
+                    stamp = monotonic()
+                    frame = pi_camera.read_frame(channel, stamp + FRAME_MAX_AGE)
+                    self._process(frame, stamp, model)
+                    self._stop.wait(max(0, stamp + _INTERVAL - monotonic()))
+            finally:
+                self._stop.set()
 
     def _read(self, camera, model):
         due = 0.0
@@ -281,12 +305,18 @@ class FaceWatch:
             if stamp < due:
                 continue
             due = stamp + _INTERVAL
-            image, rows = model.observe(frame)
-            if len(rows) > 1 and self._anchor is None:
-                raise PreviewError("Multiple faces.")
-            vector = model.feature(image, rows[0]) if len(rows) == 1 else None
-            with self._changed:
-                self._observe(vector, stamp)
-                if self._request is not None and self.valid():
-                    self._request.offer(stamp, image, rows[0])
-                self._changed.notify_all()
+            self._process(frame, stamp, model)
+
+    def _process(self, frame, stamp, model):
+        image, rows = model.observe(frame)
+        if len(rows) > 1 and self._anchor is None:
+            raise PreviewError("Multiple faces.")
+        vector = model.feature(image, rows[0]) if len(rows) == 1 else None
+        with self._changed:
+            self._observe(vector, stamp)
+            if self.owner is not None and self.valid():
+                face = _face_box(image, rows[0])
+                self._target = stamp, face
+                if self._request is not None and stamp > self._request.after:
+                    self._request.result = stamp, image, face
+            self._changed.notify_all()

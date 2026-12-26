@@ -67,6 +67,8 @@ def short_command(text: str, spoken: str, aliases: str) -> str:
     command = shortcut(words[-1])
     if len(words) <= MAX_STOP_WORDS and command and command.name == "stop_speech":
         phrase = result = normalize(words[-1])
+    elif (control := shortcut(text)) and control.name == "stop_speech":
+        phrase = result = normalize(text)
     elif wake_request(text, aliases) is not None:
         phrase, result = normalize(text), text
     else:
