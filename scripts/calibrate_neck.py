@@ -191,7 +191,7 @@ class Bench:
         if self.state.mode:
             print("Діапазон уже задано. Введи c.")
         elif not re.fullmatch(r"[1-9][0-9]|100", value):
-            print("Введи begin або begin 50. Допустимий півхід 10…100 мкс.")
+            print("Допустимий півхід 10…100 мкс. Наприклад, введи begin 50.")
         else:
             self.change("T", int(value))
 

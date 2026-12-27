@@ -252,7 +252,10 @@ void testIsolationAndHandover() {
   assert(exchange(Serial, "B 1 R -1 -1\nB 3 Q 0 0\n") == "E 1\nE 3\n");
   assert(exchange(Serial, "B 2 R 0 0\nN 2 R -1 -1\nB 2 V 0 0\n") == "");
   assert(owner == &Serial && oeHigh && active.valid());
-  assert(exchange(Serial, "B 2 Q 0 0\n") == "A 2\n");
+  // Neither a buffered robot handshake nor a partial one may outlive the bench.
+  Serial2.input = "N 20 S 0 0\nN 21 M 0 100\nN 22 S";
+  assert(exchange(Serial, "B 2 Q 0 0\nN 23 S 0 0\n") == "A 2\n");
+  send(" 0 0\n", "");
   assert(!owner && oeHigh);
   send("N 3 M 0 50\nN 4 S 0 0\nN 5 C 0 0\n", "E 3\nA 4\nA 5\n");
   assert(owner == &Serial2);

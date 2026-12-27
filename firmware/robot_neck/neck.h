@@ -47,6 +47,7 @@ class Reader {
   char line[25];  // "N 2147483647 M -100 -100" and NUL
   uint8_t length = 0;
   bool discard = false;
+  int buffered = 0;
   uint32_t start = 0;
 
   static bool number(const char *&p, uint32_t limit, uint32_t &value) {
@@ -95,7 +96,16 @@ class Reader {
  public:
   bool bench() const { return line[0] == 'B'; }
 
+  void discardPending(int count) {
+    buffered = count;
+    if (length) discard = true;
+  }
+
   bool feed(char c, uint32_t now, Command &cmd) {
+    if (buffered > 0) {
+      --buffered;
+      discard = true;  // Discard an incomplete tail through its next newline.
+    }
     if (!length) start = now;
     if (now - start >= 50) discard = true;
     if (c == '\n') {

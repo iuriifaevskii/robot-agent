@@ -200,7 +200,14 @@ bool dispatch(HardwareSerial &port, bool bench, const neck::Command &cmd) {
   }
   // Only an accepted O or calibrated S can acquire an unowned controller.
   // Expiring the watchdog holds position. It never transfers ownership.
-  owner = cmd.op == 'Q' ? nullptr : &port;
+  if (cmd.op == 'Q') {
+    // A handover requires a fresh handshake, never one queued before release.
+    usbReader.discardPending(Serial.available());
+    piReader.discardPending(Serial2.available());
+    owner = nullptr;
+  } else {
+    owner = &port;
+  }
   return true;
 }
 
