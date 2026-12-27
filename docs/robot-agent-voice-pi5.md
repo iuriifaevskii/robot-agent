@@ -42,7 +42,6 @@ AGENT_CAMERA_BACKEND=auto
 AGENT_CAMERA_INDEX=0
 AGENT_STT_PROVIDER=openai
 AGENT_STT_LANGUAGE=uk
-AGENT_LOCAL_CONTROLS=1
 ```
 
 For [cloud recognition](registered-voice.md#optional-cloud-recognition),
@@ -73,10 +72,8 @@ audio and dialout access and enables [user lingering](https://www.freedesktop.or
 
 Robot mode adds headless OpenCV, cryptography, YuNet, SFace and membership
 in the `video` group. For `auto` or `rpicam`, setup installs the camera
-tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. With the Ukrainian
-settings above, setup tries to install Vosk and its default model for both
-local and cloud STT. If you set a custom `AGENT_CONTROLS_MODEL` path,
-supply the model yourself.
+tools (`rpicam-apps-lite`) if `rpicam-vid` is missing. All speech providers
+use the same local Whisper installation for wake and private prompts.
 
 [Speaker verification](local-speaker.md) and [object detection](local-objects.md)
 need separate optional models. Stop the Pi service before adding them in the
@@ -151,8 +148,10 @@ If audio goes to HDMI, use `wpctl status` and then `wpctl set-default ID`
 for the desired sink and source. Restart the service. Foreground mode
 shows transcripts. The service keeps CLI output out of the journal. Check
 service events with `journalctl --user -u robot-agent.service -b`.
-The smoke test uses generated
-audio. Verify physical input and output with the spoken test above.
+The macOS and Linux ARM64 checks run `eval.voice_smoke --duplex` with
+generated Ukrainian audio. The ARM64 job uses the Pi speech installer.
+Verify the physical Pi microphone, speakers, camera and boot service with
+the steps above.
 
 ## Manual setup
 
@@ -353,9 +352,8 @@ curl -fL --retry 3 -o .voice-models/silero_vad.onnx \
 python -m eval.voice_smoke --duplex
 ```
 
-For Ukrainian [local controls](registered-voice.md#use-a-small-ukrainian-recognizer-for-local-controls)
-on Mac or a manual Pi install, run `bash scripts/setup-controls.sh` once
-from the project root. Then launch ordinary hands-free voice.
+Whisper handles [local recognition](registered-voice.md#local-recognition-on-both-platforms)
+on Mac and Pi. Start an ordinary hands-free conversation with the venv active.
 
 ```bash
 AGENT_HANDS_FREE=1 python -m robot_agent --voice
@@ -369,24 +367,22 @@ Restart with `AGENT_HANDS_FREE=0` to recover Enter mode.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `AGENT_HANDS_FREE` | `0` | Set to `1` for wake-up and hands-free follow-ups. |
-| `AGENT_LOCAL_CONTROLS` | `1` | Use installed Ukrainian controls for wake and private prompts in both hands-free modes. Set to `0` to disable. |
 | `AGENT_WAKE_WORDS` | `Robot,Робот,Робут,Роботе` | Comma-separated addresses matched only at the start of the transcript. Your list replaces the defaults. |
 | `AGENT_IDLE_SECONDS` | `30` | Active listening timeout in seconds, from 3 to 600. |
 | `AGENT_VAD_MODEL` | `.voice-models/silero_vad.onnx` | Local 16 kHz Silero model. |
 | `AGENT_VAD_THRESHOLD` | `0.5` | Speech probability threshold, strictly between 0 and 1. |
-| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a normal turn, from 32 to 1000 ms. Shorter settings can admit brief noises while listening. |
+| `AGENT_VAD_MIN_SPEECH_MS` | `256` | Continuous speech to start a wake or conversation clip, from 32 to 1000 ms. Shorter settings can admit brief noises while listening. |
 | `AGENT_VAD_PRE_ROLL_MS` | `256` | Audio kept before onset, from 0 to 1000 ms. |
 | `AGENT_VAD_SILENCE_MS` | `600` | Silence to finish one phrase, from 100 to 3000 ms. |
 | `AGENT_VOICE_PROFILES` | `0` | Set to `1` only for trusted local development. Enables profile listing, creation and switching. |
 
 The table lists defaults for missing settings. The speaker profile in
 `.env.example` uses a 0.60 threshold, 550 ms silence and 320 ms each for
-onset and pre-roll. These settings affect listening only. With local controls
-loaded, four strong 32 ms frames (128 ms) in standby can qualify for a wake
-check. A completed prompt for a choice, face setup or voice consent opens a
+onset and pre-roll. Standby and conversation use the same onset. Try
+«Робот, котра година?» in one breath if a short «Робот» is missed.
+A completed prompt for a choice, face setup or voice consent opens a
 [short reply window](registered-voice.md#if-the-robot-misses-так).
-Without local controls, Whisper handles full local clips. If its output
-only repeats the supplied recognition hint, the agent keeps listening.
+If Whisper only repeats the recognition hint, the agent keeps listening.
 
 Durations round up to whole 32 ms frames. Each clip is capped at about 15
 seconds including pre-roll and the closing pause. If the buffer fills before

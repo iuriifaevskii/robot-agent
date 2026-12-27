@@ -36,8 +36,7 @@ def wake_request(text: str, aliases: str) -> str | None:
             )
             if match:
                 return text[match.end() :].strip()
-    # Vosk sometimes joins the final vowel to the address. Accept these
-    # forms only before an explicit local-only request, never a normal turn.
+    # Accept a misheard ending only before an explicit local-only request.
     if "робот" in {a.strip().casefold() for a in aliases.split(",")}:
         match = re.fullmatch(r"робот[уи][, ]+(.+)", normalize(text))
         if match and match[1] in LOCAL_ONLY and "?" not in text:
@@ -51,10 +50,15 @@ def local_only(text: str, aliases: str) -> bool:
     phrase = normalize(text)
     if phrase in LOCAL_ONLY:
         return True
-    # Local STT can miss the qualifier in «тільки локально». Prefer privacy
-    # on a two-word instruction, without treating longer questions as controls.
     words = phrase.split()
-    return len(words) == 2 and words[-1] == "локально" and "?" not in text
+    if len(words) != 2 or "?" in text:
+        return False
+    # Whisper can miss the qualifier in «тільки локально» or move the space
+    # in «вимкни хмару». Only an opt-out can use this recovery.
+    if words[-1] == "локально":
+        return True
+    joined = "".join(words)
+    return any(joined == command.replace(" ", "") for command in LOCAL_ONLY)
 
 
 def wake_name(aliases: str) -> str:

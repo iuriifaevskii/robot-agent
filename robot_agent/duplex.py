@@ -32,7 +32,6 @@ from robot_agent.voice import (
     SAMPLE_RATE,
     LocalVoice,
     SpeechTooLong,
-    TranscriptionError,
     VoiceError,
     run_interruptible,
 )
@@ -91,7 +90,6 @@ class Capture:
         self.config = config
         self.score = score
         self.received = 0.0
-        self.standby = False
         self._reply_after = float("inf")
         self._window: _Window | None = None
         # The VAD worker alone tracks speech spanning a closed window.
@@ -203,9 +201,7 @@ class Capture:
             raise Interrupted
         after = time.monotonic()
         deadline = None if timeout is None else after + timeout
-        segmenter = Segmenter(
-            self.config, standby=self.standby, short=after >= self._reply_after
-        )
+        segmenter = Segmenter(self.config, short=after >= self._reply_after)
         window = _Window(max(after, self.gate.audible_until + ECHO_SECONDS), segmenter)
         self._window = window
         try:
@@ -271,16 +267,12 @@ class DuplexVoice:
         self.clips = {}
         self.eyes: ShowEyes = ignore_eyes
         self.engine = engine
-        self.controls: Callable[[bytes], str] | None = None
         self.check_stop: Callable[[str], None] | None = None
         self.capture = capture
         self.player = player
         self.report = report
         self._collect_sample = False
         self._sample: bytes | None = None
-
-    def enable_controls(self, recognize: Callable[[bytes], str]) -> None:
-        self.controls = recognize
 
     def discard(self) -> None:
         self._sample = None
@@ -305,11 +297,6 @@ class DuplexVoice:
 
     def private_transcribe(self, pcm: bytes, prompt: str = "") -> str:
         """Wake and private prompts have no remote path."""
-        if self.controls:
-            try:
-                return self.controls(pcm)
-            except TranscriptionError:
-                self.report("Local controls failed, using Whisper.")
         if prompt:
             return self.engine.transcribe_pcm(pcm, prompt)
         return self.engine.transcribe_pcm(pcm)
@@ -329,8 +316,6 @@ class DuplexVoice:
             raise Interrupted
         self.capture.gate.wait_for_tail()
         deadline = None if timeout is None else time.monotonic() + timeout
-        if not prompt and recognize is None:
-            recognize = self.private_transcribe
         while True:
             left = None if deadline is None else deadline - time.monotonic()
             item = self.listen_once(left, prompt, recognize=recognize)
@@ -350,7 +335,6 @@ class DuplexVoice:
         standby = timeout is None and bool(prompt)
         self.capture.gate.wait_for_tail()
         self.eyes(Eye.STANDBY if standby else Eye.LISTENING)
-        self.capture.standby = standby and self.controls is not None
         try:
             pcm = self.capture.next_clip(timeout, for_transcription=True)
             if pcm is None:
@@ -361,7 +345,7 @@ class DuplexVoice:
                 return ""
             if not standby:
                 self.eyes(Eye.PROCESSING)
-            private = standby or (not prompt and self._collect_sample)
+            private = standby or self._collect_sample
             text = self._transcribe(pcm, prompt, recognize, private)
             if self.capture.blocked():
                 raise Interrupted
@@ -369,16 +353,13 @@ class DuplexVoice:
                 self._sample = pcm
             return text
         finally:
-            self.capture.standby = False
             self.capture.transcribing = False
 
     def _transcribe(self, pcm, prompt, recognize, private) -> str:
-        if private:
-            text = self.private_transcribe(pcm, prompt)
-        elif recognize:
+        if recognize and not private:
             text = recognize(pcm)
         else:
-            text = self.engine.transcribe_pcm(pcm, prompt)
+            text = self.private_transcribe(pcm, prompt)
         if self.check_stop and text:
             self.check_stop(text)
         return text

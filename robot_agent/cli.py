@@ -808,7 +808,7 @@ def _audio_session(engine, device, route):
         import_module("onnxruntime")
         import_module("sounddevice")
 
-        from robot_agent.detection import DEFAULT_MIN_SPEECH_MS, DEFAULT_VAD, Detection
+        from robot_agent.detection import DEFAULT_VAD, Detection
         from robot_agent.duplex import DuplexVoice, microphone
     except (ImportError, OSError) as exc:
         raise VoiceError(
@@ -819,15 +819,7 @@ def _audio_session(engine, device, route):
         raise VoiceError("Set at least one name in AGENT_WAKE_WORDS.")
     model = Path(os.getenv("AGENT_VAD_MODEL") or DEFAULT_VAD).expanduser()
     idle = _parse_limit(_LimitSpec("AGENT_IDLE_SECONDS", 30, 3, 600, "3 to 600"))
-    try:
-        config = Detection(
-            float(os.getenv("AGENT_VAD_THRESHOLD", "0.5")),
-            int(os.getenv("AGENT_VAD_SILENCE_MS", "600")),
-            int(os.getenv("AGENT_VAD_MIN_SPEECH_MS", str(DEFAULT_MIN_SPEECH_MS))),
-            int(os.getenv("AGENT_VAD_PRE_ROLL_MS", "256")),
-        )
-    except ValueError as exc:
-        raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
+    config = Detection.from_settings(os.environ)
     with (
         asyncio.Runner() as runner,
         _eyes(device) as eyes,
@@ -850,10 +842,7 @@ def _audio_session(engine, device, route):
 
 
 def _hands_free(engine, device, dialog):
-    controls = _local_controls(engine.language)
     with _duplex(engine, device) as (voice, runner, aliases, idle):
-        if controls:
-            voice.enable_controls(controls)
         dialog.limits = replace(
             dialog.limits, runner=runner, cancelled=voice.capture.cancelled
         )
@@ -874,32 +863,11 @@ def _speech_provider():
     return client
 
 
-def _local_controls(language):
-    from robot_agent.local_controls import DEFAULT_CONTROLS, load_controls
-
-    if not _flag("AGENT_LOCAL_CONTROLS", default=1):
-        return
-    path = Path(os.getenv("AGENT_CONTROLS_MODEL") or DEFAULT_CONTROLS).expanduser()
-    recognize = load_controls(path, language, _report)
-    if recognize:
-        _report("Using Vosk for wake and private voice controls.")
-    return recognize
-
-
-def _speech_session(client, voice, controls):
-    from robot_agent.speech_session import SpeechSession
-
-    if controls:
-        voice.enable_controls(controls)
-    if client is None:
-        return None
-    return SpeechSession(client, voice)
-
-
 def _registered_voice(limits: ModelLimits) -> None:
     from robot_agent.camera import PreviewError
     from robot_agent.face_watch import camera_backend
     from robot_agent.registered import RegisteredVoice, check_face_setup
+    from robot_agent.speech_session import SpeechSession
 
     _parse_limit(_LimitSpec("AGENT_FACE_RECOGNITION", 1, 1, 1, "1 in robot mode"))
     confirmations = _flag("AGENT_VOICE_CONFIRMATIONS")
@@ -911,7 +879,6 @@ def _registered_voice(limits: ModelLimits) -> None:
     try:
         client = _speech_provider()
         models = _voice_models()
-        controls = _local_controls(models[2])
         check_face_setup()
         backend = camera_backend(os.getenv("AGENT_CAMERA_BACKEND", "auto"))
         engine = LocalVoice(*models)
@@ -954,7 +921,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 speaker_verification=speaker,
                 object_recognition=objects,
                 neck_link=neck_link,
-                speech=_speech_session(client, voice, controls),
+                speech=SpeechSession(client, voice) if client else None,
             ).run(aliases, idle)
     except (VoiceError, StorageError, PreviewError) as exc:
         _report(str(exc))

@@ -3,8 +3,10 @@
 import math
 import time
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Self
 
 import numpy as np
 
@@ -14,18 +16,27 @@ FRAME = 512
 FRAME_MS = FRAME * 1000 // SAMPLE_RATE
 MAX_FRAMES = MAX_RECORD_SECONDS * SAMPLE_RATE // FRAME
 DEFAULT_VAD = Path(".voice-models/silero_vad.onnx")
-DEFAULT_MIN_SPEECH_MS = 256
 _REPLY_FRAMES = 3
-_KEYWORD_FRAMES = 4
-_KEYWORD_THRESHOLD = 0.75
 
 
 @dataclass(frozen=True)
 class Detection:
     threshold: float = 0.5
     silence_ms: int = 600
-    minimum_ms: int = DEFAULT_MIN_SPEECH_MS
+    minimum_ms: int = 256
     pre_roll_ms: int = 256
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, str]) -> Self:
+        try:
+            return cls(
+                threshold=float(settings.get("AGENT_VAD_THRESHOLD", cls.threshold)),
+                silence_ms=int(settings.get("AGENT_VAD_SILENCE_MS", cls.silence_ms)),
+                minimum_ms=int(settings.get("AGENT_VAD_MIN_SPEECH_MS", cls.minimum_ms)),
+                pre_roll_ms=int(settings.get("AGENT_VAD_PRE_ROLL_MS", cls.pre_roll_ms)),
+            )
+        except (TypeError, ValueError) as exc:
+            raise VoiceError("Invalid numeric VAD setting. See .env.example.") from exc
 
     def __post_init__(self) -> None:
         if not (
@@ -145,27 +156,23 @@ class SpeakerReference:
 class Segmenter:
     """One listening window. Never reuse audio or pre-roll across turns."""
 
-    def __init__(self, config: Detection, *, standby=False, short=False):
+    def __init__(self, config: Detection, *, short=False):
         self.config = config
         self.minimum = math.ceil(config.minimum_ms / FRAME_MS)
         if short:
             self.minimum = min(self.minimum, _REPLY_FRAMES)
-        self.standby = standby
         self.pre_roll = math.ceil(config.pre_roll_ms / FRAME_MS)
         self.pre = deque(maxlen=self.pre_roll + self.minimum)
         self.speech = []
-        self.voiced = self.strong = self.quiet = 0
+        self.voiced = self.quiet = 0
         self.started = 0.0
 
-    def _start_frame(self, pcm, timestamp, score):
+    def _start_frame(self, pcm, timestamp):
         self.pre.append(pcm)
         if not self.voiced:
             self.started = timestamp
         self.voiced += 1
-        self.strong = self.strong + 1 if score >= _KEYWORD_THRESHOLD else 0
-        if self.voiced >= self.minimum or (
-            self.standby and self.strong >= _KEYWORD_FRAMES
-        ):
+        if self.voiced >= self.minimum:
             self.speech = list(self.pre)[-(self.pre_roll + self.voiced) :]
             self.pre.clear()
 
@@ -174,10 +181,10 @@ class Segmenter:
         pcm = (audio.clip(-1, 0.99996) * 32768).astype("<i2").tobytes()
         if not self.speech:
             if voiced:
-                self._start_frame(pcm, timestamp, score)
+                self._start_frame(pcm, timestamp)
             else:
                 self.pre.append(pcm)
-                self.voiced = self.strong = 0
+                self.voiced = 0
             return None
         self.speech.append(pcm)
         self.quiet = 0 if voiced else self.quiet + 1
