@@ -22,7 +22,8 @@ struct HardwareSerial {
   void begin(int baud, int mode = SERIAL_8N1, int rx = 16, int tx = 17) {
     assert(baud == 115200 && mode == SERIAL_8N1 && rx == 16 && tx == 17);
   }
-  int availableForWrite() { return 64; }
+  int availableForWrite() { return 127; }
+  void print(const char *line) { reply += line; }
   int available() { return input.size(); }
   int read() {
     char c = input.front();

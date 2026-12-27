@@ -607,12 +607,20 @@ flowchart TD
   the remainder of its 750 ms capture lifetime. Never poll YOLO to extend
   a look or use a remembered label as a position.
 - #181 uses separate logic and servo supplies with a common ground.
-  Output stays locked until calibration. The ESP32 limits per-axis travel,
+  Ordinary motion stays locked until calibration. The ESP32 limits per-axis travel,
   speed and acceleration, with immediate hold on stop or 450 ms of UART
   silence. ACK confirms acceptance only. Missing or mismatched ACK disables
   host motion until restart. The controller checks the PCA9685 even while
   holding. An I²C fault disables PWM until reset. Support the head against
   loss of torque and provide a physical servo supply cutoff.
+- #189 uses one firmware on USB and GPIO UART. The first accepted host
+  owns the port. A watchdog hold cannot transfer control. The manual
+  bench blocks ordinary commands and releases control on a clean exit.
+  Only explicit bench setup can exercise an uncalibrated neck within
+  temporary limits. The ESP32 records commanded positions and persists
+  a validated pair on `save`. Loading or changing profiles disables PWM.
+  [Commissioning and handover](docs/esp32-neck.md#перевірка-без-камери-й-мікрофона)
+  require physical support and a separate servo power switch.
 
 ### Two GC9A01 eyes
 
