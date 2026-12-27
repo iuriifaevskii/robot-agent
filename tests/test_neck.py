@@ -68,6 +68,27 @@ class NeckTests(TestCase):
         self.sample(0.6, 0.4)
         self.assertEqual(self.actions()[-2:], [b"M -35 0", b"S 0 0"])
 
+    def test_exact_inner_edges_stop_both_axes(self):
+        self.sample(0.2, 0.8)
+        self.sample(0.2, 0.8)
+        self.sample(0.43, 0.56)
+        self.assertEqual(self.actions(), [b"M -100 100", b"S 0 0"])
+
+    def test_failed_neck_handshake_keeps_stop_and_resume_for_eyes(self):
+        self.port.read.return_value = b""
+        self.port.read.side_effect = None
+        self.assertFalse(self.link.start())
+        self.packets.clear()
+        self.head.stop()
+        self.sample(0.8, 0.5)
+        self.gaze.assert_called_with(0.0, 0.0)
+        self.assertNotEqual(self.head.command("follow"), neck.UNAVAILABLE)
+        self.sample(0.8, 0.5)
+        self.sample(0.8, 0.5)
+        self.gaze.assert_called_with(1.0, 0.0)
+        self.assertEqual(self.head.command("left"), neck.UNAVAILABLE)
+        self.assertFalse(self.packets)
+
     def test_reversal_or_gap_requires_new_evidence(self):
         self.sample(0.2, 0.5)
         self.sample(0.8, 0.5)

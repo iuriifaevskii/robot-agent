@@ -46,10 +46,11 @@ class _Axis:
 
     def step(self, stamp: float, center: float) -> int:
         error = center - 0.5
-        if error * self.direction <= 0 or abs(error) <= self.inner:
+        centered = 0.5 - self.inner <= center <= 0.5 + self.inner
+        if error * self.direction <= 0 or centered:
             self.reset()
         if not self.active:
-            if abs(error) < self.outer:
+            if 0.5 - self.outer < center < 0.5 + self.outer:
                 self.reset()
                 return 0
             if not self.direction:
@@ -219,11 +220,12 @@ class Neck:
             self._reset()
             self._lost = False
             if action == "follow":
-                if self.link and not self._send("S"):
+                connected = self._send("S")
+                if not connected and not self._gaze:
                     return UNAVAILABLE
                 self._stopped = False
                 self._hold_until = 0.0
-                return "Знову дивлюся на тебе."
+                return "Знову дивлюся на тебе." if connected else "Стежу лише очима."
             if action == "center":
                 ok = self._send("C")
             elif action in _STEPS:
