@@ -94,16 +94,54 @@ class EyeTests(unittest.TestCase):
         display = eyes._Display()
         clock = self.enterContext(patch.object(eyes, "time"))
         clock.monotonic.return_value = 10
-        display.show(Eye.SPEAKING)
-        display.show(Eye.ERROR)
-        display.show(Eye.LISTENING)
+        display(Eye.SPEAKING)
+        display(Eye.ERROR)
+        display(Eye.LISTENING)
         self.assertEqual(display._packet()[0], b"E\n")
         clock.monotonic.return_value = 11
         self.assertEqual(display._packet()[0], b"L\n")
-        display.show(Eye.HAPPY)
+        display(Eye.HAPPY)
         self.assertEqual(display._packet()[0], b"H\n")
-        display.show(Eye.STANDBY)
+        display(Eye.STANDBY)
         self.assertEqual(display._packet()[0], b"Z\n")
+
+    def test_gaze_uses_the_eye_worker_and_clears_on_exit(self):
+        writes = Queue()
+        port = self.serial.Serial.return_value
+
+        def write(data):
+            if b"G" in data:
+                writes.put(data)
+            return len(data)
+
+        port.write.side_effect = write
+        with eye_session("eyes", "mouth", self.report) as show:
+            show(Eye.LISTENING)
+            show.gaze(1.0, -1.0)
+            self.assertEqual(writes.get(timeout=1), b"L\nG+99-99\n")
+        self.assertEqual(port.write.call_args_list[-2].args, (b"G+00+00\n",))
+        self.assertEqual(port.write.call_args.args, (b"I\n",))
+
+    def test_gaze_releases_on_center_invalid_input_standby_and_expiry(self):
+        display = eyes._Display()
+        clock = self.enterContext(patch.object(eyes, "time"))
+        clock.monotonic.return_value = 10
+        display(Eye.SPEAKING)
+        display.gaze(-1, 0)
+        self.assertEqual(display._packet()[0], b"S\nG-99+00\n")
+        for x in (0, 1.01, float("nan")):
+            display.gaze(0, 1)
+            display.gaze(x, 0)
+            self.assertEqual(display._packet()[0], b"S\nG+00+00\n")
+        display.gaze(1, 0)
+        display(Eye.STANDBY)
+        display.gaze(-1, 0)
+        self.assertEqual(display._packet()[0], b"Z\n")
+        display(Eye.PROCESSING)
+        self.assertEqual(display._packet()[0], b"P\n")
+        display.gaze(0, 1)
+        clock.monotonic.return_value = 11
+        self.assertEqual(display._packet()[0], b"P\n")
 
     def test_wake_capture_and_synthesis_never_claim_playback(self):
         capture = Mock()

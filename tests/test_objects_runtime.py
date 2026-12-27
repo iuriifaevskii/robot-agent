@@ -49,7 +49,9 @@ class ObjectReaderTests(TestCase):
 
     def test_each_request_collects_new_frames_and_loads_only_required_models(self):
         self.factory.assert_not_called()
-        self.assertEqual(self.ask(), Observation("Схоже, це чашка.", "чашка"))
+        result = self.ask()
+        self.assertEqual(result.reply, "Схоже, це чашка.")
+        self.assertEqual(result.target[1], _SCENE.items[0].box)
         self.models.load_pose.assert_not_called()
         self.cue.assert_not_called()
         thread = get_ident()
@@ -176,48 +178,12 @@ class ObjectReaderTests(TestCase):
         with patch.object(runtime, "decide", delayed):
             self.assertEqual(self.ask(held=True), runtime._TOO_SLOW)
 
-    def _observe_hand(self):
+    def test_held_question_finishes_with_one_burst_and_no_tracking(self):
         self.models.observe.side_effect = [_held(x) for x in (0.4, 0.45, 0.5)]
-        return self.ask(held=True)
-
-    def _wait_for_glance(self):
-        self.assertTrue(self.reader._busy.acquire(timeout=1))
-        self.reader._busy.release()
-
-    def test_glance_is_bounded_and_never_reacquires_after_ambiguity(self):
-        initial = self._observe_hand()
-        scenes = [_held(x) for x in (0.52, 0.53, 0.57, 0.55, 0.56)]
-        for expected in (4, 1):
-            if expected == 1:
-                scenes[1].items.append(scenes[1].items[0])
-            self.models.observe.side_effect = scenes
-            updates = []
-            self.reader.glance(self.watch, initial, lambda: False, updates.append)
-            self._wait_for_glance()
-            self.assertEqual(
-                [box for _, box in updates],
-                [scene.items[0].box for scene in scenes[:expected]],
-            )
-
-    def test_glance_drops_a_late_result_after_cancellation_or_owner_change(self):
-        initial = self._observe_hand()
-        cancel = Event()
-        update = Mock()
-
-        def changed():
-            self.watch.owner = "changed"
-
-        for interrupt in (cancel.set, changed):
-            cancel.clear()
-
-            def detect(*_, interrupt=interrupt):
-                interrupt()
-                return _held(0.52)
-
-            self.models.observe.side_effect = detect
-            self.reader.glance(self.watch, initial, cancel.is_set, update)
-            self._wait_for_glance()
-            update.assert_not_called()
+        result = self.ask(held=True)
+        self.assertEqual(result.target[1], _held(0.5).items[0].box)
+        self.assertEqual(self.watch.next_frame.call_count, BURST)
+        self.assertEqual(self.models.observe.call_count, BURST)
 
     def test_corrupt_model_cannot_be_opened(self):
         with TemporaryDirectory() as folder:

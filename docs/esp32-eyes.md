@@ -1,8 +1,8 @@
 # Two GC9A01 eyes and an independent LED mouth
 
 Use two classic ESP32-WROOM-32 development boards. The **eye ESP32** draws
-both eyes from short state messages. The **mouth ESP32** follows the volume
-of the audio being played. Each board has its own firmware and serial port.
+both eyes from expression and gaze messages. The **mouth ESP32** follows
+the playback volume. Each board has its own firmware and serial port.
 
 | Board | Sketch | Mac | Pi 5 header |
 | --- | --- | --- | --- |
@@ -15,6 +15,9 @@ try [both boards on Mac](#6-test-both-boards-on-mac) or
 [the two Pi 5 UARTs](#7-connect-two-esp32-boards-to-pi-5).
 Keep the [mouth wiring and 5 V LED buffer](esp32-mouth.md) on its own board.
 The optional [two-axis neck](esp32-neck.md) uses a third ESP32 on UART4.
+Directed gaze uses the existing eye wire and the same head-mounted camera,
+even with `AGENT_NECK_PORT=` empty. Reflash the **eye** board to enable it.
+Older eye firmware ignores gaze lines and still displays expressions.
 
 **Hardware validation is pending.** Verify module voltage, polarity and pin
 labels on your boards before applying power.
@@ -177,16 +180,36 @@ uppercase letter at a time. Watch both displays.
 | `E` | Error, worried amber eyes |
 | `Z` | Standby, dim blue crescents |
 
-The eye firmware accepts one ASCII letter plus LF or CRLF over USB serial
-or GPIO16, 115200 8N1. Use one sender at a time. The host repeats the active
-state every 500 ms. The gold smile follows a wake-only greeting in
-hands-free mode, successful profile recognition or voice enrollment. Audio
+The firmware accepts ASCII lines ending in LF or CRLF over USB serial
+or GPIO16, 115200 8N1. Use one sender at a time. The host refreshes the
+expression every 500 ms or sooner when the gaze changes. The gold smile
+follows a wake-only greeting in hands-free mode, successful profile
+recognition or voice enrollment. Audio
 failures trigger a short amber reaction. Speaking and standby take priority.
 Slow or disconnected eye hardware does not block voice. The agent keeps
 only the latest pose and retries the eye port every two seconds.
-Without valid input for two seconds, the eyes return to idle.
+Without an expression for two seconds, the eyes return to idle.
 A single manual command therefore lasts about two seconds. The mouth
 has a [different protocol](led-mouth.md#wire-protocol-and-recovery).
+
+### Check gaze direction
+
+Send `L`, then `G+99-99`. Both pupils should turn up and to **your left**
+when you face the robot. Try `G-99+99` for the opposite corner. The board
+eases the pupils toward each new target, preserving lid shape, color and
+blinks. Check orientation on both displays before mounting them.
+
+- A gaze line contains `G` and two signed fields, each with two decimal
+  digits from 00 to 99. X comes first. Positive X is right in the robot's
+  unmirrored camera image and positive Y is down. The firmware flips X on
+  both displays. Travel is limited to 23 horizontal and 15 vertical pixels.
+- `G+00+00` releases the pupils to their expression. Standby clears gaze and
+  ignores new offsets until wake. A missing gaze refresh releases the target
+  after 500 ms, even when expression heartbeats continue. Malformed lines
+  do not refresh either timeout.
+- The eye ESP32 receives only the latest expression and offsets. It has
+  no connection to the servo driver.
+
 Close the monitor before starting the agent.
 
 ## 6. Test both boards on Mac
@@ -310,6 +333,9 @@ with (
     for state in "LPSHEZI":
         eyes.write((state + "\n").encode("ascii"))
         time.sleep(1)
+    for gaze in (b"G+99-99\n", b"G-99+99\n", b"G+00+00\n"):
+        eyes.write(b"L\n" + gaze)
+        time.sleep(0.8)
     mouth.write(b"S\n")
 PY
 ```
@@ -341,6 +367,13 @@ Reboot once and confirm both devices respond without logging in.
 - [ ] Ask for a replay with “Повтори”. Speak over the reply. The eyes should
       keep showing speech and the mouth should track the full reply. After
       listening resumes, say “До побачення” and check standby, then wake again.
+- [ ] In registered robot mode, shift slightly sideways. Expect both pupils
+      to follow. With a calibrated neck and a sustained larger offset, the
+      pupils lead the turn and ease back as the face centers. Cover the
+      camera to check that directed gaze clears.
+- [ ] Ask a [local object question](local-objects.md) with a supported
+      item in view. Expect a brief glance when location is reliable. The
+      head must never turn toward the item. Repeat with neck UART disabled.
 - [ ] Stop the host with both boards powered. The eyes should settle at
       idle and the mouth should return to its flat line. Restart with each
       port disabled in turn and verify voice and the other controller.

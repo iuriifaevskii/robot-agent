@@ -1126,28 +1126,38 @@ def test_neck_holds_from_last_audio_frame_through_stop_decision(monkeypatch, rep
     assert all(c.args[0] != "M" for c in link.send.call_args_list)
     sim.sleep(0.2)
     head._tick()
+    assert all(c.args[0] != "M" for c in link.send.call_args_list)
+    sim.sleep(0.25)
+    head._tick()
     moves = [c.args for c in link.send.call_args_list if c.args[0] == "M"]
     assert moves == ([] if reply == "Стоп" else [("M", 100, 0)])
 
 
-def test_only_verified_hand_geometry_drives_a_glance(devices, monkeypatch):
+@pytest.mark.parametrize("with_neck", [True, False])
+def test_presented_and_held_items_only_direct_the_eyes(devices, monkeypatch, with_neck):
+    devices.voice.eyes = Mock()
     devices.known()
     link = Mock(failed=False, sent=time.monotonic())
     devices.watch.neck_target.side_effect = lambda: (
         time.monotonic(),
         Box(0.4, 0.4, 0.6, 0.6),
     )
-    monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(link))
+    port = link if with_neck else None
+    monkeypatch.setattr(cli, "neck_session", lambda *_: nullcontext(port))
 
     def observe(_reader, watch, held, check, cue):
         check()
-        target = (time.monotonic(), Box(0.4, 0.8, 0.6, 0.9)) if held else None
-        return Observation("книга", "книга", target)
+        if with_neck:
+            link.send.assert_any_call("S")
+        box = Box(0.4, 0.8, 0.6, 0.9) if held else Box(0.55, 0.4, 0.7, 0.6)
+        return Observation("книга", "книга", (time.monotonic(), box))
 
     monkeypatch.setattr(registered.ObjectReader, "ask", observe)
     devices.run("Робот, що це?", "Що в мене в руках?", "")
-    moves = [c.args for c in link.send.call_args_list if c.args[0] == "M"]
-    assert moves == [("M", 0, 100)]
+    assert all(c.args[0] != "M" for c in link.send.call_args_list)
+    devices.voice.eyes.gaze.assert_any_call(0.5, 0.0)
+    devices.voice.eyes.gaze.assert_any_call(0.0, 1.0)
+    devices.voice.eyes.gaze.assert_called_with(0.0, 0.0)
     assert devices.spoken == ["книга", "книга", STANDBY]
     devices.provider.assert_not_called()
 

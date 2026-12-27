@@ -17,11 +17,6 @@ class Observation:
     reply: str
     label: str | None = None
     target: tuple[float, "Box"] | None = field(default=None, repr=False)
-    grip: tuple[int, Point] | None = field(default=None, repr=False)
-
-
-def _identified(label: str, target=None, grip=None) -> Observation:
-    return Observation(f"Схоже, це {label}.", label, target, grip)
 
 
 _PRESENT = Observation("Потримай один предмет по центру кадру й запитай ще раз.")
@@ -96,6 +91,11 @@ def _consistent(items: list[Item]) -> bool:
     return all(max(side) <= 1.5 * min(side) for side in sizes)
 
 
+def _identified(item: Item, stamp: float | None) -> Observation:
+    target = None if stamp is None else (stamp, item.box)
+    return Observation(f"Схоже, це {item.label}.", item.label, target)
+
+
 def _presented(scenes: list[Scene]) -> Observation:
     items = []
     for scene in scenes:
@@ -105,7 +105,7 @@ def _presented(scenes: list[Scene]) -> Observation:
         items.extend(central)
     pairs = combinations((item.box.center for item in items), 2)
     if _consistent(items) and all(dist(a, b) <= 0.05 for a, b in pairs):
-        return _identified(items[0].label)
+        return _identified(items[-1], scenes[-1].stamp)
     return _PRESENT
 
 
@@ -131,13 +131,6 @@ class _Candidate:
     side: int
     wrist: Point
     face: Point
-
-    def observation(self, stamp: float | None) -> Observation:
-        if stamp is None:
-            return _identified(self.item.label)
-        return _identified(
-            self.item.label, (stamp, self.item.box), (self.side, self.wrist)
-        )
 
 
 def _candidate(scene: Scene) -> _Candidate | None:
@@ -196,22 +189,4 @@ def decide(scenes: list[Scene], *, held: bool) -> Observation:
         return _SHOW_HAND
     if not _together(choices):
         return _MOVE
-    return choices[-1].observation(scenes[-1].stamp)
-
-
-def continue_glance(previous: Observation, scene: Scene) -> Observation | None:
-    """Never reacquire. Require the same hand, object size and relative motion."""
-    choice = _candidate(scene)
-    if not choice or not previous.grip or not previous.target or not previous.label:
-        return None
-    side, wrist = previous.grip
-    _, box = previous.target
-    movement = _offset(choice.item.box.center, box.center)
-    if (
-        side != choice.side
-        or not _consistent([Item(box, previous.label), choice.item])
-        or hypot(*movement) > min(0.15, max(box.size))
-        or dist(movement, _offset(choice.wrist, wrist)) > _GRIP_DRIFT
-    ):
-        return None
-    return choice.observation(scene.stamp)
+    return _identified(items[-1], scenes[-1].stamp)

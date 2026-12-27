@@ -82,8 +82,53 @@ void testExpressions() {
   assert(litLeft > 0 && litRight > litLeft);
 }
 
+void testDirectedGaze() {
+  Reader pi;
+  Face face;
+  send(pi, face, "L\nG+99-99\r\n", 100);
+  Pose look = face.sample(250);
+  assert(face.state == 'L' && look.green == 255);
+  assert(look.pupilX == -23 && look.pupilY == -15);
+  for (bool left : {false, true}) {
+    Eye eye(look, face.state, left, 250);
+    uint16_t line[WIDTH];
+    eye.drawRow(HEIGHT / 2, line);
+    // Robot right moves both dark pupils to the viewer's left.
+    int center = WIDTH / 2 + (left ? -3 : 3);
+    assert(line[center - 50] < line[center + 50]);
+  }
+  send(pi, face, "S\n", 280);
+  assert(face.sample(400).pupilX == -23 && face.state == 'S');
+  send(pi, face, "G+00+00\n", 405);
+  assert(face.sample(530).pupilX == 0);
+  send(pi, face, "L\nG-99+99\n", 2750);
+  Pose blink = face.sample(3000);
+  assert(blink.opening < 5 && blink.pupilX == 23 && blink.pupilY == 15);
+  send(pi, face, "Z\nG-99+99\nL\n", 3010);
+  assert(face.sample(3150).pupilY == 0);
+}
+
+void testGazeExpiry() {
+  Reader pi;
+  Face face;
+  uint32_t start = UINT32_MAX - 250;
+  send(pi, face, "L\nG-99+99\n", start);
+  assert(face.sample(start).pupilX == 23);
+  send(pi, face, "G+07@09\nG0-1+02\nG+0A+01\nG-99+100\nG+01\r+01\n", start + 300);
+  assert(face.sample(start + 320).pupilX == 23);
+  send(pi, face, "L\n", start + 330);
+  assert(face.sample(start + GAZE_MS).pupilX == 0 && face.state == 'L');
+  send(pi, face, "G-99", start + 600);
+  send(pi, face, "+99\n", start + 1200);
+  assert(face.sample(start + 1300).pupilX == 0);
+  send(pi, face, "G+99+99\n", start + 1310);
+  assert(face.sample(start + 1500).pupilX == -23);
+}
+
 int main() {
   testCommands();
   testLinkLoss();
   testExpressions();
+  testDirectedGaze();
+  testGazeExpiry();
 }

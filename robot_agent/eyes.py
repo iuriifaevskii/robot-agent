@@ -10,6 +10,8 @@ from threading import Event, Thread
 _HEARTBEAT = 0.5
 _RETRY = 2.0
 _FLASH = 0.6
+_GAZE_REFRESH = 0.125
+_CLEAR = b"G+00+00\n"
 
 
 class Eye(Enum):
@@ -35,15 +37,30 @@ def port_id(device: str) -> str:
 
 
 class _Display:
-    """Only the conversation thread publishes. Only the worker touches serial."""
+    """Voice and vision publish independently. Only the worker touches serial."""
 
     def __init__(self):
         self.changed = Event()
         self.closed = Event()
         self.current = Eye.IDLE
         self.flash = None
+        self.look: tuple[bytes, float] | None = None
 
-    def show(self, state: Eye) -> None:
+    def gaze(self, x: float, y: float) -> None:
+        """Unmirrored camera offsets in [-1, 1]. Zero releases the gaze."""
+        if self.current == Eye.STANDBY:
+            return
+        packet = _CLEAR
+        if -1 <= x <= 1 and -1 <= y <= 1:
+            packet = f"G{round(x * 99):+03d}{round(y * 99):+03d}\n".encode("ascii")
+        now = time.monotonic()
+        previous, stamp = self.look or (_CLEAR, 0.0)
+        if packet == previous and (packet == _CLEAR or now - stamp < _GAZE_REFRESH):
+            return
+        self.look = packet, now
+        self.changed.set()
+
+    def __call__(self, state: Eye) -> None:
         # A brief reaction can survive a quick return to the prompt. No delayed
         # callback can resurrect an old state after an interruption or sleep.
         if state in (Eye.HAPPY, Eye.ERROR):
@@ -55,15 +72,23 @@ class _Display:
             elif state == self.current:
                 return
             self.current = state
+            if state == Eye.STANDBY:
+                self.look = None
         self.changed.set()
 
     def _packet(self) -> tuple[bytes, float]:
+        look = self.look
+        now = time.monotonic()
+        state, wait = self.current, _HEARTBEAT
         if flash := self.flash:
-            state, until = flash
-            remaining = until - time.monotonic()
-            if remaining > 0:
-                return state.value, min(remaining, _HEARTBEAT)
-        return self.current.value, _HEARTBEAT
+            reaction, until = flash
+            if until > now:
+                state, wait = reaction, min(until - now, wait)
+        packet = state.value
+        # Do not renew expired coordinates on reconnect or a state heartbeat.
+        if look and state != Eye.STANDBY and now - look[1] < _GAZE_REFRESH:
+            packet += look[0]
+        return packet, wait
 
     def _send(self, port) -> None:
         while not self.closed.is_set():
@@ -72,6 +97,8 @@ class _Display:
             if port.write(packet) != len(packet):
                 raise OSError("incomplete eye command")
             self.changed.wait(wait)
+        if self.look:
+            port.write(_CLEAR)
         port.write(Eye.IDLE.value)
 
     def run(self, device, mouth, serial, report) -> None:
@@ -114,7 +141,7 @@ def eye_session(
     )
     worker.start()
     try:
-        yield display.show
+        yield display
     finally:
         display.closed.set()
         display.changed.set()
