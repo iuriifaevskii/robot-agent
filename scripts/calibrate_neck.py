@@ -15,9 +15,9 @@ _HALF = 1000  # Firmware units from neutral to either end.
 _STEP = {"normal": 100, "fine": 50}
 _DIRECTION = {"l": (-1, 0), "r": (1, 0), "u": (0, -1), "d": (0, 1)}
 _PERIOD = 0.1  # Keep well inside the 450 ms watchdog.
-_HELP = """c центр обох осей | l/r поворот | u/d нахил | fine 5% | normal 10%
+_HELP = """c центр PAN + TILT | l/r поворот | u/d нахил | fine 5% | normal 10%
 mark left / mark pan / mark right — ліворуч, центр, праворуч
-mark up / mark tilt / mark down — угору, центр, униз
+mark up / mark tilt / mark down — верхня межа, центр, нижня межа
 show результати | h підказка | q вихід | Ctrl+C перервати
 Вихід не вимикає живлення серво. Тримай вимикач поруч."""
 
@@ -67,7 +67,7 @@ def _axis(sketch: str, name: str, points: tuple[str, str, str]) -> Axis:
         limits = int(low), int(center), int(high)
         if _valid(*limits):
             return Axis(name, points, limits, flag == "true")
-    raise ValueError(f"Перевір {name} у {_SKETCH.name}.")
+    raise ValueError(f"Перевір {name} ({_SKETCH.name}).")
 
 
 def _move(link: Link, center: bool, pan: int, tilt: int) -> bool:
@@ -109,7 +109,7 @@ def _jog(link: Link, axes: tuple[Axis, Axis], key: str, step: int) -> bool:
     x = max(-_HALF, min(_HALF, pan.position + dx * step))
     y = max(-_HALF, min(_HALF, tilt.position + dy * step))
     if key != "c" and (x, y) == (pan.position, tilt.position):
-        print("Досягнуто межі скетчу. Рух скасовано.")
+        print("Досягнуто межі скетчу.")
         return True
     if not _move(link, key == "c", x - pan.position, y - tilt.position):
         return False
@@ -136,7 +136,7 @@ def _session(link: Link, pan: Axis, tilt: Axis) -> int:
         elif key == "h":
             print(_HELP)
         elif not centered and key != "c":
-            print("Спочатку введи c для центрування обох осей.")
+            print("Спочатку введи c для центрування PAN + TILT.")
         elif key.startswith("mark "):
             _mark(key, (pan, tilt))
         elif key == "c" or key in _DIRECTION:
@@ -152,7 +152,7 @@ def main() -> int:
     parser.add_argument("port", help="Порт ESP32 шиї, наприклад /dev/cu.usbserial-123")
     port = parser.parse_args().port.strip()
     if not port or not sys.stdin.isatty():
-        parser.error("Вкажи порт і запусти тест в інтерактивному терміналі.")
+        parser.error("Потрібні порт ESP32 та інтерактивний термінал.")
     try:
         sketch = _SKETCH.read_text(encoding="utf-8")
         pan = _axis(sketch, "PAN", ("left", "pan", "right"))
@@ -162,7 +162,7 @@ def main() -> int:
             print(f"{axis.name} {axis.limits} мкс, invert={axis.inverted}")
         with neck_session(port, ("", ""), print) as link:
             if link is None:
-                print(f"Перевір порт {port}, закрий Serial Monitor і перевір pySerial.")
+                print(f"Перевір порт {port}, закрий Serial Monitor, перевір pySerial.")
                 return 1
             time.sleep(2)
             if not link.start():
@@ -172,7 +172,7 @@ def main() -> int:
     except EOFError:
         return 0
     except KeyboardInterrupt:
-        print("\nТест перервано. Вимкни живлення серво.")
+        print("\nПеревірку перервано. Вимкни живлення серво.")
         return 130
     except (OSError, ValueError, termios.error) as exc:
         print(exc, file=sys.stderr)
