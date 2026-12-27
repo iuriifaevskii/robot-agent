@@ -292,51 +292,25 @@ bash scripts/setup-objects.sh
 
 ### Перевірка без камери й мікрофона
 
-Активуй середовище командою `source .venv/bin/activate`. На Mac установи
-залежності командою `python -m pip install -r requirements-mouth.txt` і
-підстав свій порт `/dev/cu.*` замість `/dev/ttyAMA4`. На Pi ці залежності
-вже встановлено. Почни з `c` (центр). Натискай `l` / `r` для повороту
-або `u` / `d` для нахилу, потім Enter. Після кожного кроку тест зупиняє
-рух і чекає нову команду. Для перевірки одночасного руху після окремих
-тестів змісти кожну вісь на один крок і введи `c`. Команда `q` завершує
-тест, але не знімає силове живлення.
+На Pi 5 зупини сервіс, закрий Serial Monitor і з кореня репозиторію
+запусти [той самий скрипт](../scripts/calibrate_neck.py) для UART4
+із `USB_BENCH = false`. Звір порт із кроком 2.
 
 ```bash
-python - /dev/ttyAMA4 <<'PY'
-import sys
-import time
-from robot_agent.neck import neck_session
-
-steps = {"l": (-100, 0), "r": (100, 0), "u": (0, -100), "d": (0, 100)}
-with neck_session(sys.argv[1], ("", ""), print) as link:
-    if link is None:
-        raise SystemExit(1)
-    time.sleep(2)
-    with open("/dev/tty") as keyboard:
-        while True:
-            print("c center, l/r pan, u/d tilt, q quit", flush=True)
-            key = keyboard.readline().strip()
-            if key not in (*steps, "c"):
-                break
-            if not link.start():
-                break
-            try:
-                if key == "c":
-                    accepted = link.send("C")
-                else:
-                    accepted = link.send("M", *steps[key])
-                if not accepted:
-                    break
-                for _ in range(30 if key == "c" else 5):
-                    time.sleep(0.1)
-                    if not link.send("H"):
-                        break
-            finally:
-                link.send("S")
-            if link.failed:
-                break
-PY
+.venv/bin/python -m scripts.calibrate_neck /dev/ttyAMA4
 ```
+
+Для Mac з `USB_BENCH = true` дивись [команду для USB і таблицю керування](mac-neck-usb.md#4-запусти-ручний-тест).
+На обох платформах звір локальні `PAN` і `TILT` із прошитими параметрами.
+На старті надсилається лише зупинка. Після перевірки OE почни з `c`.
+Вводь по одній команді з Enter. Використовуй `l` / `r` для повороту,
+`u` / `d` для нахилу, `fine` для точного кроку. Після кожного руху
+скрипт надсилає зупинку. Команда `q` закриває порт і залишає серво під живленням.
+
+[Познач центри й межі](mac-neck-usb.md#6-вистав-нейтраль-і-робочі-межі)
+через `mark` та перевір результат через `show`. Це номінальні команди
+без вимірювання кута вала. Зміни у скетч перенеси вручну й перепроший
+ESP32 з від’єднаними приводами та силовим живленням.
 
 ### Стендова перевірка навантаження
 
