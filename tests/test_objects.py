@@ -6,7 +6,6 @@ from robot_agent.objects import (
     Observation,
     Pose,
     Scene,
-    continue_glance,
     decide,
 )
 
@@ -33,7 +32,10 @@ def held():
 class PresentedTests(TestCase):
     def test_one_stable_central_item_needs_no_pose(self):
         scenes = [Scene(FACE, [LAPTOP, phone(x)], [], 10.0) for x in (0.5, 0.51, 0.49)]
-        self.assertEqual(decide(scenes, held=False), PHONE)
+        result = decide(scenes, held=False)
+        self.assertEqual(result.label, PHONE.label)
+        self.assertEqual(result.target, (10.0, phone(0.49).box))
+        self.assertEqual(repr(result), repr(PHONE))
         self.assertIn("зап'ясток", decide(scenes, held=True).reply)
 
     def test_one_uncertain_frame_blocks_even_two_consistent_frames(self):
@@ -55,6 +57,7 @@ class PresentedTests(TestCase):
                 answer = decide(scenes, held=False)
                 self.assertIn("по центру", answer.reply)
                 self.assertIsNone(answer.label)
+                self.assertIsNone(answer.target)
 
 
 class HeldTests(TestCase):
@@ -87,19 +90,6 @@ class HeldTests(TestCase):
                 result = decide(scenes, held=True)
                 self.assertIn("зап'ясток", result.reply)
                 self.assertIsNone(result.target)
-
-    def test_glance_rejects_a_new_hand_class_size_jump_or_drifting_grip(self):
-        original = decide(held(), held=True)
-        other_hand = Pose(FACE.center, (None, owner(0.57).arms[0]))
-        for item, pose in (
-            (phone(0.57), other_hand),
-            (Item(phone(0.57).box, "чашка"), owner(0.57)),
-            (Item(Box(0.47, 0.4, 0.67, 0.55), "телефон"), owner(0.57)),
-            (phone(0.8), owner(0.8)),
-            (phone(0.62), owner(0.57)),
-        ):
-            scene = Scene(FACE, [item], [pose], 10.2)
-            self.assertIsNone(continue_glance(original, scene))
 
     def test_two_hands_or_unsupported_cropped_or_conflicting_item(self):
         scenes = held()

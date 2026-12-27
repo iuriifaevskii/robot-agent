@@ -125,7 +125,7 @@ robot_agent/
   registered.py hands-free activation and verified conversation lifetime
   face_watch.py camera worker and freshness checks for one encounter
   pi_camera.py  headless rpicam-vid capture for Camera Module 3
-  neck.py       verified targets, local overrides and acknowledged UART commands
+  neck.py       verified face tracking, eye direction and acknowledged neck commands
   objects_runtime.py  one cancellable visual question and lazy ONNX sessions
   yolo.py       letterbox, COCO labels, box suppression and pose decoding
   objects.py    decision rules for presented items and hand motion
@@ -570,27 +570,49 @@ Display and motion controllers react to application states without extra model c
 third ESP32. A blank `AGENT_NECK_PORT` disables the link. The Pi example
 reserves UART4 for the neck. Use a head-mounted unmirrored camera.
 
-- After verification the neck reads only the newest face box from
-  `FaceWatch`. It never opens a second camera, samples identity vectors or
-  calls SQLite. Each fresh frame permits one proportional correction per
-  axis outside a ±6% deadband. Missing, ambiguous or expired evidence,
-  microphone failure and encounter teardown halt movement.
-- Direct spoken directions override face focus for three seconds. A stop
-  recognized while listening cancels pending corrections and latches until an explicit resume or a
-  new verified encounter. Manual moves remain available. The chat model
-  cannot supply a motor command. Mouth playback and eye animations never
-  issue neck commands.
-- Hold the camera steady during an object burst. Only a wrist-associated
-  hand result can redirect the head. For two seconds at most, the existing
-  reader can refine that target on four more frames while the reply plays.
-  Require consistent hand, item and relative motion. Never reacquire a
-  missing item or replay geometry from conversation. Fresh face focus can
-  return after 2.5 seconds.
-- The ESP32 enforces calibration, travel and slew limits. ACK means accepted.
-  After 450 ms of silence it cancels the remaining slew and holds the last
-  pulse. Missing or mismatched ACK disables host movement until restart.
-  I²C faults disable the PWM outputs until controller reset. The mechanism
-  must tolerate loss of holding torque.
+The single Camera Module 3 moves with the head. One verified encounter
+owns both the direction of the pupils and any automatic motor corrections.
+The eye and neck ports can be enabled independently.
+
+```mermaid
+flowchart TD
+    camera["Head-mounted camera"] --> watch["FaceWatch"]
+    watch -->|"Fresh verified face"| track["Per-axis thresholds and timing"]
+    track -->|"Bounded corrections"| neck["ESP32 neck"]
+    local["Local direction, center, stop, follow"] --> neck
+    neck -->|"I²C and OE"| driver["PCA9685"]
+    driver -->|"CH0 pan and CH1 tilt"| motors["Two positional MG995 servos"]
+    watch -->|"Face offset"| gaze["Pupil direction"]
+    watch -->|"Three requested frames"| objects["Local YOLO observation"]
+    objects -->|"Fresh item offset"| gaze
+    gaze -->|"UART"| eyes["ESP32 with two GC9A01 displays"]
+```
+
+- #179 uses only the latest verified face box from `FaceWatch`. A new
+  frame can cause at most one correction. Start after at least 200 ms
+  beyond 15% of frame width or 12% of height from center in one direction.
+  Each axis settles independently within 7% horizontally or 6% vertically.
+  A reversal requires fresh confirmation. Repeated frames cannot advance
+  the timer. Stale or ambiguous evidence, microphone failure and teardown
+  cancel pending movement. Hold position without scanning or automatically
+  centering after identity loss. Revalidation stays under the existing
+  access policy.
+- Local steps and explicit centering override face tracking for three
+  seconds. A stop recognized while listening latches until explicit follow
+  or a new verified encounter. Manual moves remain available. The chat
+  model, eye display and mouth cannot issue motor commands.
+- Freeze corrections during the object burst. Discard pre-burst tracking
+  state. Only new face samples can restart automatic head movement.
+  A fresh, unambiguous presented or held item can direct the pupils for
+  the remainder of its 750 ms capture lifetime. Never poll YOLO to extend
+  a look or use a remembered label as a position.
+- #181 uses separate logic and servo supplies with a common ground.
+  Output stays locked until calibration. The ESP32 limits per-axis travel,
+  speed and acceleration, with immediate hold on stop or 450 ms of UART
+  silence. ACK confirms acceptance only. Missing or mismatched ACK disables
+  host motion until restart. The controller checks the PCA9685 even while
+  holding. An I²C fault disables PWM until reset. Support the head against
+  loss of torque and provide a physical servo supply cutoff.
 
 ### Two GC9A01 eyes
 
@@ -611,9 +633,13 @@ in the speaking state throughout playback. Once the speaker drains, the
 mouth stops. The listening cue follows the echo guard when another reply
 is expected. SoX signals playback at the player boundary.
 
-`eyes.py` keeps only the current state and a brief local reaction. Its
-independent serial worker refreshes the pose every 500 ms and retries an
-unavailable port. A lost host link returns the eyes to idle after two seconds.
+In robot mode (#180) the pupils respond before the neck and ease back
+as the face approaches center. Only normalized direction travels on the
+eye UART. The independent `eyes.py` worker combines expression heartbeats
+with signed `G±dd±dd` offsets. Stop, lost access and exit release the gaze.
+The ESP32 expires the offset after 500 ms without refresh and preserves
+expression and blink timing. The host retries an unavailable display port.
+A lost host link returns the eyes to idle after two seconds.
 The agent does not infer emotion from reply text. Hardware validation is pending.
 
 ### Voice tool policy
@@ -865,7 +891,7 @@ rest of the conversation available.
   sessions clear the reference. A correction does not save a fact. An
   explicit request uses the person's own words and the current confirmation policy.
 
-| Task | Mac, ONNX Runtime CPU | Pi 5, HailoRT on Hailo-8L |
+| Task | Current ONNX Runtime CPU | Planned Pi 5 Hailo-8L (#110) |
 | --- | --- | --- |
 | Object categories and boxes | [yolov8s.onnx][detector] | [yolov8s.hef][objects] |
 | Person and wrist keypoints | [yolov8s_pose.onnx][pose] | [yolov8s_pose.hef][poses] |

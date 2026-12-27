@@ -3,7 +3,7 @@
 #include <Wire.h>
 #include "neck.h"
 
-// Example limits ONLY. Verify each servo unloaded and align both horns at
+// Example limits ONLY. Verify each positional MG995 unloaded and align both horns at
 // center. The first move enables both outputs. There is no position feedback.
 constexpr bool CALIBRATED = false;
 constexpr neck::Calibration PAN = {1400, 1500, 1600, false};   // CH0, +right
@@ -14,11 +14,14 @@ constexpr int OE_PIN = 25, SDA_PIN = 21, SCL_PIN = 22, PI_RX = 16, PI_TX = 17;
 constexpr uint8_t PCA = 0x40, MODE1 = 0x00, MODE2 = 0x01, LED0_ON_L = 0x06;
 constexpr uint8_t ALL_OFF_H = 0xfd, PRE_SCALE = 0xfe, AUTO_INCREMENT = 0x20;
 constexpr uint8_t PRESCALE_50HZ = 121;  // round(25 MHz / (4096 * 50 Hz)) - 1
+constexpr uint8_t NON_INVERTING = 0x04;  // Totem pole, update on STOP, OE high drives low.
+constexpr uint32_t HEALTH_MS = 150;
 
 HardwareSerial &neckPort = USB_BENCH ? Serial : Serial2;
 neck::Reader reader;
 neck::Motion motion;
 bool ready = false, enabled = false;
+uint32_t lastCheck = 0;
 
 bool setRegister(uint8_t reg, uint8_t value) {
   Wire.beginTransmission(PCA);
@@ -34,19 +37,21 @@ bool matchesRegister(uint8_t reg, uint8_t value) {
          Wire.requestFrom(PCA, size_t(1), true) == 1 && Wire.read() == value;
 }
 
-// Refuse to send pulse counts to a reset chip running at a different frequency.
+// A reset or inverted output could turn valid counts into unsafe pulses.
 bool healthy() {
+  lastCheck = millis();
   return matchesRegister(MODE1, AUTO_INCREMENT) &&
+         matchesRegister(MODE2, NON_INVERTING) &&
          matchesRegister(PRE_SCALE, PRESCALE_50HZ);
 }
 
-bool setupPwm(bool calibrated) {
-  if (!calibrated || !PAN.valid() || !TILT.valid()) return false;
+bool setupPwm(bool calibrated, const neck::Calibration &pan, const neck::Calibration &tilt) {
+  if (!calibrated || !pan.valid() || !tilt.valid()) return false;
   if (!Wire.begin(SDA_PIN, SCL_PIN, 100000)) return false;
   Wire.setTimeOut(10);
   // NXP PCA9685 sections 7.3.1 and 7.3.5. Stop all channels before sleep.
   if (!setRegister(ALL_OFF_H, 0x10) || !setRegister(MODE1, 0x10) ||
-      !setRegister(MODE2, 0x04) || !setRegister(PRE_SCALE, PRESCALE_50HZ) ||
+      !setRegister(MODE2, NON_INVERTING) || !setRegister(PRE_SCALE, PRESCALE_50HZ) ||
       !setRegister(MODE1, AUTO_INCREMENT)) return false;
   delay(1);  // Allow at least 500 us for oscillator startup.
   return healthy();
@@ -94,7 +99,7 @@ void setup() {
   pinMode(OE_PIN, INPUT);
   if (USB_BENCH) neckPort.begin(115200);
   else neckPort.begin(115200, SERIAL_8N1, PI_RX, PI_TX);
-  ready = setupPwm(CALIBRATED);
+  ready = setupPwm(CALIBRATED, PAN, TILT);
 }
 
 void loop() {
@@ -108,5 +113,7 @@ void loop() {
     }
   }
   if (ready && motion.tick(millis()) && !writePose()) fault();
+  // Held PWM remains active after UART silence. Keep checking it at rest.
+  if (ready && enabled && millis() - lastCheck >= HEALTH_MS && !healthy()) fault();
   delay(1);
 }

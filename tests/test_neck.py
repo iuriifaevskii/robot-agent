@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from robot_agent import neck
-from robot_agent.objects import Box, Observation
+from robot_agent.objects import Box
 
 
 def box(x, y):
@@ -33,9 +33,9 @@ class NeckTests(TestCase):
         self.capture = Mock(failed=Event(), utterance=None)
         self.capture.transcribing = False
         self.watch = Mock(owner="speaker")
-        self.head = neck.Neck(self.link, self.watch, self.capture)
+        self.gaze = Mock()
+        self.head = neck.Neck(self.link, self.watch, self.capture, self.gaze)
         self.face()
-        self.reader = Mock()
 
     def face(self, x=0.5, y=0.5):
         self.watch.neck_target.return_value = self.clock(), box(x, y)
@@ -43,18 +43,63 @@ class NeckTests(TestCase):
     def actions(self):
         return [p.split(maxsplit=2)[2].strip() for p in self.packets if b" H " not in p]
 
-    def test_both_axes_once_per_frame_deadband_and_bounded_correction(self):
+    def sample(self, x, y, elapsed=0.25):
+        self.clock.return_value += elapsed
+        self.face(x, y)
+        self.head._tick()
+
+    def test_eyes_lead_and_axes_stop_independently_without_jitter(self):
         self.link.start()
-        self.face(0.55, 0.46)
+        self.sample(0.6, 0.4)
+        self.sample(0.1, 0.7)
+        x, y = self.gaze.call_args.args
+        self.assertEqual(x, -1.0)
+        self.assertAlmostEqual(y, 0.8)
+        self.clock.return_value += 0.25
+        self.head._tick()  # Same camera sample cannot confirm movement.
+        self.assertEqual(self.actions(), [b"S 0 0"])
+        self.sample(0.1, 0.7)
         self.head._tick()
-        self.clock.return_value += 0.2
-        self.face(0.1, 0.7)
-        self.head._tick()
-        self.head._tick()
-        self.clock.return_value += 0.2
-        self.face(0.9, 0.1)
-        self.head._tick()
-        self.assertEqual(self.actions(), [b"S 0 0", b"M -100 70", b"M 100 -100"])
+        self.assertEqual(self.actions(), [b"S 0 0", b"M -100 70"])
+        self.sample(0.4, 0.55)
+        self.assertEqual(self.actions()[-1], b"M -35 0")
+        self.sample(0.5, 0.5)
+        self.gaze.assert_called_with(0.0, 0.0)
+        self.sample(0.6, 0.4)
+        self.assertEqual(self.actions()[-2:], [b"M -35 0", b"S 0 0"])
+
+    def test_exact_inner_edges_stop_both_axes(self):
+        self.sample(0.2, 0.8)
+        self.sample(0.2, 0.8)
+        self.sample(0.43, 0.56)
+        self.assertEqual(self.actions(), [b"M -100 100", b"S 0 0"])
+
+    def test_failed_neck_handshake_keeps_stop_and_resume_for_eyes(self):
+        self.port.read.return_value = b""
+        self.port.read.side_effect = None
+        self.assertFalse(self.link.start())
+        self.packets.clear()
+        self.head.stop()
+        self.sample(0.8, 0.5)
+        self.gaze.assert_called_with(0.0, 0.0)
+        self.assertNotEqual(self.head.command("follow"), neck.UNAVAILABLE)
+        self.sample(0.8, 0.5)
+        self.sample(0.8, 0.5)
+        self.gaze.assert_called_with(1.0, 0.0)
+        self.assertEqual(self.head.command("left"), neck.UNAVAILABLE)
+        self.assertFalse(self.packets)
+
+    def test_reversal_or_gap_requires_new_evidence(self):
+        self.sample(0.2, 0.5)
+        self.sample(0.8, 0.5)
+        self.sample(0.8, 0.5, elapsed=0.1)
+        self.sample(0.8, 0.5, elapsed=0.8)
+        self.assertEqual(self.actions(), [])
+        self.sample(0.8, 0.5)
+        self.sample(0.1, 0.5)
+        self.assertEqual(self.actions(), [b"M 100 0", b"S 0 0"])
+        self.sample(0.1, 0.5)
+        self.assertEqual(self.actions()[-1], b"M -100 0")
 
     def test_short_speech_holds_through_transcription_until_stop_is_processed(self):
         self.face(0.9, 0.5)
@@ -89,6 +134,7 @@ class NeckTests(TestCase):
         self.clock.return_value += 1.1
         self.face(0.9, 0.5)
         self.head._tick()
+        self.sample(0.9, 0.5)
         self.capture.utterance.quiet = 1
         self.clock.return_value += 0.2
         self.face(0.5, 0.1)
@@ -103,6 +149,8 @@ class NeckTests(TestCase):
         self.clock.return_value += 3.1
         self.face(0.9, 0.5)
         self.head._tick()
+        self.assertEqual(self.actions()[-1], b"M 0 -100")
+        self.sample(0.9, 0.5)
         self.assertEqual(self.actions()[-1], b"M 100 0")
         self.head.stop()
         self.clock.return_value += 1
@@ -111,6 +159,9 @@ class NeckTests(TestCase):
         self.assertEqual(self.actions()[-1], b"S 0 0")
         self.head.command("follow")
         self.head._tick()
+        self.sample(0.5, 0.1)
+        self.assertEqual(self.actions()[-1], b"S 0 0")
+        self.sample(0.5, 0.1)
         self.assertEqual(self.actions()[-1], b"M 0 -100")
 
     def test_interrupt_stale_frame_owner_change_and_microphone_failure_abort(self):
@@ -134,36 +185,57 @@ class NeckTests(TestCase):
                 self.head._tick()
                 self.assertEqual(self.actions()[-2:], [b"C 0 0", b"S 0 0"])
 
-    def test_hold_camera_during_detection_then_glance_and_return_to_fresh_face(self):
-        self.face(0.9, 0.5)
+    def test_object_burst_cancels_motion_and_only_the_eyes_look_down(self):
+        self.sample(0.9, 0.5)
         with self.head.still():
-            self.head._tick()
-            self.assertEqual(self.actions(), [b"S 0 0"])
-            item = Observation("reply", "cup", (self.clock(), box(0.5, 0.9)))
-            self.head.glance(self.reader, item)
-        self.assertEqual(self.actions()[-1], b"M 0 100")
-        self.clock.return_value += 0.2
-        self.face(0.8, 0.5)
-        self.head._tick()
-        self.assertEqual(self.actions()[-1], b"M 0 100")
-        self.clock.return_value += 2.5
-        self.face(0.2, 0.5)
-        self.head._tick()
+            self.sample(0.9, 0.5)
+            self.sample(0.9, 0.5)
+            self.head.look_at_item((self.clock(), box(0.5, 0.9)))
+        self.gaze.assert_called_with(0.0, 1.0)
+        self.sample(0.5, 0.5)
+        self.gaze.assert_called_with(0.0, 1.0)
+        self.sample(0.2, 0.5, elapsed=0.55)
+        self.gaze.assert_called_with(-1.0, 0.0)
+        self.assertEqual(self.actions(), [b"S 0 0"])
+        self.sample(0.2, 0.5)
         self.assertEqual(self.actions()[-1], b"M -100 0")
 
-    def test_no_target_from_label_or_old_box_and_no_late_moves_after_stop(self):
-        self.head.glance(self.reader, Observation("reply", "cup"))
-        self.head.glance(self.reader, Observation("reply", "cup", (8, box(0.9, 0.1))))
-        self.reader.glance.assert_not_called()
+    def test_eyes_alone_clear_on_stale_frame_stop_and_exit(self):
+        head = neck.Neck(None, self.watch, self.capture, self.gaze)
+        self.face(0.9, 0.5)
+        head._tick()
+        self.gaze.assert_called_with(1.0, 0.0)
+        self.assertEqual(head.command("left"), neck.UNAVAILABLE)
+        self.clock.return_value += 1
+        head._tick()
+        self.gaze.assert_called_with(0.0, 0.0)
+        self.face()
+        head.look_at_item((10, box(0.2, 0.2)))
+        self.gaze.assert_called_with(0.0, 0.0)
+        head.look_at_item((11, box(0.2, 0.2)))
+        self.gaze.assert_called_with(-1.0, -1.0)
+        head.stop()
+        head.look_at_item((11, box(0.8, 0.8)))
+        head._tick()
+        self.gaze.assert_called_with(0.0, 0.0)
+        head.command("follow")
+        self.face(0.2, 0.5)
+        head._tick()
+        self.gaze.assert_called_with(-1.0, 0.0)
+        head.__exit__()
+        self.gaze.assert_called_with(0.0, 0.0)
         self.assertFalse(self.packets)
-        self.head.glance(self.reader, Observation("reply", "cup", (10, box(0.9, 0.1))))
-        _, _, cancelled, update = self.reader.glance.call_args.args
-        self.assertFalse(cancelled())
-        self.head.stop()
-        self.assertTrue(cancelled())
-        self.clock.return_value += 0.2
-        update((self.clock(), box(0.9, 0.9)))
-        self.assertEqual(self.actions(), [b"M 100 -100", b"S 0 0"])
+
+    def test_lost_owner_clears_gaze_and_pending_correction(self):
+        self.sample(0.9, 0.5)
+        self.head.look_at_item((self.clock(), box(0.1, 0.5)))
+        self.watch.owner = "other"
+        self.sample(0.9, 0.5)
+        self.gaze.assert_called_with(0.0, 0.0)
+        self.watch.owner = "speaker"
+        self.sample(0.9, 0.5)
+        self.gaze.assert_called_with(1.0, 0.0)
+        self.assertEqual(self.actions(), [b"S 0 0"])
 
     def test_link_failure_never_retries_uncertain_move(self):
         for reply in (b"", b"A 4\n", b"E 3\n", OSError("unplugged")):

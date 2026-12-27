@@ -7,6 +7,7 @@ namespace neck {
 constexpr uint32_t WATCHDOG_MS = 450;
 constexpr uint32_t TICK_MS = 20;
 constexpr int SLEW = 10;  // Thousandths of calibrated half travel per PWM cycle.
+constexpr int ACCEL = 2;  // Maximum change in signed step per cycle.
 constexpr int MAX_STEP = 100;
 constexpr int HALF = 1000;
 constexpr uint32_t LAST_SEQ = 2147483647;
@@ -99,15 +100,39 @@ struct Pose {
 
 class Motion {
   uint32_t expected = 0, lastSeen = 0, lastTick = 0;
-  Pose current = {0, 0}, target = {0, 0};
+  Pose current = {0, 0}, target = {0, 0}, velocity = {0, 0};
 
   static int bound(int value, int limit) {
     return value < -limit ? -limit : value > limit ? limit : value;
   }
 
+  // Include the proposed step. At full speed this takes 10+8+6+4+2 units.
+  static int stoppingDistance(int speed) {
+    int distance = 0;
+    for (; speed > 0; speed -= ACCEL) distance += speed;
+    return distance;
+  }
+
+  static void advance(int &position, int goal, int &speed) {
+    int delta = goal - position;
+    int limit = SLEW;
+    while (stoppingDistance(limit) > (delta < 0 ? -delta : delta)) --limit;
+    // A new target can arrive inside the braking distance or behind us.
+    // Decelerate through zero before reversing. A stop bypasses this ramp.
+    int desired = delta < 0 ? -limit : limit;
+    if (desired * speed < 0) desired = 0;
+    speed += bound(desired - speed, ACCEL);
+    position = bound(position + speed, HALF);
+  }
+
+  void hold() {
+    target = current;
+    velocity = {0, 0};
+  }
+
   void expire(uint32_t now) {
     if (expected && now - lastSeen >= WATCHDOG_MS) {
-      target = current;
+      hold();
       expected = 0;
     }
   }
@@ -118,7 +143,7 @@ class Motion {
   bool accept(const Command &cmd, uint32_t now) {
     expire(now);  // A late heartbeat must not revive an old slew.
     if (cmd.op == 'S') {
-      target = current;  // Even an out-of-order stop wins.
+      hold();  // Even an out-of-order stop wins.
       if (expected && expected != cmd.sequence) {
         expected = 0;    // Reject any delayed move from the previous session.
         return false;
@@ -132,18 +157,22 @@ class Motion {
     if (cmd.op == 'M') {
       // Replace the old target, never queue movements behind it.
       target = {bound(current.pan + cmd.x, HALF), bound(current.tilt + cmd.y, HALF)};
+      // A zero correction holds that axis as soon as it is back in band.
+      if (!cmd.x) velocity.pan = 0;
+      if (!cmd.y) velocity.tilt = 0;
     }
     return true;
   }
 
   bool tick(uint32_t now) {
     expire(now);
-    if (now - lastTick < TICK_MS ||
-        (current.pan == target.pan && current.tilt == target.tilt)) return false;
+    if (now - lastTick < TICK_MS) return false;
+    if (!velocity.pan && !velocity.tilt &&
+        current.pan == target.pan && current.tilt == target.tilt) return false;
     lastTick = now;  // No catch-up bursts after a stall.
-    current.pan += bound(target.pan - current.pan, SLEW);
-    current.tilt += bound(target.tilt - current.tilt, SLEW);
-    return true;
+    advance(current.pan, target.pan, velocity.pan);
+    advance(current.tilt, target.tilt, velocity.tilt);
+    return velocity.pan || velocity.tilt;
   }
 };
 

@@ -632,9 +632,10 @@ class RegisteredVoice:
                 self.usage_untrusted = dialog.chat.usage_untrusted
 
     def _neck(self, access: _Access):
-        if self.neck_link is None:
+        gaze = getattr(self.voice.eyes, "gaze", None)
+        if self.neck_link is None and gaze is None:
             return nullcontext()
-        return Neck(self.neck_link, access.watch, self.voice.capture)
+        return Neck(self.neck_link, access.watch, self.voice.capture, gaze)
 
     def _look(self, access: _Access, neck: Neck | None, held: bool) -> "Observation":
         access.check()
@@ -648,10 +649,10 @@ class RegisteredVoice:
 
         with neck.still() if neck else nullcontext():
             result = self._objects.ask(access.watch, held, check_active, cue)
-            if neck and held and result.target:
+            if neck and result.label and result.target:
                 check_active()
                 access.check()
-                neck.glance(self._objects, result)
+                neck.look_at_item(result.target)
             return result
 
     def _use_provider(self, access: _Access, speaker: _SpeakerCheck | None) -> bool:

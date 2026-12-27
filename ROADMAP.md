@@ -289,17 +289,21 @@ short grace period or a new wake after the interaction ends.
 
 [#168](https://github.com/iuriifaevskii/robot-agent/issues/168) implements
 the [neck firmware, Pi link and commissioning guide](docs/esp32-neck.md).
-The third ESP32 handles both axes. The initial controller stays locked until
-the operator configures calibration. Robot mode follows one verified face,
-accepts local steps, center, stop and resume, and can glance at a held item.
+The third ESP32 drives two positional MG995 servos (#181). Outputs stay
+locked until calibration. One head-mounted Camera Module 3 supplies the
+verified face for automatic tracking (#179). Keep local steps, center,
+stop and resume. Hold on face loss. Selected-object tracking (#111) was
+closed as not planned.
 
-- Bench-check each axis, direction, load, cable clearance, physical power
-  cutoff, stop latency and UART loss before mounting the head.
+- Confirm each servo type, direction, pulse limits and supply polarity
+  unloaded. Check the cutoff, UART loss and I²C fault response. Measure
+  peak current, voltage sag, heating, cable clearance and stopping distance
+  with the supported head before unattended operation.
 - Check simple local directions from #108 with the chat provider offline.
   Model-proposed movement remains out of scope for this controller.
 - Validate Camera Module 3 with voice and both displays under #144 and #145.
-  Record timing, identity gaps and peak RAM. Keep continuous selected-object
-  tracking with its own explicit request under #111.
+  Record timing, identity gaps and peak RAM. Verify that jitter stays
+  inside the quiet zone and each axis settles without hunting.
 
 **Done when** the assembled head stays within its calibrated limits and
 stops reliably on command, lost identity, camera failure or link loss.
@@ -307,7 +311,10 @@ stops reliably on command, lost identity, camera failure or link loss.
 ## 7. Physical eyes and visual feedback
 
 [Eye firmware and wiring](docs/esp32-eyes.md) (#112) support two round
-displays on a dedicated ESP32. Test the two USB boards on Mac first, then
+displays on a dedicated ESP32. Under #180, check that both pupils lead
+the head, return toward center and briefly look at an identified object
+without moving the neck. Verify face loss, stop, standby and independent
+display operation with the neck disconnected. Test eyes and mouth on USB, then
 the two GPIO UARTs on Pi 5. Verify the eye states and LED mouth together
 during wake, a slow reply, replay, nearby speech, standby and device loss.
 Check power and frame timing on the physical displays. Keep the microphone
@@ -341,8 +348,8 @@ on the 4 GB Pi.
    the previous item briefly. Within 15 seconds «Як ним користуватися?»
    can refer to its category and «А зараз?» always requests a fresh look.
    Verify that a correction alone saves nothing and that changing speakers
-   clears the reference. #168 allows a brief look at the verified hand.
-   Continuous tracking stays separate under #111.
+   clears the reference. Hold the neck during the three-frame observation.
+   Only the eyes can use the last item position. No follow-up tracking runs.
 
 **Done when** the robot can name supported objects or explain uncertainty
 without losing the speaker or leaking camera data. Check a fresh spoken
