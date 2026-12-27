@@ -589,8 +589,8 @@ class RegisteredVoice:
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
         watch = access.watch
-        dialog.chat.summary_permitted = (
-            lambda: watch.owner == profile.user_id and watch.valid()
+        dialog.chat.summary_permitted = lambda: (
+            watch.owner == profile.user_id and watch.valid()
         )
         dialog.registered = True
         dialog.confirmations = self.confirmations

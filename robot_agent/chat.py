@@ -64,6 +64,7 @@ MAX_SUMMARY_WAIT_TURNS = 15
 REPORTED_SUMMARY_FAILURES = 3
 FINAL_SUMMARY_WAIT_SECONDS = 30
 STANDBY_WAIT_SECONDS = 8
+SUMMARY_DRAIN_SECONDS = 0.5
 _log = logging.getLogger(__name__)
 
 
@@ -144,6 +145,11 @@ class ActiveChat:
     summary_report: Callable[[SummaryOutcome], None] | None = None
     summary_on_standby: bool = False
     summary_dirty: bool = False
+
+    def reset_summary_state(self) -> None:
+        """A new session does not inherit another session's backoff."""
+        self.summary_dirty = False
+        self.summary_wait = self.summary_failures = 0
 
 
 def _provider_ready(chat: ActiveChat) -> bool:
@@ -357,8 +363,12 @@ def cancel_summary(chat: ActiveChat) -> None:
         return
     job.permission.stopped.set()
     # The worker polls the signal during the async call, including preflight.
-    wait([job.result])
+    wait([job.result], timeout=SUMMARY_DRAIN_SECONDS)
     collect_summary(chat)
+    if chat.summary_job is not None:
+        # Cancellation is cooperative. Never let a hung transport block teardown.
+        chat.usage_untrusted = True
+        _status(chat, SummaryOutcome.FAILED)
 
 
 def collect_summary(chat: ActiveChat) -> None:
@@ -369,28 +379,35 @@ def collect_summary(chat: ActiveChat) -> None:
     chat.summary_job = None
     if job.result.cancelled():
         return
+    current = job.owner == (chat.user_id, chat.session_id)
     error = job.result.exception()
     if error is not None:
         if isinstance(error, AgentRequestError):
             _record_usage(chat, error.usage, job.owner)
-        if not isinstance(error, Interrupted):
+        if current and not isinstance(error, Interrupted):
             _summary_failed(chat)
         return
     text, usage = job.result.result()
     _record_usage(chat, usage, job.owner)
-    if job.permission and (
-        job.permission.cancelled() or job.owner != (chat.user_id, chat.session_id)
-    ):
+    if job.permission and (job.permission.cancelled() or not current):
         _status(chat, SummaryOutcome.SKIPPED)
         return
+    _commit_summary(chat, job, text, current=current)
+
+
+def _commit_summary(
+    chat: ActiveChat, job: _SummaryJob, text: str, *, current: bool
+) -> None:
     try:
         if not chat.store.save_summary(*job.owner, text, job.last, job.covered):
             _status(chat, SummaryOutcome.SKIPPED)
             return
     except StorageError:
-        _summary_failed(chat)
+        if current:
+            _summary_failed(chat)
         return
-    chat.summary_failures = chat.summary_wait = 0
+    if current:
+        chat.summary_failures = chat.summary_wait = 0
     _status(chat, SummaryOutcome.SAVED)
 
 
@@ -497,7 +514,12 @@ def _final_summary(
     span = (state.covered + 1, state.total)
     transcript, last = _summary_batch(limits, chat, state, span)
     limits.check_active()
-    text, usage = request_summary(model_name, state.text, transcript, limits)
+    try:
+        text, usage = request_summary(model_name, state.text, transcript, limits)
+    except (asyncio.CancelledError, RuntimeError, OSError, ValueError) as exc:
+        # An access check can interrupt the provider. Keep that signal intact.
+        limits.check_active()
+        raise AgentRequestError("Final summary unavailable.") from exc
     _record_usage(chat, usage)
     limits.check_active()
     owner = chat.user_id, chat.session_id

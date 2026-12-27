@@ -121,3 +121,40 @@ def test_verified_worker_cancels_async_provider_on_loss(monkeypatch):
     assert current.store.load_summary(current.user_id, session) is None
     assert current.store.turn_count(current.user_id, session) == 4
     current.store.close()
+
+
+def test_cancelled_task_always_settles_worker():
+    def cancelled():
+        raise asyncio.CancelledError
+
+    job = background.start(cancelled)
+    assert isinstance(job.exception(timeout=2), asyncio.CancelledError)
+
+
+def test_stalled_cancellation_cannot_block_or_commit(monkeypatch):
+    database = _isolate_env(monkeypatch)
+    session = _seed_turns(database, _turns(4))
+    future = Future()
+    monkeypatch.setattr(background, "start", lambda _work: future)
+    monkeypatch.setattr(chat, "SUMMARY_DRAIN_SECONDS", 0)
+    current = cli._open_chat(resolve_user(), 2)
+    current.summary_permitted = lambda: True
+    limits = agent.ModelLimits(2, 4096, 256, summary_after_turns=2)
+
+    chat._start_summary("test-model", limits, current)
+    chat.cancel_summary(current)
+    assert current.usage_untrusted
+    future.set_result(("late", None))
+    chat.collect_summary(current)
+    assert current.store.load_summary(current.user_id, session) is None
+    current.store.close()
+
+
+def test_background_failure_does_not_throttle_another_session(monkeypatch):
+    database = _setup(monkeypatch, window="0", after="1")
+    backend = _install(monkeypatch, ["", "Other session."])
+
+    _run(monkeypatch, ["first", "/new", "second", "/exit"])
+
+    assert len(backend.summarizer) == 2
+    assert _summary_rows(database)[0][1:] == ("Other session.", 1)

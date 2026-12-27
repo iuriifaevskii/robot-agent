@@ -32,13 +32,7 @@ def test_update_retains_corrections_and_open_questions_across_restart(monkeypatc
     session = _seed_turns(database, [*_turns(1), correction, *_turns(2, 3)])
     _store_summary(database, session, _LEGACY, 1)
     large = _UPDATED.replace("Robot neck", "Robot neck " + "discussion " * 500)
-    update = (
-        "[Topic] Robot neck\n"
-        "[Decisions] =\n"
-        "[Details] =\n"
-        "[Corrections] =\n"
-        "[Open] -"
-    )
+    update = "[Topic] Robot neck\n[Decisions] =\n[Details] =\n[Corrections] =\n[Open] -"
     backend = _install(monkeypatch, [large, update])
 
     _run(monkeypatch, ["q5", "/exit"])

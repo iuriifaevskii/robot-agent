@@ -103,7 +103,7 @@ def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
         history = chat.store.load_recent(user_id, session, window)
         chat.user_id, chat.display_name = user_id, target.display_name
         chat.session_id, chat.history = session, history
-        chat.summary_dirty = False
+        chat.reset_summary_state()
 
 
 def _grounded(command: Command, request: str) -> bool:
@@ -480,6 +480,8 @@ class Conversation:
     def standby(self) -> None:
         self.sleeping = True
         self.reset()
+        if self.neck and self.chat.summary_on_standby and self.chat.summary_dirty:
+            self.neck.stop()
         standby_summary(self.model, self.limits, self.chat)
 
     def _exit(self) -> None:
@@ -491,6 +493,8 @@ class Conversation:
             "Підсумувати розмову та вийти? Це може бути платний запит.",
             spoken.SUMMARIZE,
         )
+        if self.neck:
+            self.neck.stop()
         outcome = final_summary(self.model, self.limits, self.chat)
         self._exit()
         return spoken.SUMMARY_RESULTS[outcome]
@@ -686,7 +690,7 @@ class Conversation:
         chat = self.chat
         cancel_summary(chat)
         chat.session_id = create_session(chat.store, chat.user_id, chat.display_name)
-        chat.summary_dirty = False
+        chat.reset_summary_state()
         chat.history = []
         self.reset()
         return "Починаємо нову розмову."
@@ -709,7 +713,7 @@ class Conversation:
             chat.store, chat.user_id, item.key, self.limits.max_history_turns
         )
         chat.session_id = item.key
-        chat.summary_dirty = False
+        chat.reset_summary_state()
         self.reset()
         return "Розмову відновлено."
 

@@ -18,13 +18,11 @@ def start(work: Callable[[], Any]) -> Future:
 
 
 def _run(work: Callable[[], Any], future: Future) -> None:
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
+    # Resolve the future even on cancellation or failure to create the loop.
     try:
-        future.set_result(work())
-    except Exception as exc:
-        # Not handled here: result() raises it again on the main thread.
+        with asyncio.Runner():
+            result = work()
+    except BaseException as exc:
         future.set_exception(exc)
-    finally:
-        asyncio.set_event_loop(None)
-        loop.close()
+    else:
+        future.set_result(result)

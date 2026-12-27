@@ -490,6 +490,7 @@ def _new_session(args: list[str], chat: ActiveChat) -> None:
         print(str(exc), file=sys.stderr)
         return
     chat.session_id = session_id
+    chat.reset_summary_state()
     chat.history = []
     print(session_id)
 
@@ -525,6 +526,8 @@ def _resume_session(
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         return
+    if chat.session_id != args[0]:
+        chat.reset_summary_state()
     chat.session_id = args[0]
     chat.history = history
     print(args[0])

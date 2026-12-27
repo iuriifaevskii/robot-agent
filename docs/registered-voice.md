@@ -404,6 +404,32 @@ conversational audio and retain them under its own policies. SQLite stores
 daily STT counters by provider. Chat can send
 transcribed text and selected context to OpenAI. For a related follow-up,
 this can include the [recent object category](local-objects.md#what-runs)
-during a 15-second window. Registered voice skips
-background summaries. Existing summaries and an explicitly requested final
-summary remain available when enabled.
+during a 15-second window.
+
+### Keeping a conversation across wakes
+
+With the example settings, after 17 saved exchanges the robot sends the
+oldest five for a paid summary while you continue talking. The most recent
+12 stay available in full when the input allows. A loss of verification
+cancels pending work. The next verified conversation can pick up from the
+last saved summary. Raw exchanges remain in the same SQLite session.
+
+Set `AGENT_SUMMARY_ON_STANDBY=1` in an existing `.env` to also summarize
+on «До побачення» or inactivity. This can take up to eight seconds before
+the next wake, plus cancellation cleanup. It allows one additional paid
+request if you had new dialogue and at least `AGENT_SUMMARY_AFTER_TURNS`
+exchanges remain uncovered. Set it to `0` to keep just rolling and explicit
+summaries. Set `AGENT_SUMMARY_AFTER_TURNS=0` to disable all three and
+ignore any saved summary. Restart the process after changing settings.
+
+«Підсумуй і вийди» asks for a final summary, speaks the result and quits.
+The terminal reports `Summary saved`, `Summary partial`, `Summary skipped`
+or `Summary failed` without printing private text. A partial result means
+more exchanges remain for a later batch. To inspect recent coverage without
+printing any conversations, run this from the checkout with the default path.
+
+```bash
+sqlite3 -readonly -header -column robot-agent.sqlite3 \
+  'SELECT covered_through, length(text) AS chars, updated_at
+   FROM summaries ORDER BY updated_at DESC LIMIT 10;'
+```

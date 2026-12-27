@@ -697,6 +697,23 @@ def test_robot_summary_exit_is_accurate_and_private(
         assert saved is None
 
 
+def test_standby_provider_error_stays_private_and_allows_next_wake(
+    devices, monkeypatch, capsys
+):
+    key, summary = _summary_session(devices, monkeypatch, 4)
+    monkeypatch.setenv("AGENT_SUMMARY_ON_STANDBY", "1")
+    summary.side_effect = RuntimeError("private transport error")
+
+    devices.run("Робот, Q5", "", "Робот, Покажи мої факти", "")
+
+    assert devices.spoken == ["reply", STANDBY, NO_FACTS, STANDBY]
+    assert devices.store.load_summary(*key) is None
+    captured = capsys.readouterr()
+    assert "Summary failed" in captured.err
+    assert "private" not in str(captured)
+    summary.assert_called_once()
+
+
 def test_loss_before_commit_rolls_back_personal_change(devices):
     store = devices.store
     owner = devices.known()
