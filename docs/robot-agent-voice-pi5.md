@@ -96,8 +96,12 @@ With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-
 Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
 enabling both overlays. Setup already installs the serial dependencies.
 For a third ESP32 on UART4, follow the [two-axis neck guide](esp32-neck.md).
-Leave `AGENT_NECK_PORT` empty until you have tested the camera and calibrated
-both axes.
+Use `USB_BENCH = false` for Pi GPIO. Before connecting the MG995 servos,
+verify the [OE pull-up](esp32-neck.md#підтяжка-oe) and choose the
+[terminal block](esp32-neck.md#зелена-клема-та-два-цілі-штекери) or
+[external distribution](esp32-neck.md#зовнішній-розподільник) according
+to the board’s current rating. Leave `AGENT_NECK_PORT` empty until the
+camera and both calibrated axes pass bench checks.
 `./scripts/pi.sh check` reports access to UART0, UART2 and UART4 without opening them.
 The boot service uses the same settings as the foreground run.
 
