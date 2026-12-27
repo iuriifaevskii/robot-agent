@@ -172,7 +172,8 @@ def main() -> int:
     except EOFError:
         return 0
     except KeyboardInterrupt:
-        print("\nПеревірку перервано. Вимкни живлення серво.")
+        print()
+        print("Перевірку перервано. Вимкни живлення серво.")
         return 130
     except (OSError, ValueError, termios.error) as exc:
         print(exc, file=sys.stderr)
