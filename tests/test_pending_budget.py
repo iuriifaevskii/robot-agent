@@ -85,11 +85,12 @@ def test_even_base_prompt_exceeds_limit_without_generation(monkeypatch, capsys):
     def unexpected(messages, _info):
         pytest.fail("over-limit request reached generation")
 
-    model = _CountingModel([2500, 2300, 2100, 2000], unexpected)
+    model = _CountingModel([2500, 2300, 2100, 2000, 2000, 2000], unexpected)
     _use_model(monkeypatch, model)
     _run(monkeypatch, ["probe"])
 
-    assert len(model.checked) == 4
+    assert [len(sent) - 1 for sent in model.checked] == [2, 2, 2, 2, 1, 0]
+    assert "previous summary" in model.checked[-1][-1]
     assert PENDING_LABEL not in model.checked[-1][-1]
     assert "input token limit of 1999" in capsys.readouterr().err
     assert len(_prompts(_saved(database, session))) == 8
@@ -97,7 +98,8 @@ def test_even_base_prompt_exceeds_limit_without_generation(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("failure", ["provider", "response", "tool"])
-def test_no_replay_once_generation_starts(monkeypatch, failure, capsys):
+@pytest.mark.parametrize("rejected", [0, 4])
+def test_no_replay_once_generation_starts(monkeypatch, failure, rejected, capsys):
     database, session = _prepare(monkeypatch, 2500)
     monkeypatch.setenv("AGENT_SAVE_FAILED_INPUT", "1")
     clock_calls = _fix_clock(monkeypatch)
@@ -115,12 +117,12 @@ def test_no_replay_once_generation_starts(monkeypatch, failure, capsys):
             usage=RequestUsage(input_tokens=2501, output_tokens=1),
         )
 
-    model = _CountingModel([2500, 2501], respond)
+    model = _CountingModel([2501] * rejected + [2500, 2501], respond)
     _use_model(monkeypatch, model)
     _run(monkeypatch, ["probe"])
 
     assert len(generations) == 1
-    assert len(model.checked) == (2 if failure == "tool" else 1)
+    assert len(model.checked) == rejected + (2 if failure == "tool" else 1)
     assert clock_calls[0] == (1 if failure == "tool" else 0)
     assert "Agent request failed" in capsys.readouterr().err
     assert len(_prompts(_saved(database, session))) == 8

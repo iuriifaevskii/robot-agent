@@ -9,7 +9,14 @@ from dataclasses import dataclass, field, replace
 
 from robot_agent import spoken, tools
 from robot_agent.agent import ModelLimits
-from robot_agent.chat import ActiveChat, Problem, complete_turn, final_summary
+from robot_agent.chat import (
+    ActiveChat,
+    Problem,
+    cancel_summary,
+    complete_turn,
+    final_summary,
+    standby_summary,
+)
 from robot_agent.context import matching_facts
 from robot_agent.identity import (
     InvalidDisplayName,
@@ -96,6 +103,7 @@ def switch_profile(chat: ActiveChat, user_id: str, window: int) -> None:
         history = chat.store.load_recent(user_id, session, window)
         chat.user_id, chat.display_name = user_id, target.display_name
         chat.session_id, chat.history = session, history
+        chat.summary_dirty = False
 
 
 def _grounded(command: Command, request: str) -> bool:
@@ -432,7 +440,7 @@ class Conversation:
             "show_help": self._help,
             "replay_last_reply": lambda: self.last_reply or "Ще немає відповіді.",
             "stop_speech": lambda: None,
-            "sleep": self._sleep,
+            "sleep": self.standby,
             "exit_agent": self._exit,
             "summarize_and_exit": self._summarize,
             "list_memories": lambda: self._facts(""),
@@ -469,9 +477,10 @@ class Conversation:
     def _help(self) -> str:
         return spoken.HELP + (_PROFILE_HELP if self.limits.voice_profiles else "")
 
-    def _sleep(self) -> None:
+    def standby(self) -> None:
         self.sleeping = True
         self.reset()
+        standby_summary(self.model, self.limits, self.chat)
 
     def _exit(self) -> None:
         self.done = True
@@ -482,9 +491,9 @@ class Conversation:
             "Підсумувати розмову та вийти? Це може бути платний запит.",
             spoken.SUMMARIZE,
         )
-        final_summary(self.model, self.limits, self.chat)
+        outcome = final_summary(self.model, self.limits, self.chat)
         self._exit()
-        return None if self.confirmations else "Завершую розмову."
+        return spoken.SUMMARY_RESULTS[outcome]
 
     def approves(self, answer: str) -> bool:
         return spoken.approves(answer, self.verbs)
@@ -675,7 +684,9 @@ class Conversation:
     def _new(self) -> str:
         self._confirm_change("Почати нову розмову?", spoken.START)
         chat = self.chat
+        cancel_summary(chat)
         chat.session_id = create_session(chat.store, chat.user_id, chat.display_name)
+        chat.summary_dirty = False
         chat.history = []
         self.reset()
         return "Починаємо нову розмову."
@@ -693,10 +704,12 @@ class Conversation:
         if chat.session_id == item.key:
             return "Ця розмова вже активна."
         self._confirm_change(f"Відкрити розмову від {item.label}?", spoken.OPEN)
+        cancel_summary(chat)
         chat.history = resume_session(
             chat.store, chat.user_id, item.key, self.limits.max_history_turns
         )
         chat.session_id = item.key
+        chat.summary_dirty = False
         self.reset()
         return "Розмову відновлено."
 

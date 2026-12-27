@@ -1,11 +1,13 @@
 """Conversation operations shared by typed and spoken input."""
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable
 from concurrent.futures import Future, wait
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
+from threading import Event
 from typing import NamedTuple
 
 from pydantic_ai.messages import ModelMessage
@@ -33,6 +35,7 @@ from robot_agent.context import (
     transcript_char_limit,
 )
 from robot_agent.conversation import ConversationConfigError
+from robot_agent.interrupt import Interrupted
 from robot_agent.memory import list_memories
 from robot_agent.storage import ConversationStore, StorageError
 from robot_agent.usage import (
@@ -60,6 +63,7 @@ DRAFT_SAVED_MESSAGE = (
 MAX_SUMMARY_WAIT_TURNS = 15
 REPORTED_SUMMARY_FAILURES = 3
 FINAL_SUMMARY_WAIT_SECONDS = 30
+STANDBY_WAIT_SECONDS = 8
 _log = logging.getLogger(__name__)
 
 
@@ -82,6 +86,28 @@ class _SummaryState(NamedTuple):
     total: int
 
 
+class SummaryOutcome(Enum):
+    """Only these fixed status words may reach the registered voice log."""
+
+    SAVED = "saved"
+    PARTIAL = "partial"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+@dataclass
+class _Permission:
+    """Worker threads may read the face gate and stop signal, never SQLite."""
+
+    permitted: Callable[[], bool]
+    stopped: Event = field(default_factory=Event)
+
+    def cancelled(self) -> bool:
+        if not self.stopped.is_set() and not self.permitted():
+            self.stopped.set()
+        return self.stopped.is_set()
+
+
 class _SummaryJob(NamedTuple):
     """A running summary, bound to the session and coverage it started from."""
 
@@ -89,6 +115,7 @@ class _SummaryJob(NamedTuple):
     covered: int
     last: int
     result: Future
+    permission: _Permission | None
 
 
 @dataclass
@@ -113,7 +140,10 @@ class ActiveChat:
     missing_config: tuple[str, ...] = ()
     problem: Problem | None = None
     draft_saved: bool = False
-    allow_background_summary: bool = True
+    summary_permitted: Callable[[], bool] | None = None
+    summary_report: Callable[[SummaryOutcome], None] | None = None
+    summary_on_standby: bool = False
+    summary_dirty: bool = False
 
 
 def _provider_ready(chat: ActiveChat) -> bool:
@@ -170,8 +200,9 @@ def complete_turn(
     chat.store.append_turn(chat.user_id, chat.session_id, reply.produced)
     chat.history = reply.history
     collect_summary(chat)
-    if chat.allow_background_summary:
-        _start_summary(model_name, limits, chat)
+    if isinstance(reply.text, str):
+        chat.summary_dirty = True
+    _start_summary(model_name, limits, chat)
     return reply.text
 
 
@@ -228,22 +259,21 @@ def _summary_context(
     if limits.summary_after_turns <= 0:
         return _SummaryState("", 0, 0), chat.history
     try:
-        state = _summary_state(chat)
+        state = _summary_state(chat, limits)
     except StorageError as exc:
         chat.report(f"Warning: {exc}")
         return _SummaryState("", 0, 0), chat.history
-    size = summary_char_limit(limits.max_request_input_tokens)
-    state = state._replace(text=fit_summary(state.text, size))
     count = sendable_turns(state.total, limits.max_history_turns, state.covered)
     return state, recent_turns(chat.history, count)
 
 
-def _summary_state(chat: ActiveChat) -> _SummaryState:
+def _summary_state(chat: ActiveChat, limits: ModelLimits) -> _SummaryState:
     stored = chat.store.load_summary(chat.user_id, chat.session_id)
     total = chat.store.turn_count(chat.user_id, chat.session_id)
     if stored is None:
         return _SummaryState("", 0, total)
-    return _SummaryState(stored[0], stored[1], total)
+    size = summary_char_limit(limits.max_request_input_tokens)
+    return _SummaryState(fit_summary(stored[0], size), stored[1], total)
 
 
 def _start_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
@@ -257,7 +287,7 @@ def _start_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> No
         chat.summary_wait -= 1
         return
     try:
-        state = _summary_state(chat)
+        state = _summary_state(chat, limits)
         span = summary_span(
             state.total,
             limits.max_history_turns,
@@ -267,18 +297,28 @@ def _start_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> No
         if span is None or _budget_problem(chat) is not None:
             return
         transcript, last = _summary_batch(limits, chat, state, span)
-    except StorageError as exc:
-        _summary_failed(chat, exc)
+    except StorageError:
+        _summary_failed(chat)
         return
-    # The worker has its own event loop and must outlive an interrupted turn.
+    permission = _Permission(chat.summary_permitted) if chat.summary_permitted else None
+    if permission:
+        limits.check_active()
     detached = replace(limits, runner=None, cancelled=None, on_wait=None)
+
+    def work():
+        if permission is None:
+            return request_summary(model_name, state.text, transcript, detached)
+        with asyncio.Runner() as runner:
+            guarded = replace(detached, runner=runner, cancelled=permission.cancelled)
+            guarded.check_active()
+            return request_summary(model_name, state.text, transcript, guarded)
+
     chat.summary_job = _SummaryJob(
         (chat.user_id, chat.session_id),
         state.covered,
         last,
-        background.start(
-            lambda: request_summary(model_name, state.text, transcript, detached)
-        ),
+        background.start(work),
+        permission,
     )
 
 
@@ -310,62 +350,119 @@ def _summary_batch(
     return "\n".join(parts), last
 
 
+def cancel_summary(chat: ActiveChat) -> None:
+    """Revoke a verified job and drain it before the encounter goes away."""
+    job = chat.summary_job
+    if job is None or job.permission is None:
+        return
+    job.permission.stopped.set()
+    # The worker polls the signal during the async call, including preflight.
+    wait([job.result])
+    collect_summary(chat)
+
+
 def collect_summary(chat: ActiveChat) -> None:
-    """Store a finished background summary. Return at once when it is running."""
+    """Account for a completed job once, even if its result must be discarded."""
     job = chat.summary_job
     if job is None or not job.result.done():
         return
     chat.summary_job = None
-    try:
-        text, usage = job.result.result()
-    except AgentRequestError as exc:
-        _record_usage(chat, exc.usage, job.owner)
-        _summary_failed(chat, exc)
+    if job.result.cancelled():
         return
+    error = job.result.exception()
+    if error is not None:
+        if isinstance(error, AgentRequestError):
+            _record_usage(chat, error.usage, job.owner)
+        if not isinstance(error, Interrupted):
+            _summary_failed(chat)
+        return
+    text, usage = job.result.result()
     _record_usage(chat, usage, job.owner)
-    try:
-        stored = chat.store.load_summary(*job.owner)
-        if (stored[1] if stored else 0) == job.covered:
-            chat.store.save_summary(*job.owner, text, job.last)
-    except StorageError as exc:
-        _summary_failed(chat, exc)
+    if job.permission and (
+        job.permission.cancelled() or job.owner != (chat.user_id, chat.session_id)
+    ):
+        _status(chat, SummaryOutcome.SKIPPED)
         return
-    chat.summary_failures = 0
+    try:
+        if not chat.store.save_summary(*job.owner, text, job.last, job.covered):
+            _status(chat, SummaryOutcome.SKIPPED)
+            return
+    except StorageError:
+        _summary_failed(chat)
+        return
+    chat.summary_failures = chat.summary_wait = 0
+    _status(chat, SummaryOutcome.SAVED)
 
 
-def _summary_failed(chat: ActiveChat, exc: Exception) -> None:
-    """Postpone the next attempt. Only a lasting problem reaches the operator."""
+def _status(
+    chat: ActiveChat, outcome: SummaryOutcome, detail: str = ""
+) -> SummaryOutcome:
+    if chat.summary_report:
+        chat.summary_report(outcome)
+    elif detail:
+        chat.report(detail)
+    return outcome
+
+
+def _summary_failed(chat: ActiveChat) -> None:
+    """Back off without exposing provider errors, which can include user text."""
     chat.summary_failures += 1
-    chat.summary_wait = min(2**chat.summary_failures - 1, MAX_SUMMARY_WAIT_TURNS)
-    _log.info("Summary postponed: %s", exc)
-    if chat.summary_failures == REPORTED_SUMMARY_FAILURES:
-        chat.report(f"Warning: summaries keep failing. {exc}")
+    pause = 2 ** min(chat.summary_failures, 4) - 1
+    chat.summary_wait = min(pause, MAX_SUMMARY_WAIT_TURNS)
+    _log.info("Summary postponed for %d turns", chat.summary_wait)
+    if chat.summary_report or chat.summary_failures == REPORTED_SUMMARY_FAILURES:
+        _status(chat, SummaryOutcome.FAILED, "Warning: summaries keep failing.")
 
 
-def final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
-    """Summarize the selected session's new turns for /exit --summarize.
-
-    A running background summary is awaited first, so no turn is paid for
-    twice. Then at most one request covers the uncovered turns, including the
-    recent-history window, as far as they fit. Any refusal or failure is
-    reported once and never stops the exit.
-    """
-    if limits.summary_after_turns <= 0:
-        chat.report(SUMMARY_DISABLED)
+def standby_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
+    """At most one extra request on a natural voice boundary with new dialogue."""
+    dirty, chat.summary_dirty = chat.summary_dirty, False
+    if not (dirty and chat.summary_on_standby and limits.summary_after_turns > 0):
         return
+    deadline = time.monotonic() + STANDBY_WAIT_SECONDS
+
+    def cancelled() -> bool:
+        limits.check_active()
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        return False
+
+    with asyncio.Runner() as runner:
+        guarded = replace(
+            limits, runner=limits.runner or runner, cancelled=cancelled, on_wait=None
+        )
+        final_summary(model_name, guarded, chat, automatic=True)
+
+
+def final_summary(
+    model_name: str, limits: ModelLimits, chat: ActiveChat, *, automatic: bool = False
+) -> SummaryOutcome:
+    """Settle rolling work, then cover at most one new batch, including recent turns."""
+    if limits.summary_after_turns <= 0:
+        return _status(chat, SummaryOutcome.SKIPPED, SUMMARY_DISABLED)
     try:
-        if _summary_settled(limits, chat):
-            _final_summary(model_name, limits, chat)
+        limits.check_active()
+        if not _summary_settled(limits, chat):
+            return _status(
+                chat,
+                SummaryOutcome.SKIPPED,
+                "Final summary skipped. An earlier summary is still running.",
+            )
+        if automatic and chat.summary_wait:
+            return _status(chat, SummaryOutcome.SKIPPED)
+        return _final_summary(model_name, limits, chat)
     except AgentRequestError as exc:
         _record_usage(chat, exc.usage)
-        limits.check_active()
-        chat.report(f"Warning: final summary skipped. {exc}")
+        warning = "Warning: final summary skipped."
     except StorageError as exc:
-        chat.report(f"Warning: final summary skipped. {exc}")
+        warning = f"Warning: final summary skipped. {exc}"
+    except TimeoutError:
+        warning = "Final summary timed out."
     except KeyboardInterrupt:
         if limits.cancelled is not None:
             raise
-        chat.report("Final summary interrupted.")
+        warning = "Final summary interrupted."
+    return _status(chat, SummaryOutcome.FAILED, warning)
 
 
 def _summary_settled(limits: ModelLimits, chat: ActiveChat) -> bool:
@@ -373,34 +470,44 @@ def _summary_settled(limits: ModelLimits, chat: ActiveChat) -> bool:
     while chat.summary_job and not chat.summary_job.result.done():
         limits.check_active()
         if time.monotonic() >= deadline:
-            chat.report("Final summary skipped. An earlier summary is still running.")
             return False
         wait([chat.summary_job.result], timeout=0.05)
     collect_summary(chat)
     return True
 
 
-def _final_summary(model_name: str, limits: ModelLimits, chat: ActiveChat) -> None:
-    state = _summary_state(chat)
+def _final_summary(
+    model_name: str, limits: ModelLimits, chat: ActiveChat
+) -> SummaryOutcome:
+    state = _summary_state(chat, limits)
     new_turns = state.total - state.covered
     if new_turns < limits.summary_after_turns:
-        chat.report(
+        return _status(
+            chat,
+            SummaryOutcome.SKIPPED,
             f"Too few new turns to summarize: {max(new_turns, 0)} of "
-            f"{limits.summary_after_turns} needed."
+            f"{limits.summary_after_turns} needed.",
         )
-        return
-    if not _provider_ready(chat) or not _budget_open(chat):
-        return
+    if chat.missing_config:
+        if not chat.summary_report:
+            _provider_ready(chat)
+        return _status(chat, SummaryOutcome.SKIPPED)
+    if problem := _budget_problem(chat):
+        return _status(chat, SummaryOutcome.SKIPPED, problem[1])
     span = (state.covered + 1, state.total)
     transcript, last = _summary_batch(limits, chat, state, span)
+    limits.check_active()
     text, usage = request_summary(model_name, state.text, transcript, limits)
     _record_usage(chat, usage)
     limits.check_active()
-    chat.store.save_summary(chat.user_id, chat.session_id, text, last)
+    owner = chat.user_id, chat.session_id
+    if not chat.store.save_summary(*owner, text, last, state.covered):
+        return _status(chat, SummaryOutcome.SKIPPED, "Summary coverage changed.")
     count = last - state.covered
     noun = "turn" if count == 1 else "turns"
     rest = f" {state.total - last} more did not fit." if last < state.total else ""
-    chat.report(f"Summarized {count} new {noun}.{rest}")
+    outcome = SummaryOutcome.PARTIAL if rest else SummaryOutcome.SAVED
+    return _status(chat, outcome, f"Summarized {count} new {noun}.{rest}")
 
 
 def _recall_prompt(

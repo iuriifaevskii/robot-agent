@@ -7,7 +7,7 @@ The phrases are Ukrainian because the local Piper voice is.
 
 import re
 
-from robot_agent.chat import ActiveChat, Problem
+from robot_agent.chat import ActiveChat, Problem, SummaryOutcome
 from robot_agent.voice_tools import normalize, shortcut
 
 LOCAL_ONLY = {
@@ -57,6 +57,12 @@ START = r"почни|починай|start"
 OPEN = r"відкрий|відкривай|open"
 CREATE = r"створи|створюй|create"
 SWITCH = r"перейди|перемкни|switch"
+SUMMARY_RESULTS = {
+    SummaryOutcome.SAVED: "Підсумок збережено.",
+    SummaryOutcome.PARTIAL: "Збережено частину підсумку.",
+    SummaryOutcome.SKIPPED: "Підсумок пропущено.",
+    SummaryOutcome.FAILED: "Не вдалося зберегти підсумок.",
+}
 SUMMARIZE = r"підсумуй|summarize"
 RETRY = r"спробуй(?: ще раз| знову)?|try(?: again)?"
 

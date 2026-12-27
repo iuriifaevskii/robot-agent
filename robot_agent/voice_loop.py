@@ -303,8 +303,7 @@ class VoiceLoop:
             return
         if not text:
             self.reading_prompt = False
-            self.dialog.reset()
-            self.dialog.sleeping = True
+            self.dialog.standby()
             return
         try:
             self._handle_speech(text)

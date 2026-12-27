@@ -5,6 +5,7 @@ import time
 from contextlib import closing, nullcontext
 from functools import partial
 from pathlib import Path
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +13,7 @@ from dotenv import dotenv_values
 from pydantic_ai import ModelRequest, ModelResponse, TextPart, UserPromptPart, models
 
 from robot_agent import (
+    background,
     chat,
     cli,
     neck,
@@ -21,9 +23,10 @@ from robot_agent import (
     speaker,
     speaker_enrollment,
 )
-from robot_agent.agent import ModelReply
+from robot_agent.agent import AgentRequestError, ModelReply
 from robot_agent.camera import PreviewError
 from robot_agent.cloud_stt import CloudSTT, Result, cloud_stt
+from robot_agent.context import recent_turns
 from robot_agent.detection import FRAME, FRAME_MS, Detection
 from robot_agent.duplex import ECHO_SECONDS, Capture, DuplexVoice
 from robot_agent.eyes import Eye
@@ -36,7 +39,7 @@ from robot_agent.spoken import NO_FACTS, NOT_HEARD, STANDBY
 from robot_agent.storage import ConversationStore, StorageError, connect
 from robot_agent.usage import UsageCounts
 from robot_agent.voice import SpeechTooLong, TranscriptionError
-from tests.test_cli import _configure, _isolate_env
+from tests.test_cli import _configure, _exchange, _isolate_env
 from tests.test_room_voice import RoomSim, build
 
 _VECTOR = (1.0,) + (0.0,) * (DIMENSION - 1)
@@ -135,6 +138,7 @@ def test_robot_mode_wakes_a_verified_user(devices, monkeypatch, mode, pi, explic
     ("setting", "value"),
     [
         ("AGENT_MODE", "robto"),
+        ("AGENT_SUMMARY_ON_STANDBY", "yes"),
         ("AGENT_FACE_RECOGNITION", "0"),
         ("AGENT_SPEAKER_VERIFICATION", "yes"),
         ("AGENT_VOICE_CONFIRMATIONS", "yes"),
@@ -463,7 +467,8 @@ def test_late_reply_after_loss_is_charged_once_and_never_saved(devices, monkeypa
 def test_known_combined_request_uses_only_owner_history_once(devices, monkeypatch):
     _configure(monkeypatch)
     monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "1")
-    monkeypatch.setattr(chat, "_start_summary", Mock(side_effect=AssertionError))
+    summary = Mock()
+    monkeypatch.setattr(chat, "request_summary", summary)
     for name in ("Юра", "Оля"):
         owner = devices.known(name)
         session = devices.store.ensure_session(owner, name)
@@ -485,6 +490,211 @@ def test_known_combined_request_uses_only_owner_history_once(devices, monkeypatc
     assert history[0].parts[0].content == "Оля" and len(history) == 2
     assert devices.store.turn_count(owner, session) == 3
     assert devices.spoken == ["reply", STANDBY]
+    summary.assert_not_called()
+
+
+def _summary_session(devices, monkeypatch, count, *, answer="ok"):
+    _configure(monkeypatch)
+    monkeypatch.setenv("AGENT_VOICE_CONFIRMATIONS", "0")
+    monkeypatch.setenv("AGENT_MAX_HISTORY_TURNS", "12")
+    monkeypatch.setenv("AGENT_MAX_REQUEST_INPUT_TOKENS", "16000")
+    monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "5")
+    monkeypatch.setenv("AGENT_SESSION_MAX_REQUESTS", "30")
+    owner = devices.known()
+    key = owner, devices.store.ensure_session(owner, "Юра")
+    for number in range(1, count + 1):
+        devices.store.append_turn(*key, _exchange(f"Q{number}", answer))
+
+    def respond(_model, user_id, prompt, history, limits):
+        assert user_id == owner
+        turn = _exchange(prompt.text, "reply")
+        kept = recent_turns([*history, *turn], limits.max_history_turns)
+        return ModelReply("reply", kept, turn, UsageCounts(1, 5, 3))
+
+    devices.provider.side_effect = respond
+    summary = Mock(return_value=("private summary", UsageCounts(1, 7, 2)))
+    monkeypatch.setattr(chat, "request_summary", summary)
+    return key, summary
+
+
+def test_robot_rolls_after_turn_17_without_delaying_speech(devices, monkeypatch):
+    key, summary = _summary_session(devices, monkeypatch, 15)
+    started, release = Event(), Event()
+    jobs = []
+    start = background.start
+
+    def track(work):
+        job = start(work)
+        jobs.append(job)
+        return job
+
+    def slow(_model, _previous, _transcript, limits):
+        started.set()
+        assert release.wait(5)
+        limits.check_active()
+        return summary.return_value
+
+    def next_question():
+        assert devices.spoken == ["reply", "reply"]
+        assert started.wait(5)
+        assert devices.store.load_summary(*key) is None
+        release.set()
+        jobs[0].result(timeout=5)
+        return "Q18"
+
+    summary.side_effect = slow
+    monkeypatch.setattr(background, "start", track)
+    devices.run("Робот, Q16", "Q17", next_question, "")
+    summary.assert_called_once()
+    transcript = summary.call_args.args[2]
+    assert transcript.splitlines()[::2] == [f"User: Q{i}" for i in range(1, 6)]
+    _, _, prompt, history, _ = devices.provider.call_args.args
+    assert prompt.summary == "private summary" and not prompt.pending
+    assert len(history) == 24 and history[0].parts[0].content == "Q6"
+    assert devices.store.load_summary(*key) == ("private summary", 5)
+    assert devices.store.session_usage(*key) == (4, 22, 11)
+
+
+def test_robot_discards_late_summary_and_catches_up_on_return(devices, monkeypatch):
+    key, summary = _summary_session(devices, monkeypatch, 16)
+    started, release, cancelled = Event(), Event(), Event()
+
+    def late(_model, _previous, _transcript, limits):
+        started.set()
+        assert release.wait(5)
+        if limits.cancelled():
+            cancelled.set()
+        return "late result", UsageCounts(1, 7, 2)
+
+    def leave():
+        assert started.wait(5)
+        devices.watch.valid.return_value = False
+        release.set()
+        assert cancelled.wait(5)
+        return "Q18"
+
+    summary.side_effect = late
+    devices.run("Робот, Q17", leave)
+    assert devices.store.load_summary(*key) is None
+    assert devices.store.turn_count(*key) == 17
+    assert "late result" not in devices.spoken
+    assert devices.store.session_usage(*key) == (2, 12, 5)
+
+    summary.side_effect = None
+    devices.watch.valid.return_value = True
+    monkeypatch.setenv("AGENT_SUMMARY_ON_STANDBY", "1")
+    devices.run("Робот, Q18", "До побачення")
+    assert devices.provider.call_args.args[2].pending[0].startswith("User: Q1\n")
+    first, last = summary.call_args_list[1:]
+    assert first.args[1] == "" and first.args[2].startswith("User: Q1\n")
+    assert "User: Q6\n" in first.args[2] and "User: Q7\n" not in first.args[2]
+    assert last.args[2].startswith("User: Q7\n")
+    assert devices.store.load_summary(*key) == ("private summary", 18)
+    assert devices.spoken[-1] == STANDBY
+
+
+def test_robot_session_switch_cancels_and_charges_only_old_job(devices, monkeypatch):
+    key, summary = _summary_session(devices, monkeypatch, 16)
+    started = Event()
+
+    def late(_model, _previous, _transcript, limits):
+        started.set()
+        deadline = time.monotonic() + 5
+        while not limits.cancelled():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        return "late result", UsageCounts(1, 7, 2)
+
+    def switch():
+        assert started.wait(5)
+        return "Почни нову розмову"
+
+    summary.side_effect = late
+    devices.run("Робот, Q17", switch, "Перша репліка", "")
+    owner, old_session = key
+    new_session = devices.store.active_session_id(owner)
+    assert new_session and new_session != old_session
+    assert devices.store.session_usage(*key) == (2, 12, 5)
+    assert devices.store.session_usage(owner, new_session) == (1, 5, 3)
+    assert devices.store.load_summary(*key) is None
+    assert devices.store.load_summary(owner, new_session) is None
+    _, _, prompt, history, _ = devices.provider.call_args.args
+    assert not prompt.summary and not prompt.pending and not history
+
+
+@pytest.mark.parametrize("boundary", ["До побачення", ""])
+def test_summary_at_standby_is_reused_on_next_wake(devices, monkeypatch, boundary):
+    key, summary = _summary_session(devices, monkeypatch, 0)
+    monkeypatch.setenv("AGENT_SUMMARY_ON_STANDBY", "1")
+    devices.run(
+        "Робот, Q1",
+        "Q2",
+        "Q3",
+        "Q4",
+        "Q5",
+        boundary,
+        "Робот, До побачення",
+        "Робот, Q6",
+        "",
+    )
+    summary.assert_called_once()
+    assert devices.spoken.count(STANDBY) == 3
+    assert devices.store.load_summary(*key) == ("private summary", 5)
+    _, _, prompt, history, _ = devices.provider.call_args.args
+    assert prompt.summary == "private summary" and not prompt.pending
+    assert history == [] and devices.store.turn_count(*key) == 6
+
+
+@pytest.mark.parametrize("reason", ["disabled", "off", "short", "no chat", "lost"])
+def test_robot_skips_ineligible_standby_work(devices, monkeypatch, reason):
+    count = {"disabled": 16, "short": 3}.get(reason, 5)
+    key, summary = _summary_session(devices, monkeypatch, count)
+    monkeypatch.setenv("AGENT_SUMMARY_ON_STANDBY", "0" if reason == "off" else "1")
+    if reason == "disabled":
+        monkeypatch.setenv("AGENT_SUMMARY_AFTER_TURNS", "0")
+
+    def idle():
+        if reason == "lost":
+            devices.watch.valid.return_value = False
+        return ""
+
+    devices.run("Робот" if reason == "no chat" else "Робот, Як справи?", idle)
+    summary.assert_not_called()
+    assert devices.store.load_summary(*key) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "spoken"),
+    [
+        ("saved", "Підсумок збережено."),
+        ("partial", "Збережено частину підсумку."),
+        ("skipped", "Підсумок пропущено."),
+        ("failed", "Не вдалося зберегти підсумок."),
+    ],
+)
+def test_robot_summary_exit_is_accurate_and_private(
+    devices, monkeypatch, capsys, status, spoken
+):
+    count = 4 if status == "skipped" else 5
+    answer = "private " * (1000 if status == "partial" else 1)
+    key, summary = _summary_session(devices, monkeypatch, count, answer=answer)
+    if status == "failed":
+        summary.side_effect = AgentRequestError("private error")
+    devices.run("Робот, Підсумуй \u0456 вийди", "Робот, Покажи мої факти")
+    devices.camera.assert_called_once()
+    assert devices.spoken == [spoken]
+    captured = capsys.readouterr()
+    assert f"Summary {status}" in captured.err
+    assert "Registered voice operation failed." not in captured.err
+    assert "private" not in str(captured)
+    assert summary.call_count == int(status != "skipped")
+    saved = devices.store.load_summary(*key)
+    if status == "partial":
+        assert saved and 0 < saved[1] < count
+    elif status == "saved":
+        assert saved == ("private summary", count)
+    else:
+        assert saved is None
 
 
 def test_loss_before_commit_rolls_back_personal_change(devices):

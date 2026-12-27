@@ -538,27 +538,37 @@ class ConversationStore:
         session_id: str,
         text: str,
         covered_through: int,
-    ) -> None:
-        """Replace the session's summary in one transaction.
-
-        The session must belong to user_id. Saved turns are not changed.
-        """
+        expected: int | None = None,
+    ) -> bool:
+        """Compare coverage and replace in one statement. Keep raw turns intact."""
         try:
             with self._protected_write():
                 self._require_owner(user_id, session_id)
-                self._connection.execute(
+                cursor = self._connection.execute(
                     """
                     INSERT INTO summaries (
                         session_id, text, covered_through, updated_at
                     )
-                    VALUES (?, ?, ?, ?)
+                    SELECT ?, ?, ?, ?
+                    WHERE ? IS NULL OR ? = COALESCE(
+                        (SELECT covered_through FROM summaries WHERE session_id = ?), 0
+                    )
                     ON CONFLICT (session_id) DO UPDATE SET
                         text = excluded.text,
                         covered_through = excluded.covered_through,
                         updated_at = excluded.updated_at
                     """,
-                    (session_id, text, covered_through, _timestamp()),
+                    (
+                        session_id,
+                        text,
+                        covered_through,
+                        _timestamp(),
+                        expected,
+                        expected,
+                        session_id,
+                    ),
                 )
+                return cursor.rowcount == 1
         except sqlite3.Error as exc:
             raise StorageError(SUMMARY_SAVE_FAILED) from exc
 

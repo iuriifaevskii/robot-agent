@@ -12,6 +12,7 @@ from pydantic_ai import models
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from robot_agent import agent, cli, spoken, tools
+from robot_agent.chat import SummaryOutcome
 from robot_agent.commands import Conversation
 from robot_agent.context import summary_transcript
 from robot_agent.duplex import Gate
@@ -262,13 +263,13 @@ def test_sessions_drafts_and_summary_exit(dialog, monkeypatch, confirmations):
     assert chat.session_id == old
     dialog.respond("Видали чернетку")
     assert chat.store.load_draft(*dialog.owner) is None
-    summarize = Mock()
+    summarize = Mock(return_value=SummaryOutcome.SAVED)
     monkeypatch.setattr("robot_agent.commands.final_summary", summarize)
     if confirmations:
         dialog.ask.side_effect = ["ні", "так"]
         dialog.respond("Підсумуй \u0456 вийди")
         assert not dialog.done
-    dialog.respond("Підсумуй \u0456 вийди")
+    assert dialog.respond("Підсумуй \u0456 вийди") == "Підсумок збережено."
     assert dialog.done
     if not confirmations:
         dialog.ask.assert_not_called()

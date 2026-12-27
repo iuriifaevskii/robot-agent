@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from robot_agent import camera, faces, onboarding, speaker_enrollment
 from robot_agent.camera import PreviewError
+from robot_agent.chat import cancel_summary, collect_summary
 from robot_agent.commands import CONFIRM_SECONDS, Conversation
 from robot_agent.eyes import Eye
 from robot_agent.face_watch import FaceWatch
@@ -587,6 +588,10 @@ class RegisteredVoice:
         access.check()
         self.store.check_access = access.check
         dialog = self.open_dialog(profile)
+        watch = access.watch
+        dialog.chat.summary_permitted = (
+            lambda: watch.owner == profile.user_id and watch.valid()
+        )
         dialog.registered = True
         dialog.confirmations = self.confirmations
         dialog.chat.usage_untrusted = self.usage_untrusted
@@ -622,7 +627,9 @@ class RegisteredVoice:
                 if self.object_recognition and self._objects.available():
                     dialog.look = partial(self._look, access, neck)
                 self._active(access, loop, welcome, idle, new=new)
+                collect_summary(dialog.chat)
             finally:
+                cancel_summary(dialog.chat)
                 self.voice.check_stop = None
                 loop.listen_request = None
                 dialog.neck = dialog.look = None
@@ -751,6 +758,7 @@ class RegisteredVoice:
                     self._resume(access, loop)
 
     def _resume(self, access: _Access, loop: VoiceLoop) -> None:
+        cancel_summary(loop.dialog.chat)
         loop.pending = None
         loop.reading_prompt = False
         loop.dialog.reset()

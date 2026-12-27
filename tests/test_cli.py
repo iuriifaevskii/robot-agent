@@ -41,6 +41,7 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch) -> Path:
         "AGENT_MAX_MODEL_REQUESTS_PER_TURN",
         "AGENT_MAX_RECALLED_MEMORIES",
         "AGENT_SUMMARY_AFTER_TURNS",
+        "AGENT_SUMMARY_ON_STANDBY",
         "AGENT_DAILY_MAX_REQUESTS",
         "AGENT_DAILY_MAX_TOKENS",
         "AGENT_SESSION_MAX_REQUESTS",
