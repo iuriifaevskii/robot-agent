@@ -98,7 +98,12 @@ step is a candidate for a separate future issue; split a step if necessary.
     token threshold (#37). An explicit final summary is available with
     `/exit --summarize` (#53). Text and voice can use complete exchanges waiting
     for the next summary, subject to the input budget and a bounded local read
-    (#115, #119). Summaries run in the background after a reply (#130). Automatic end-of-session summaries remain open.
+    (#115, #119). Rolling summaries run after replies in text and voice (#130)
+    and during verified robot encounters (#191). Oversized inputs can shrink
+    the recent window for a single request (#192). Voice can summarize on
+    goodbye or inactivity (#193). Summary status and usage follow the original
+    session (#194). Five bounded sections preserve important details (#195).
+    Real-device checks remain for wake latency and long conversations.
 12. Persistent usage limits: session and daily request/token budgets, tool-call rounds,
     and summary/speech/vision costs. Persist counters so restarting or opening a new
     session does not reset the daily limit. Per-turn input/output limits are step 6.

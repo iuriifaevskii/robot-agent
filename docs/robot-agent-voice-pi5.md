@@ -419,8 +419,10 @@ a clear request saves or deletes a fact immediately by default. Use
    confirmation. See [all commands](../ARCHITECTURE.md#voice-tool-policy).
 4. Say «До побачення». The robot says once that you need to call it again.
    Unaddressed speech should now be ignored. Wake again,
-   then say «Заверши програму». This closes the process. Plain exit and standby
-   do not request a summary.
+   then say «Заверши програму». This closes the process.
+   Plain exit starts no summary. With `AGENT_SUMMARY_ON_STANDBY=1`, goodbye
+   and idle can request one paid batch before standby. Check [summary
+   settings and coverage](registered-voice.md#keeping-a-conversation-across-wakes).
 5. With a configured model, try a paraphrase such as «Можеш занотувати, що я
    люблю чай?». Direct shortcuts work offline. Other phrasing uses the ordinary
    budgeted agent request with extra tool definitions. Local control prompts

@@ -116,13 +116,19 @@ class _ChatSettings(NamedTuple):
     daily: DailyBudget = NO_BUDGET
     session: SessionBudget = NO_SESSION_BUDGET
     drafts: bool = False
+    summary_on_standby: bool = False
 
 
 _DEFAULT_CHAT = _ChatSettings()
 
 
 def _chat_settings() -> _ChatSettings:
-    return _ChatSettings(_daily_budget(), _session_budget(), _save_failed_input())
+    return _ChatSettings(
+        _daily_budget(),
+        _session_budget(),
+        _save_failed_input(),
+        _flag("AGENT_SUMMARY_ON_STANDBY"),
+    )
 
 
 class _LimitSpec(NamedTuple):
@@ -258,6 +264,7 @@ def _open_chat(
         budget=settings.daily,
         session_budget=settings.session,
         save_failed_input=settings.drafts,
+        summary_on_standby=settings.summary_on_standby,
     )
 
 
@@ -483,6 +490,7 @@ def _new_session(args: list[str], chat: ActiveChat) -> None:
         print(str(exc), file=sys.stderr)
         return
     chat.session_id = session_id
+    chat.reset_summary_state()
     chat.history = []
     print(session_id)
 
@@ -518,6 +526,8 @@ def _resume_session(
     except StorageError as exc:
         print(str(exc), file=sys.stderr)
         return
+    if chat.session_id != args[0]:
+        chat.reset_summary_state()
     chat.session_id = args[0]
     chat.history = history
     print(args[0])
@@ -906,8 +916,7 @@ def _registered_voice(limits: ModelLimits) -> None:
                 chat.missing_config = _missing_env()
                 # Provider exceptions can contain input and personal context.
                 chat.report = lambda _: _report("Registered voice operation failed.")
-                # No detached task can outlive this verified encounter.
-                chat.allow_background_summary = False
+                chat.summary_report = lambda status: _report(f"Summary {status.value}.")
                 return Conversation(chat, guarded, os.getenv("OPENAI_MODEL", ""))
 
             _show("Registered standby. Local microphone on. Camera opens on wake.")

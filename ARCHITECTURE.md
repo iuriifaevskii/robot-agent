@@ -372,12 +372,10 @@ See [ROADMAP.md](ROADMAP.md) for the feature sequence and pending device checks.
   attempted sample and request counts per provider in `stt_usage`.
 - Memories keep a `source` column for provenance. Summaries keep `covered_through`
   as their coverage position.
-- Summaries are opt-in and triggered by a turn count (`AGENT_SUMMARY_AFTER_TURNS`),
-  not by a token threshold. The rolling summary covers turns outside the history
-  window. Only explicit `/exit --summarize` or its spoken equivalent
-  requests a final summary. Then
-  it covers all uncovered saved turns, at most once, and only with enough new turns.
-  Nothing detects the end of a session automatically.
+- A positive `AGENT_SUMMARY_AFTER_TURNS` enables rolling summaries in all
+  modes. The threshold counts saved exchanges outside the recent window.
+  An explicit final summary and optional voice standby summary also consider
+  recent turns. Each can cover one batch if enough turns are still uncovered.
 - The model request cap per turn bounds tool-call rounds indirectly; `tool_calls_limit`
   is not used.
 - Local commands (`/time`, session, memory, `/user` and `/draft` commands) run in
@@ -480,29 +478,52 @@ each turn, including after a restart with different settings.
 For example, with a history window of 6, a batch of 10 and 15 saved turns,
 turns 1–9 can accompany recent turns 10–15. Once turn 16 is saved, turns 1–10
 are summarized in the background. Until that summary is stored they stay
-pending, so a slow or failed summary loses no context. A failed excerpt read
+eligible for the bounded pending excerpt. A failed excerpt read
 skips only the excerpt.
 
 ### Background summaries
 
-Registered voice skips background summary jobs to keep provider work within
-the verified encounter. Existing summaries and a requested final summary
-remain available when summaries are enabled.
+After a saved turn, at most one worker summarizes the oldest eligible
+exchanges. With a 12-turn window and a threshold of 5, turn 17 starts a
+summary of turns 1–5. Once the main thread stores it, the next prompt uses
+that summary plus turns 6–17. A slow worker never holds up the current reply.
+The main thread owns SQLite. It compares `covered_through` and saves in one
+statement, so another process advancing the same session wins over a late result.
 
-At most one summary runs at a time, on a worker thread with its own event loop
-and provider client. The worker receives text and returns text. The main thread
-owns SQLite and stores the result at the next turn or on exit, in the session it
-was made for. A result is dropped if that session's coverage has moved. Its usage
-counts when it is collected, so a budget can be exceeded by one summary, and a
-summary abandoned at exit is not counted. Exit never waits for it, except
-`/exit --summarize`, which waits up to 30 seconds.
+In robot mode the worker polls the verified face and owner in memory. The
+main thread checks the enrolled references and verifies access again at
+commit. Loss of verification, a switch to another session or encounter
+teardown revokes the job. Cancellation cannot retract data already sent.
+The next verified conversation resumes from stored coverage. Reported usage
+is charged once to the original session and daily counters when collected,
+even for discarded output. An in-flight request can exceed a budget, and
+calls interrupted before usage arrives can still be billed.
 
-One request covers the oldest uncovered turns that fit, at most 24,000
-characters and less under a small input limit. One oversized turn is shortened
-in the middle. A larger backlog takes several turns. After a failure the next
-batch is smaller. A summary is limited to a quarter of the input limit, assuming
-two characters per token, and to 4,000 characters. A longer one is cut at a
-sentence.
+`AGENT_SUMMARY_ON_STANDBY=1` lets voice and robot modes finish a batch on
+goodbye or idle after new dialogue. The example enables this. Omitting the
+setting disables it. The eight-second window includes waiting for a rolling
+job, then checking coverage, the threshold, failure backoff and budgets again.
+There is no periodic work in standby. A plain exit starts no final request.
+`/exit --summarize` and «Підсумуй і вийди» wait up to 30 seconds for a
+rolling job and can request one additional batch before quitting. Text and
+ordinary voice can abandon an unfinished rolling job at process exit.
+
+One batch includes up to 24,000 transcript characters and less for small
+input budgets. The first oversized exchange keeps its beginning and end.
+Later exchanges wait for another batch. Summaries use up to 2,048 output
+tokens. Their character target is half the configured input token count,
+clamped to 500–4,000. A smaller input limit after restart shortens the prior
+summary for chat and refresh without altering the stored original on failure.
+
+The five lines use `[Topic]`, `[Decisions]`, `[Details]`, `[Corrections]`
+and `[Open]`. Values follow the conversation language. An unchanged section
+can use `=` to copy its previous value. A dash marks an empty section. Short
+sections leave more space for long ones. Legacy prose remains readable.
+A malformed tagged update or a provider length stop preserves old coverage.
+A summary is untrusted session context. Only explicit memory operations
+change saved personal facts.
+
+### Pending context limits
 
 Read complete turns newest first from the active user's session. Stop before
 deserializing more than 512 KiB of stored JSON in total, including tool data
@@ -518,15 +539,14 @@ Strip the reference material before saving or reusing the new turn.
 The provider counts the full request against `AGENT_MAX_REQUEST_INPUT_TOKENS`.
 If the initial count exceeds the limit, try the newer half of the pending
 exchanges (rounded up), then just the newest, then none. Skip duplicate sizes.
-Keep instructions, tools, summary, selected facts, recent history and the
-current question intact. Refuse generation if even this base exceeds the limit.
-
-This takes one count when the full request fits and at most four before the
-first generation. The bounded search can omit some exchanges that would fit,
-but limits network latency for large batches. Larger excerpts use more chat
-input tokens. Trimming never retries a provider failure, generation or tool
-round. Subsequent tool rounds retain their usual independent checks. Summary
-frequency and reported usage accounting are unchanged.
+If the request still exceeds the cap, try the same sequence with recent
+history. Keep whole turns with their tool calls and results. This costs one
+count for a normal request and up to seven before the first generation.
+Counts add latency and the bounded search can skip exchanges that would fit.
+The original window stays available for future requests. If instructions,
+tools, summary, selected facts and the question still exceed the limit,
+refuse generation. Never repeat a generation, provider error or tool round
+to shrink the request.
 
 For the first text-agent milestone, bound model input before each paid request: keep a
 configurable number of recent complete turns, reject an oversized current prompt before
@@ -743,8 +763,8 @@ and private arguments from both SQLite and the in-memory history used for
 future turns and summaries. The provider already received the original
 request for tool selection. Ordinary chat and clock results keep their content.
 This policy applies to new exchanges and does not rewrite existing history.
-Clear choices and replay on user or session change. Ordinary exit and standby
-never trigger a paid summary.
+Clear choices and replay on user or session change. Plain exit starts no
+summary. Standby can request one when the operator enables it.
 
 ## Security and privacy
 

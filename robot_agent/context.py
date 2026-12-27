@@ -19,6 +19,7 @@ from robot_agent.memory import MemoryRecord
 MAX_MEMORY_BLOCK_CHARS = 512
 MAX_SUMMARY_CHARS = 4000
 MIN_SUMMARY_CHARS = 500
+SUMMARY_TAGS = ("[Topic]", "[Decisions]", "[Details]", "[Corrections]", "[Open]")
 MAX_TRANSCRIPT_CHARS = 24_000
 # Conservative for Ukrainian, so a character budget stays under a token limit.
 _CHARS_PER_TOKEN = 2
@@ -286,6 +287,61 @@ def shorten_turn(text: str, limit: int) -> str:
     return f"{text[:half]}...{text[-half:]}"
 
 
+def _summary_values(text: str) -> list[str]:
+    """Read exactly one nonempty line per tag, in the requested order."""
+    lines = text.strip().splitlines()
+    if len(lines) != len(SUMMARY_TAGS):
+        return []
+    values = []
+    for line, tag in zip(lines, SUMMARY_TAGS, strict=True):
+        value = line.removeprefix(tag).strip()
+        if not line.startswith(tag) or not value:
+            return []
+        values.append(value)
+    return values
+
+
+def summary_update(previous: str, text: str, limit: int) -> str:
+    """Copy unchanged sections verbatim, refusing an incomplete update."""
+    old = _summary_values(previous)
+    values = _summary_values(text)
+    if not values:
+        if (
+            old
+            or text.lstrip().startswith(("[", "{", "```"))
+            or any(tag in text for tag in SUMMARY_TAGS)
+        ):
+            return ""
+        # Plain prose remains usable for a legacy session or provider.
+        return fit_summary(text, limit)
+    for index, value in enumerate(values):
+        if value == "=":
+            if not old:
+                return ""
+            values[index] = old[index]
+    if all(value == "-" for value in values):
+        return ""
+    return _fit_sections(values, limit)
+
+
+def _fit_sections(values: list[str], limit: int) -> str:
+    """Let short sections donate their unused share to longer ones."""
+    remaining = limit - sum(len(tag) + 2 for tag in SUMMARY_TAGS) + 1
+    if remaining < len(values):
+        return ""
+    shortest_first = sorted(range(len(values)), key=lambda i: len(values[i]))
+    for used, index in enumerate(shortest_first):
+        share = remaining // (len(values) - used)
+        if len(values[index]) > share:
+            # Avoid turning a partially retained number or date into a new one.
+            prefix = values[index][:share].rpartition(" ")[0]
+            values[index] = prefix.rstrip() + "…"
+        remaining -= len(values[index])
+    return "\n".join(
+        f"{tag} {value}" for tag, value in zip(SUMMARY_TAGS, values, strict=True)
+    )
+
+
 def fit_summary(text: str, limit: int, *, cut_short: bool = False) -> str:
     """Return a summary within the limit, ending at a whole sentence if possible.
 
@@ -294,11 +350,18 @@ def fit_summary(text: str, limit: int, *, cut_short: bool = False) -> str:
     stripped = text.strip()
     if len(stripped) <= limit and not cut_short:
         return stripped
+    if values := _summary_values(stripped):
+        return _fit_sections(values, limit)
     clipped = stripped[:limit]
     ends = [match.end() for match in _SENTENCE_END.finditer(clipped)]
     if ends and ends[-1] >= len(clipped) // 2:
         return clipped[: ends[-1]].rstrip()
     return clipped.rsplit(maxsplit=1)[0] if " " in clipped else clipped
+
+
+def turn_count(messages: Sequence[ModelMessage]) -> int:
+    """Count complete exchanges, including each tool round in its parent turn."""
+    return sum(_starts_turn(message) for message in messages)
 
 
 def recent_turns(messages: Sequence[ModelMessage], limit: int) -> list[ModelMessage]:
