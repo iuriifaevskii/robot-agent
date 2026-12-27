@@ -21,10 +21,14 @@ struct Calibration {
            center - low >= 10 && high - center >= 10;
   }
 
-  uint16_t ticks(int position) const {
+  int pulse(int position) const {
     int p = invert ? -position : position;
     int span = p < 0 ? center - low : high - center;
-    int us = center + span * p / HALF;
+    return center + span * p / HALF;
+  }
+
+  uint16_t ticks(int position) const {
+    int us = pulse(position);
     // One PCA9685 tick is 122/25 us. Round endpoints towards the center.
     int value = (us * 25 + 61) / 122;
     int first = (low * 25 + 121) / 122, last = high * 25 / 122;
@@ -43,6 +47,7 @@ class Reader {
   char line[25];  // "N 2147483647 M -100 -100" and NUL
   uint8_t length = 0;
   bool discard = false;
+  int buffered = 0;
   uint32_t start = 0;
 
   static bool number(const char *&p, uint32_t limit, uint32_t &value) {
@@ -67,18 +72,40 @@ class Reader {
   }
 
   bool parse(Command &cmd) const {
-    const char *p = line;
-    if (*p++ != 'N' || *p++ != ' ' || !number(p, LAST_SEQ, cmd.sequence) ||
+    if (line[0] != 'N' && !bench()) return false;
+    const char *p = line + 1;
+    if (*p++ != ' ' || !number(p, LAST_SEQ, cmd.sequence) ||
         !cmd.sequence || *p++ != ' ' || !*p) return false;
     cmd.op = *p++;
     if (*p++ != ' ' || !step(p, cmd.x) || *p++ != ' ' || !step(p, cmd.y) || *p)
       return false;
     if (cmd.op == 'M') return cmd.x || cmd.y;
-    return (cmd.op == 'C' || cmd.op == 'S' || cmd.op == 'H') && !cmd.x && !cmd.y;
+    if (cmd.op == 'C' || cmd.op == 'S' || cmd.op == 'H') return !cmd.x && !cmd.y;
+    if (!bench()) return false;
+    switch (cmd.op) {
+      case 'O': case 'Q': case 'D': case 'L': return !cmd.x && !cmd.y;
+      case 'T': return cmd.x >= 10 && !cmd.y;  // Half-span, capped at 100 by step().
+      case 'P': return cmd.x >= 1 && cmd.x <= 6 && !cmd.y;
+      case 'F': return cmd.x * cmd.x + cmd.y * cmd.y == 1;
+      case 'V': return cmd.x == 1 && cmd.y == 1;
+      case 'R': return cmd.x == -1 && cmd.y == -1;
+      default: return false;
+    }
   }
 
  public:
+  bool bench() const { return line[0] == 'B'; }
+
+  void discardPending(int count) {
+    buffered = count;
+    if (length) discard = true;
+  }
+
   bool feed(char c, uint32_t now, Command &cmd) {
+    if (buffered > 0) {
+      --buffered;
+      discard = true;  // Discard an incomplete tail through its next newline.
+    }
     if (!length) start = now;
     if (now - start >= 50) discard = true;
     if (c == '\n') {
@@ -139,6 +166,13 @@ class Motion {
 
  public:
   Pose pose() const { return current; }
+
+  bool live(uint32_t now) const { return expected && now - lastSeen < WATCHDOG_MS; }
+
+  void stop() {
+    hold();
+    expected = 0;
+  }
 
   bool accept(const Command &cmd, uint32_t now) {
     expire(now);  // A late heartbeat must not revive an old slew.

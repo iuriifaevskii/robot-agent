@@ -289,8 +289,10 @@ short grace period or a new wake after the interaction ends.
 
 [#168](https://github.com/iuriifaevskii/robot-agent/issues/168) implements
 the [neck firmware, Pi link and commissioning guide](docs/esp32-neck.md).
-The third ESP32 drives two positional MG995 servos (#181). Outputs stay
-locked until calibration. One head-mounted Camera Module 3 supplies the
+The third ESP32 drives two positional MG995 servos (#181). Robot motion stays
+locked until calibration. The [manual bench](docs/mac-neck-usb.md) saves
+both axes on the board and supports USB and Pi UART with one sketch (#189).
+One head-mounted Camera Module 3 supplies the
 verified face for automatic tracking (#179). Keep local steps, center,
 stop and resume. Hold on face loss. Selected-object tracking (#111) was
 closed as not planned.

@@ -96,7 +96,11 @@ With two ESP32 boards, see [eyes and mouth on Pi 5](esp32-eyes.md#7-connect-two-
 Use `AGENT_MOUTH_PORT=/dev/ttyAMA0` and `AGENT_EYES_PORT=/dev/ttyAMA2` after
 enabling both overlays. Setup already installs the serial dependencies.
 For a third ESP32 on UART4, follow the [two-axis neck guide](esp32-neck.md).
-Use `USB_BENCH = false` for Pi GPIO. Before connecting the MG995 servos,
+The same neck firmware uses USB on Mac and GPIO UART on Pi. Run
+`.venv/bin/python -m scripts.calibrate_neck /dev/ttyAMA4` with the service
+stopped and the servo supply off. Check the saved pair with `show` and
+release the controller with `q` before starting the agent.
+Before connecting the MG995 servos,
 verify the [OE pull-up](esp32-neck.md#підтяжка-oe) and choose the
 [terminal block](esp32-neck.md#зелена-клема-та-два-цілі-штекери) or
 [external distribution](esp32-neck.md#зовнішній-розподільник) according
